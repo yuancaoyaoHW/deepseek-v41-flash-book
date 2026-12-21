@@ -20,3 +20,6 @@
 | `TileKernels` | `deepseek-ai` | `main` | `370fc7fcc09a6f7ea04679ee65c9a9f3b50f4a18` | https://github.com/deepseek-ai/TileKernels |
 | `tilelang` | `tile-ai` | `main` | `66134e0e2dd8b3b03f62b454f4d98403036c3dcf` | https://github.com/tile-ai/tilelang |
 | `HF:DeepSeek-V4.1-Flash` | `deepseek-ai` | `main` | `314113f8a7dadb388215396ba5fbee2c610a04d6` | https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash |
+| `deepseek-recipe` | `deepseek-ai` | `main` | `935817c66f5d6e64838f419692545f06787e485f` | https://github.com/deepseek-ai/deepseek-recipe |
+| `DualPipe` | `deepseek-ai` | `main` | `030ce4325f4ebeb437da4ebc6d00a70469dd58ae` | https://github.com/deepseek-ai/DualPipe |
+| `smallpond` | `deepseek-ai` | `main` | `52ecc5e45535c7448f848bcb45b0da00d9484f81` | https://github.com/deepseek-ai/smallpond |

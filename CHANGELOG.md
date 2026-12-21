@@ -27,6 +27,15 @@
 
 ---
 
+## v5.0-Phase2 — 官方代码仓「最后一公里」全链路补全（2026-12-21）
+
+- **锁仓规模从 18 仓扩至 21 仓**（原有 18 仓 SHA 冻结不变）：新增 `deepseek-recipe@935817c6`、`DualPipe@030ce432`、`smallpond@52ecc5e4`；
+- **新增 [`textbook/18_协议层多模态与约束解码全链路.md`](./textbook/18_协议层多模态与约束解码全链路.md)**：打通 `deepseek-recipe` 五 Crate 协议归一化 / `reasoning_effort (50/75/100)` / `<｜DSML｜>` 与 Grounding 流式状态机、`SharedTorchMemoryPool (8 GiB)` 零拷贝视觉池、`XGrammarCompiler`（`CVE-2025-32381` 防护）与双端 `apply_token_bitmask_tl` + `prepare_sample.cpp`；
+- **补强第 `09 / 11 / 14` 章**：补齐 `tilelang_ops` CUDA（34）vs Ascend（33，共有 31）双端并排解剖、`FlopsEstimator` / `InputMetadata` / `ProfileServer` / `StatsLogger` 胶水层、`DeepJIT` / `DeepEP-Ascend` / `DeepGEMM-Ascend` 双栈对照，以及 `DualPipe`/`DualPipeV` 与 `smallpond` 前瞻；
+- **阅读器集成第 10 张精绘蓝图 `ch18-protocol-multimodal-xgrammar`**，新增「第五篇 · 协议层、多模态与训练栈」，升级版本号至 `v5.0-p2`。
+
+---
+
 ## v5.0-Phase1 — 全栈因果骨架、统一解剖标本与交互门户跃迁（2026-12-21）
 
 - **新增 [`textbook/00B_全栈因果地图与单请求解剖标本.md`](./textbook/00B_全栈因果地图与单请求解剖标本.md)**：

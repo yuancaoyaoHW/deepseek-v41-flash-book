@@ -798,6 +798,21 @@ CUDA stream (单一执行流，严格串行无气泡)
                                       └─ selected_token_indices = model_output_offset + seqlen_q - 1
 ```
 
+### 7.6 核心胶水层源码补遗：FLOPs/MFU 估算、输入元数据计划与线上 Profiler `[A]`
+
+除了调度主循环与模型执行器，DeepInfer 还有三组决定线上可观测性与零开销 CPU/GPU 协同的关键胶水层文件：
+
+| 模块与精确行号 `[A]` | 关键类 / 结构 / 接口 | 工程职责与设计要点 |
+| :--- | :--- | :--- |
+| [`csrc/engine/flops_estimator.hpp#L19-L80`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/csrc/engine/flops_estimator.hpp#L19-L80) | `class FlopsEstimator` / `calc_flops(q, k, is_prompt, full_len, swa_valid_start)` | 按 `yoco_mode == "compact"`、`keep_tokens` 与 `n_prefill_layer` 分别累计 `producer`/`consumer` 的 Attention、MoE MLP 与 Router FLOPs，直供 `StatsLogger` 精准计算线上 **MFU**（避免把跳过的 Decoder 层误算进分母） |
+| [`deepinfer/model_executor/input_metadata/input_metadata.py#L28-L590`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/input_metadata/input_metadata.py#L28-L590) | `InputMetadata` / `InputMetadataV4` / `InputMetadataVL` | 封装跨层共享的变长序列、压缩位置、多模态偏移与 YOCO 截断视图元数据 |
+| [`csrc/engine/input_metadata/prepare_tensor_input_v4.cpp#L143-L192`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/csrc/engine/input_metadata/prepare_tensor_input_v4.cpp#L143-L192) | `struct YocoSwaVisibility` / `make_swa_block_load_plan` / `make_paged_block_load_plan` | 在 C++ 侧用 pinned 内存一次算齐 `clip_prefixes`、`slot_mapping_store_ca`、`kv_swa_full_index_pivots` 与 block 加载计划 |
+| [`deepinfer/model_executor/input_metadata/prepare_tensor_input_zos.py`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/input_metadata/prepare_tensor_input_zos.py#L1-L60) | ZOS 零开销张量准备 | 将下一步 Metadata 准备与当前步 GPU Forward 重叠（配合 [`csrc/engine/prepare_sample.cpp#L36-L131`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/csrc/engine/prepare_sample.cpp#L36-L131)） |
+| [`deepinfer/engine/profile_server.py#L3-L68`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/engine/profile_server.py#L3-L68) | `POST /profile` HTTP 服务（默认基址端口 `6070`，`_PendingTrace`） | 只采 driver worker 单卡，实测 trace 约 **`4.9 MB/step`**；`stop()` 结束后把落盘丢给线程池，避免阻塞 engine 主循环 |
+| [`deepinfer/engine/stats_logger.py#L33-L183`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/engine/stats_logger.py#L33-L183) | `StepStats` / `Aggregates` / `Window` / `StatsLogger` / `NCCLMemoryStatsLogger` | 聚合每步 `attn_tflops`、`total_tflops`、滑动窗口 MFU 与周期性 NCCL 显存采样 |
+
+> **关联章**：关于约束解码、`DEEPINFER_XGRAMMAR_*` 与 `SharedTorchMemoryPool` 零拷贝视觉池的端到端链路，见 [第 18 章 协议层、多模态与约束解码全链路](./18_协议层多模态与约束解码全链路.md)。
+
 ---
 
 ## 8. 性能数据与瓶颈分析

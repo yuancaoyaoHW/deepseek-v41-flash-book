@@ -60,6 +60,9 @@ PART_DEFS = [
         "16_技术演进与横向比较.md",
         "17_源码索引与参考资料.md",
     ]),
+    ("part5", "第五篇 · 协议层、多模态与训练栈", [
+        "18_协议层多模态与约束解码全链路.md",
+    ]),
     ("appendix", "附录 · 工程实战手册", [
         "附录_AI_Infra工程实战手册.md",
     ]),
@@ -244,6 +247,15 @@ CHAPTER_SYSTEM_META = {
         "causalChains": ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10"],
         "traceSteps": [],
         "ripple": "脱离 40 位 Commit SHA 查源码将遭遇快速迭代仓库的行号漂移。",
+    },
+    "18_协议层多模态与约束解码全链路": {
+        "layerId": "L3",
+        "role": "deepseek-recipe 协议归一化、8 GiB 多模态零拷贝池、XGrammar 约束解码与 DSML 流式状态机",
+        "upstream": ["00B_全栈因果地图与单请求解剖标本", "01_DeepSeek模型架构", "05_DSpark推测解码"],
+        "downstream": ["09_TileLang与TileKernels", "11_DeepInfer推理引擎", "14_分布式推理与通信"],
+        "causalChains": ["C3", "C5", "C8", "C9"],
+        "traceSteps": ["S1", "S3", "S16"],
+        "ripple": "XGrammar 无上限缓存将触发 DoS OOM（CVE-2025-32381）；缺失共享内存池会导致多图 IPC 拖爆 TTFT。",
     },
     "附录_AI_Infra工程实战手册": {
         "layerId": "L0",
@@ -958,7 +970,7 @@ def main() -> int:
 
     payload = {
         "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "version": "v5.0-p1",
+        "version": "v5.0-p2",
         "stats": {
             "chapterCount": len(chapters),
             "totalLines": sum(c["lines"] for c in chapters),
@@ -995,7 +1007,7 @@ def main() -> int:
     print(f"Built {out_file} ({out_file.stat().st_size / 1024 / 1024:.2f} MiB)")
     if SITE_DIR.exists():
         (SITE_DIR / "data").mkdir(parents=True, exist_ok=True)
-        for rel in ("index.html", "app.css", "app.js", "widgets.js"):
+        for rel in ("index.html", "app.css", "app.js", "widgets.js", "layer-lab.css", "layer-lab.js"):
             src = DOCS_DIR / rel
             if src.exists():
                 shutil.copy2(src, SITE_DIR / rel)

@@ -30,8 +30,8 @@
     </defs>`;
   }
 
-  function svgOpen(id, w, h, label) {
-    return `<svg class="arch-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(label)}">
+  function svgOpen(id, w, h, label, extraClass = "") {
+    return `<svg class="arch-svg${extraClass ? " " + extraClass : ""}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(label)}">
       ${defsBlock(id)}
       <rect x="0.5" y="0.5" width="${w - 1}" height="${h - 1}" rx="10" fill="var(--bg-code)" stroke="var(--border-soft)"/>`;
   }
@@ -117,12 +117,15 @@
     const canvas = host.querySelector(".arch-canvas");
     const takeaway = host.querySelector(".arch-takeaway");
 
+    let stacked = false;
     const draw = () => {
       const tab = def.tabs.find((t) => t.id === activeTab) || def.tabs[0];
-      canvas.innerHTML = tab.render(id);
+      canvas.innerHTML = tab.render(id, stacked);
       takeaway.innerHTML = tab.takeaway;
       host.querySelectorAll("[data-arch-tab]").forEach((btn) => {
-        btn.classList.toggle("active", btn.dataset.archTab === activeTab);
+        const active = btn.dataset.archTab === activeTab;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-selected", String(active));
       });
     };
 
@@ -132,322 +135,169 @@
         draw();
       });
     });
+    if (def.guided) {
+      host.closest(".mermaid-card")?.classList.add("chapter-guide");
+      stacked = canvas.clientWidth < 670;
+      if (typeof ResizeObserver !== "undefined") {
+        new ResizeObserver(([entry]) => {
+          const width = entry.contentRect.width;
+          if (!width || (width < 670) === stacked) return;
+          stacked = width < 670;
+          draw();
+        }).observe(canvas);
+      }
+    }
     draw();
   }
 
   // =========================================================================
-  // 1. Ch 02 · 图 2 — CED 2D 时空截断与两处 SWA Bounded Replay
-  // =========================================================================
-  function renderCh02Ced(id, mode) {
-    const H = 470;
-    const isPrefill = mode === "prefill";
-    const isDecode = mode === "decode";
-    const isHit = mode === "hit";
+  // Chapter 02 pairs each explanation with its own drawing. The two layouts
+  // use the same SVG content so zooming and exporting include the captions.
+  function guideFigure(id, stacked, label, rows) {
+    const w = stacked ? 380 : 800, step = stacked ? 197 : 118;
+    const description = rows.map(([title, first, second]) => title + "。" + first + second).join(" ");
+    let s = svgOpen(id, w, step * rows.length + 16, label + " " + description, stacked ? "guide-stacked" : "");
+    const y0 = stacked ? 28 : 39;
+    for (let i = 0; i < rows.length; i++) {
+      const [heading, first, second, drawing] = rows[i];
+      const y = 8 + step * i;
+      if (i) s += line(18, y, w - 18, y, { stroke: "var(--border)", sw: 1 });
+      s += `<g transform="translate(0 ${y})">`;
+      s += `<circle cx="28" cy="${y0 - 6}" r="12" fill="var(--accent-bg)"/>`;
+      s += txt(28, y0 - 1, i + 1, { size: 15, weight: 700, anchor: "middle", fill: "var(--accent)" });
+      s += txt(51, y0, heading, { size: 17, weight: 700 });
+      const x = stacked ? 18 : 51;
+      s += txt(x, y0 + 27, first, { size: 15, fill: "var(--text-muted)" });
+      s += txt(x, y0 + 50, second, { size: 15, fill: "var(--text-muted)" });
+      s += `<g transform="translate(${stacked ? "15 95" : "426 15"})">${drawing}</g></g>`;
+    }
+    return s + "</svg>";
+  }
 
-    let s = svgOpen(id, 920, H, "CED 2D 时空截断与两处 SWA Bounded Replay");
+  // Each illustration occupies a 350 × 88 area. Blue marks stored context,
+  // green the current query or its selected entries, amber the local window.
+  const guideText = (x, y, label, color = "text", anchor = "middle", size = 14) =>
+    txt(x, y, label, { size, weight: 600, anchor, fill: `var(--${color})` });
+  function guideNode(x, y, w, label, color = "b") {
+    const ink = color ? "ev-" + color : "text";
+    return box(x, y, w, 32, {
+      fill: color ? `var(--${ink}-bg)` : "var(--bg-panel)",
+      stroke: color ? `var(--${ink})` : "var(--border)", rx: 6, sw: 1,
+    }) + guideText(x + w / 2, y + 21, label, ink);
+  }
+  const guideArrow = (id, d) => path(d, { stroke: "var(--text-muted)", sw: 1.7, arrow: id + "-arr-n" });
+  const guideCount = n => n.toLocaleString("en-US");
 
-    // Title
-    const modeSub = isPrefill
-      ? "新算 8,192 tok：L20 以上前 98.3% 直接截断跳过，Prefill 仅激活 ~8B"
-      : isDecode
-      ? "单步生成（含 nextn 验证窗）：垂直贯通全部 40+3 层，Decode 激活 ~16B"
-      : "3FS 命中 122,880 tok 但 DRAM SWA 过期：仅回退重放末尾 128 tok 重建状态";
-    s += txt(24, 30, "图 2 · CED 2D 时空执行矩阵（Layer × Token）与两处 SWA Bounded Replay", { size: 13.5, weight: 700 });
-    s += txt(24, 49, modeSub, { size: 11, fill: "var(--text-muted)" });
-
-    // Grid coordinates: token axis [110..668], layer axis y=[82..392]
-    const gx = 110, gw = 556, rx = 688, rw = 208;
-    // Right storage panel header
-    s += box(rx, 66, rw, 336, { fill: "var(--bg-panel)", stroke: "var(--border)", rx: 8 });
-    s += txt(rx + rw / 2, 86, "缓存去向与驻留层级", { size: 11.5, weight: 700, anchor: "middle", fill: "var(--text-muted)" });
-    s += line(rx + 12, 95, rx + rw - 12, 95, { stroke: "var(--border-soft)", sw: 1 });
-
-    // Layer axis labels (top to bottom: DSpark -> Dec -> L20 -> Enc -> SWA)
-    const yDS = 76, hDS = 34;     // L40-L42
-    const yDec = 120, hDec = 104; // L21-L39
-    const yL20 = 232, hL20 = 28;  // L20 Full KV + Indexer K
-    const yEnc = 282, hEnc = 82;  // L2-L19 (m=2)
-    const ySwa = 370, hSwa = 32;  // L0-L1 Pure SWA
-
-    s += txt(gx - 10, yDS + 15, "L40–L42", { size: 10.5, weight: 700, anchor: "end", mono: true, fill: "var(--ev-c)" });
-    s += txt(gx - 10, yDS + 28, "DSpark (3L)", { size: 9.5, anchor: "end", fill: "var(--text-dim)" });
-    s += txt(gx - 10, yDec + 46, "L21–L39", { size: 10.5, weight: 700, anchor: "end", mono: true, fill: "var(--ev-b)" });
-    s += txt(gx - 10, yDec + 60, "Decoder (m=1)", { size: 9.5, anchor: "end", fill: "var(--text-dim)" });
-    s += txt(gx - 10, yL20 + 18, "L20 投影", { size: 10.5, weight: 700, anchor: "end", fill: "var(--ev-a)" });
-    s += txt(gx - 10, yEnc + 36, "L2–L19", { size: 10.5, weight: 700, anchor: "end", mono: true, fill: "var(--ev-b)" });
-    s += txt(gx - 10, yEnc + 50, "Encoder (m=2)", { size: 9.5, anchor: "end", fill: "var(--text-dim)" });
-    s += txt(gx - 10, ySwa + 20, "L0–L1 SWA", { size: 10.5, weight: 700, anchor: "end", mono: true, fill: "var(--ev-d)" });
-
-    // Column splits depend on mode
-    if (isPrefill) {
-      const wSkip = 434; // ~98.3% visually compressed
-      const wKeep = gw - wSkip - 6; // 140 tok replay tower
-      const xKeep = gx + wSkip + 6;
-
-      // DSpark (only at end)
-      s += box(xKeep, yDS, wKeep, hDS, { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", sw: 1.3 });
-      s += txt(xKeep + wKeep / 2, yDS + 21, "草稿生成 (3L)", { size: 10.2, weight: 600, anchor: "middle", fill: "var(--ev-c)" });
-      s += box(gx, yDS, wSkip, hDS, { fill: `url(#${id}-hatch)`, stroke: "var(--border-soft)", dash: "4 3" });
-      s += txt(gx + wSkip / 2, yDS + 21, "不执行（仅首 Token 产生后启动）", { size: 10, anchor: "middle", fill: "var(--text-dim)" });
-
-      // Decoder L21-L39: huge skipped cliff vs 140-tok replay tower
-      s += box(gx, yDec, wSkip, hDec, { fill: `url(#${id}-hatch-r)`, stroke: "var(--danger)", dash: "5 3", sw: 1.2 });
-      s += txt(gx + wSkip / 2, yDec + 38, "✂ YoCo 截断跳过：前 8,052 / 8,192 Token（98.29%）", { size: 12, weight: 700, anchor: "middle", fill: "var(--danger)" });
-      s += txt(gx + wSkip / 2, yDec + 58, "零 Decoder Attn · 零 Decoder MoE · 仅靠 L20 产出全部 Global KV", { size: 10.5, anchor: "middle", fill: "var(--text-muted)" });
-      s += pill(gx + wSkip / 2 - 96, yDec + 70, 192, 20, "省下 ~98.3% Decoder FLOPs", { fill: "var(--bg-panel)", stroke: "var(--danger)", color: "var(--danger)" });
-
-      s += box(xKeep, yDec, wKeep, hDec, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 2 });
-      s += txt(xKeep + wKeep / 2, yDec + 28, "末尾 140 tok", { size: 11, weight: 700, anchor: "middle", fill: "var(--ev-a)" });
-      s += txt(xKeep + wKeep / 2, yDec + 45, "SWA Replay", { size: 10, anchor: "middle", fill: "var(--text)" });
-      s += txt(xKeep + wKeep / 2, yDec + 63, "128 窗 + 12 回溯", { size: 9.5, anchor: "middle", fill: "var(--text-muted)", mono: true });
-      s += txt(xKeep + wKeep / 2, yDec + 82, "→ LM Head", { size: 10.2, weight: 700, anchor: "middle", fill: "var(--ev-a)", mono: true });
-
-      // L20 full-span KV & Indexer projection
-      s += box(gx, yL20, gw, hL20, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 1.5 });
-      s += txt(gx + gw / 2, yL20 + 18, "L20 全长投影（100% Token）：写入 m=1 Global Main KV (288B) + Indexer K (68B) = 356 B/tok", { size: 10.5, weight: 600, anchor: "middle", fill: "var(--ev-a)" });
-
-      // Encoder L2-L19 + L0-L1
-      s += box(gx, yEnc, gw, hEnc, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", sw: 1.5 });
-      s += txt(gx + gw / 2, yEnc + 28, "Encoder 全长前向（m=2 压缩，Prefill 仅激活此半边 ≈ 8B 参数）", { size: 12, weight: 700, anchor: "middle", fill: "var(--text)" });
-      s += txt(gx + gw / 2, yEnc + 49, "KV 源层：L2 / L8 / L14（3 × 0.5 槽/tok × 356B = 534 B/tok）· 其余 15 层 Reuse", { size: 10.3, anchor: "middle", fill: "var(--text-muted)", mono: true });
-      s += txt(gx + gw / 2, yEnc + 68, "输出隐藏态 H₁₉（shared_hidden_bf16）同时喂给 L20 全长投影 与 末尾 140 tok Decoder", { size: 10, anchor: "middle", fill: "var(--ev-b)" });
-
-      s += box(gx, ySwa, gw, hSwa, { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", sw: 1.2 });
-      s += txt(gx + gw / 2, ySwa + 20, "Embedding + Engram(L1/L14 异步) + L0–L1 纯 SWA（W=128, FP8 528 B/tok）", { size: 10.4, anchor: "middle", fill: "var(--text)" });
-
-      // Token ruler
-      s += line(gx, 416, gx + gw, 416, { stroke: "var(--border)", sw: 1.4 });
-      s += line(gx, 411, gx, 421, { stroke: "var(--border)", sw: 1.4 });
-      s += line(xKeep, 411, xKeep, 421, { stroke: "var(--ev-a)", sw: 1.8 });
-      s += line(gx + gw, 411, gx + gw, 421, { stroke: "var(--ev-a)", sw: 1.8 });
-      s += txt(gx + 6, 434, "Token 0", { size: 10, mono: true, fill: "var(--text-dim)" });
-      s += txt(gx + wSkip / 2, 434, "0 … N−141（仅走 Encoder + L20 投影）", { size: 10, anchor: "middle", fill: "var(--text-muted)" });
-      s += txt(xKeep + wKeep / 2, 434, "N−140…N−1", { size: 10, weight: 700, anchor: "middle", mono: true, fill: "var(--ev-a)" });
-
-      // Arrows to storage panel
-      s += line(gx + gw, yL20 + 14, rx, yL20 + 14, { stroke: "var(--ev-a)", sw: 1.5, arrow: `${id}-arr-a` });
-      s += line(gx + gw, yEnc + 40, rx, yL20 + 22, { stroke: "var(--ev-a)", sw: 1.3, dash: "4 3", arrow: `${id}-arr-a` });
-    } else if (isDecode) {
-      const wHist = 456;
-      const wCur = gw - wHist - 10;
-      const xCur = gx + wHist + 10;
-
-      // Historical KV cache regions (read-only)
-      s += box(gx, yDec, wHist, hDec, { fill: "var(--bg-panel)", stroke: "var(--border)", dash: "4 3" });
-      s += txt(gx + wHist / 2, yDec + 34, "Decoder 不保存历史 SWA（只保留本地 128-tok 环形窗）", { size: 10.6, anchor: "middle", fill: "var(--text-muted)" });
-      s += txt(gx + wHist / 2, yDec + 56, "L24/28/32/36 在 L20 候选池 (16,384) 内重选 Top-512", { size: 10.3, anchor: "middle", fill: "var(--ev-b)" });
-      s += txt(gx + wHist / 2, yDec + 76, "← 通过 FlashMLA 稀疏拉取历史 Global KV (Top-512)", { size: 10.2, anchor: "middle", fill: "var(--ev-a)" });
-
-      s += box(gx, yL20, wHist, hL20, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 1.4 });
-      s += txt(gx + wHist / 2, yL20 + 18, "已驻留 HBM 的 L20 Global KV (m=1, 356 B/tok) + 候选池 2048×8", { size: 10.2, weight: 600, anchor: "middle", fill: "var(--ev-a)" });
-
-      s += box(gx, yEnc, wHist, hEnc, { fill: "var(--bg-panel)", stroke: "var(--ev-b)", dash: "4 3" });
-      s += txt(gx + wHist / 2, yEnc + 34, "已驻留 HBM 的 Encoder L2/L8/L14 Global KV (m=2, 534 B/tok)", { size: 10.6, weight: 600, anchor: "middle", fill: "var(--ev-b)" });
-      s += txt(gx + wHist / 2, yEnc + 56, "每生成 2 个新 token 触发 1 次 m=2 压缩写入（ca_state 缓冲）", { size: 10.2, anchor: "middle", fill: "var(--text-muted)" });
-
-      s += box(gx, ySwa, wHist, hSwa, { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", dash: "4 3" });
-      s += txt(gx + wHist / 2, ySwa + 20, "本地 128-tok SWA 环形槽位（StateBlock, 每步就地覆盖）", { size: 10.2, anchor: "middle", fill: "var(--ev-d)" });
-
-      // Active Decode vertical tower spanning ALL 40+3 layers!
-      s += box(xCur, yDS, wCur, hDS, { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", sw: 1.8 });
-      s += txt(xCur + wCur / 2, yDS + 21, "DSpark ×5", { size: 10.2, weight: 700, anchor: "middle", fill: "var(--ev-c)" });
-      s += box(xCur, yDec, wCur, ySwa + hSwa - yDec, { fill: "var(--ev-b-bg)", stroke: "var(--accent)", sw: 2.2 });
-      s += txt(xCur + wCur / 2, yDec + 42, "当前步", { size: 11.2, weight: 700, anchor: "middle", fill: "var(--accent)" });
-      s += txt(xCur + wCur / 2, yDec + 60, "Decode", { size: 10.5, weight: 700, anchor: "middle", fill: "var(--text)", mono: true });
-      s += txt(xCur + wCur / 2, yDec + 82, "全 40 层", { size: 10, anchor: "middle", fill: "var(--text-muted)" });
-      s += txt(xCur + wCur / 2, yL20 + 18, "新 L20 KV", { size: 10, weight: 700, anchor: "middle", fill: "var(--ev-a)" });
-      s += txt(xCur + wCur / 2, yEnc + 34, "激活", { size: 10.5, anchor: "middle", fill: "var(--text)" });
-      s += txt(xCur + wCur / 2, yEnc + 54, "~16B", { size: 14, weight: 700, anchor: "middle", fill: "var(--accent)", mono: true });
-      s += txt(xCur + wCur / 2, ySwa + 20, "nextn 验证", { size: 9.8, anchor: "middle", fill: "var(--ev-d)" });
-
-      // Backward sparse arrows
-      s += line(xCur, yDec + 50, gx + wHist - 6, yL20 + 14, { stroke: "var(--ev-a)", sw: 1.4, arrow: `${id}-arr-a` });
-      s += line(xCur, yEnc + 40, gx + wHist - 6, yEnc + 40, { stroke: "var(--ev-b)", sw: 1.4, arrow: `${id}-arr-b` });
-
-      s += txt(gx + wHist / 2, 434, "历史前缀：0 重算，仅按 Top-512 索引稀疏读取 HBM", { size: 10.2, anchor: "middle", fill: "var(--text-muted)" });
-      s += txt(xCur + wCur / 2, 434, "Step t (1–5 tok)", { size: 10, weight: 700, anchor: "middle", mono: true, fill: "var(--accent)" });
-    } else {
-      // 3FS hit + SWA miss bounded replay
-      const wZero = 250, wEncR = 110, wNew = 104, wDecR = 74;
-      const xEncR = gx + wZero + 6, xNew = xEncR + wEncR + 6, xDecR = xNew + wNew + 6;
-
-      // DSpark
-      s += box(xDecR, yDS, wDecR, hDS, { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", sw: 1.3 });
-      s += txt(xDecR + wDecR / 2, yDS + 21, "DSpark", { size: 10, weight: 700, anchor: "middle", fill: "var(--ev-c)" });
-
-      // Decoder skipped except last 140 tok
-      s += box(gx, yDec, wZero + wEncR + wNew + 12, hDec, { fill: `url(#${id}-hatch)`, stroke: "var(--border-soft)", dash: "4 3" });
-      s += txt(gx + (wZero + wEncR + wNew + 12) / 2, yDec + 46, "✂ Decoder 全跳过（0 FLOPs）", { size: 11.5, weight: 600, anchor: "middle", fill: "var(--text-dim)" });
-      s += txt(gx + (wZero + wEncR + wNew + 12) / 2, yDec + 66, "仅凭 3FS 拉回 + 新算 L20 KV 即可服务全局 Attention", { size: 10, anchor: "middle", fill: "var(--text-muted)" });
-
-      s += box(xDecR, yDec, wDecR, hDec, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 2 });
-      s += txt(xDecR + wDecR / 2, yDec + 36, "Dec 重放", { size: 10.2, weight: 700, anchor: "middle", fill: "var(--ev-a)" });
-      s += txt(xDecR + wDecR / 2, yDec + 54, "140 tok", { size: 10.2, anchor: "middle", mono: true, fill: "var(--text)" });
-      s += txt(xDecR + wDecR / 2, yDec + 74, "不落盘", { size: 9.5, anchor: "middle", fill: "var(--text-muted)" });
-
-      // L20
-      s += box(gx, yL20, wZero + wEncR + 6, hL20, { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", sw: 1.3 });
-      s += txt(gx + (wZero + wEncR + 6) / 2, yL20 + 18, "3FS 命中：GDR 异步拉回 L20 Global KV (0 重算)", { size: 10, weight: 600, anchor: "middle", fill: "var(--ev-c)" });
-      s += box(xNew, yL20, wNew + wDecR + 6, hL20, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 1.5 });
-      s += txt(xNew + (wNew + wDecR + 6) / 2, yL20 + 18, "新算后缀 L20 KV", { size: 10, weight: 700, anchor: "middle", fill: "var(--ev-a)" });
-
-      // Encoder row: 122,752 zero compute | 128-tok SWA replay | new suffix
-      s += box(gx, yEnc, wZero, hEnc + hSwa + 6, { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", sw: 1.3, opacity: 0.9 });
-      s += txt(gx + wZero / 2, yEnc + 40, "3FS 命中前缀 122,752 tok", { size: 11.2, weight: 700, anchor: "middle", fill: "var(--ev-c)" });
-      s += txt(gx + wZero / 2, yEnc + 60, "Enc Global KV 直接 GDR 换入", { size: 10, anchor: "middle", fill: "var(--text-muted)" });
-      s += pill(gx + wZero / 2 - 58, yEnc + 74, 116, 20, "0 FLOPs 重算", { fill: "var(--bg-panel)", stroke: "var(--ev-c)", color: "var(--ev-c)" });
-
-      s += box(xEncR, yEnc, wEncR, hEnc + hSwa + 6, { fill: "var(--ev-d-bg)", stroke: "var(--danger)", sw: 2 });
-      s += txt(xEncR + wEncR / 2, yEnc + 34, "① Enc 重放", { size: 10.6, weight: 700, anchor: "middle", fill: "var(--danger)" });
-      s += txt(xEncR + wEncR / 2, yEnc + 52, "回退 128 tok", { size: 10.5, weight: 700, anchor: "middle", mono: true, fill: "var(--ev-d)" });
-      s += txt(xEncR + wEncR / 2, yEnc + 72, "重建 L0–L19", { size: 9.6, anchor: "middle", fill: "var(--text-muted)" });
-      s += txt(xEncR + wEncR / 2, yEnc + 88, "SWA 窗口", { size: 9.6, anchor: "middle", fill: "var(--text-muted)" });
-      s += txt(xEncR + wEncR / 2, yEnc + 104, "(仅 0.1% 成本)", { size: 9.2, anchor: "middle", fill: "var(--ok)" });
-
-      s += box(xNew, yEnc, wNew + wDecR + 6, hEnc + hSwa + 6, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", sw: 1.5 });
-      s += txt(xNew + (wNew + wDecR + 6) / 2, yEnc + 44, "新后缀", { size: 11.2, weight: 700, anchor: "middle", fill: "var(--ev-b)" });
-      s += txt(xNew + (wNew + wDecR + 6) / 2, yEnc + 64, "Enc 增量 Prefill", { size: 10, anchor: "middle", fill: "var(--text-muted)" });
-      s += txt(xNew + (wNew + wDecR + 6) / 2, yEnc + 84, "写回新 Global KV", { size: 9.6, anchor: "middle", fill: "var(--ev-b)" });
-
-      s += txt(gx + wZero / 2, 434, "0 … H−129 (跳过)", { size: 10, anchor: "middle", mono: true, fill: "var(--ev-c)" });
-      s += txt(xEncR + wEncR / 2, 434, "H−128…H−1", { size: 10, weight: 700, anchor: "middle", mono: true, fill: "var(--danger)" });
-      s += txt(xNew + (wNew + wDecR + 6) / 2, 434, "H … N−1", { size: 10, anchor: "middle", mono: true, fill: "var(--ev-b)" });
+  function renderCh02Ced(id, mode, stacked) {
+    const arrow = d => guideArrow(id, d);
+    if (mode === "decode") {
+      return guideFigure(id, stacked, "Decode 单步示例。从刚生成的一个 token 预测下一个，复用已有缓存。", [
+        ["把刚生成的 token 作为新输入",
+          "假设上一步已经生成了第一个 token。",
+          "这一步只把它送入主干，旧记录不用重算。",
+          guideNode(0, 26, 210, "已有的 8,192 个位置") +
+          guideText(230, 48, "+", "text-muted", "middle", 18) +
+          guideNode(250, 26, 100, "新位置", "a")],
+        ["新位置走完 40 层",
+          "编码器处理新位置，解码器用它查询历史。",
+          "每层都能用已有的缓存和当前计算结果。",
+          guideNode(0, 5, 154, "编码器  L0–L19", "a") +
+          arrow("M 156 21 H 192") + guideNode(196, 5, 154, "解码器  L20–L39", "a") +
+          arrow("M 79 52 V 39") + arrow("M 273 52 V 39") + guideNode(0, 55, 350, "从缓存中读取相关的历史信息")],
+        ["用这一步的输出预测下一个 token",
+          "输出层给出下一步的词表分数。采样后，",
+          "新生成的 token 会成为下一步的输入。",
+          guideNode(0, 27, 98, "当前输出", "a") + arrow("M 100 43 H 122") +
+          guideNode(125, 27, 94, "输出层", "") + arrow("M 221 43 H 243") +
+          guideNode(246, 27, 104, "下个 token", "a")],
+      ]);
+    }
+    if (mode === "hit") {
+      return guideFigure(id, stacked, "复用 120K 旧前缀，加上 8K 新输入。编码器和解码器重放的位置不同。", [
+        ["再接上一段新记录",
+          "这次已有 120K 的旧记录，再读入 8K。",
+          "旧记录的全局 KV 可以直接从 3FS 取回。",
+          guideNode(0, 7, 196, "旧前缀  122,880") + guideNode(205, 7, 145, "新输入  8,192", "a") +
+          guideText(175, 70, "合计 131,072 个位置（128K）", "text")],
+        ["编码器补旧前缀的末尾",
+          "如果旧前缀的局部缓存已过期，就重放它的",
+          "最后 128 个位置。旧的全局 KV 保持不变。",
+          guideText(98, 19, "旧前缀", "ev-b") + guideText(278, 19, "新输入", "text-muted") +
+          guideNode(0, 32, 83, "复用", "b") + guideNode(87, 32, 109, "重放 128", "d") +
+          guideNode(205, 32, 145, "编码 8,192", "a")],
+        ["解码器保留整段输入的末尾",
+          "新输入已经超过 140 个位置，解码器保留",
+          "的查询都在新输入里，用来准备本轮回答。",
+          guideText(98, 19, "旧前缀", "text-muted") + guideText(278, 19, "新输入", "ev-a") +
+          guideNode(0, 32, 196, "无需重算", "") +
+          guideNode(205, 32, 53, "…", "") + guideNode(262, 32, 88, "留 140", "a")],
+      ]);
     }
 
-    // Horizontal YoCo cliff line across L19/L20 boundary
-    s += line(gx - 2, 270, gx + gw + 8, 270, { stroke: "var(--danger)", sw: 1.8, dash: "6 4" });
-    s += pill(gx + 10, 260, 268, 20, "⚡ YoCo 悬崖线：H₁₉ → L20 唯一跨半区通道", { fill: "var(--bg-code)", stroke: "var(--danger)", color: "var(--danger)", size: 9.8, mono: false });
-
-    // Storage destination cards (right rail)
-    s += box(rx + 12, 110, rw - 24, 92, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 1.3 });
-    s += txt(rx + 22, 130, "Global KV Cache", { size: 11.5, weight: 700, fill: "var(--ev-a)" });
-    s += txt(rx + 22, 148, "890 B/tok (含 Indexer K)", { size: 10.2, mono: true, fill: "var(--text)" });
-    s += txt(rx + 22, 166, "随 N 线性增长 · 跨请求复用", { size: 10, fill: "var(--text-muted)" });
-    s += txt(rx + 22, 186, "→ GPU HBM + 3FS 10+2 EC", { size: 10, weight: 600, fill: "var(--ev-a)" });
-
-    s += box(rx + 12, 214, rw - 24, 88, { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", sw: 1.3 });
-    s += txt(rx + 22, 234, "Encoder SWA 状态", { size: 11.5, weight: 700, fill: "var(--ev-d)" });
-    s += txt(rx + 22, 252, "134 tok/seq ≈ 1.35 MiB", { size: 10.2, mono: true, fill: "var(--text)" });
-    s += txt(rx + 22, 270, "O(1) 定长 · 仅本机短期池", { size: 10, fill: "var(--text-muted)" });
-    s += txt(rx + 22, 288, "→ Host DRAM（🚫 不落 3FS）", { size: 10, weight: 600, fill: "var(--ev-d)" });
-
-    s += box(rx + 12, 314, rw - 24, 74, { fill: "var(--bg-code)", stroke: "var(--border)", dash: "4 3" });
-    s += txt(rx + 22, 334, "Decoder SWA 状态", { size: 11.5, weight: 700, fill: "var(--text-muted)" });
-    s += txt(rx + 22, 352, "L20–L39 + ca/ica_state", { size: 10, mono: true, fill: "var(--text-dim)" });
-    s += txt(rx + 22, 372, "→ 仅 Decode 用，用完即弃", { size: 10, fill: "var(--text-dim)" });
-
-    s += txt(24, 456, "注：KEEP_TOKENS ≥ window_size(128) + get_runtime_backtracking_tokens(max_nextn)；生产默认 KEEP_TOKENS=140。", { size: 10, fill: "var(--text-dim)", mono: true });
-    s += "</svg>";
-    return s;
+    // Both bars share a linear scale. Labels stay outside the 1.71% suffix.
+    const tail = 350 * 140 / 8192;
+    return guideFigure(id, stacked, "Prefill 示例。8,192 个位置都写入全局 KV，末尾 140 个位置发起查询，最后一个位置用于预测。", [
+      ["编码器先读完整段记录",
+        "前 20 层把每个位置的内容编码成向量。",
+        "开头的代号和结尾的问题都经过这一步。",
+        guideText(0, 18, "「项目代号是青松」", "ev-b", "start") +
+        guideText(175, 18, "…", "text-muted") + guideText(350, 18, "「代号是什么？」", "ev-a", "end") +
+        arrow("M 63 24 V 43") + arrow("M 292 24 V 43") +
+        guideNode(0, 46, 350, "L0–L19   ·   全部 8,192 个位置")],
+      ["到了 L20，保存和查询分开",
+        "L20 将所有位置的信息写入全局缓存（KV）。",
+        "只有末尾 140 个位置继续发起查询（Q）。",
+        guideText(0, 15, "可供查询的 KV", "ev-b", "start") +
+        guideText(350, 15, "全部 8,192 个位置", "ev-b", "end") +
+        box(0, 23, 350, 12, { fill: "var(--ev-b)", stroke: "none", rx: 2 }) +
+        guideText(0, 61, "前 8,052 个位置不再发起查询", "text-muted", "start") +
+        guideText(350, 61, "末尾 140 个 Q", "ev-a", "end") +
+        box(0, 69, 350 - tail, 12, { fill: "var(--border)", stroke: "none", rx: 2 }) +
+        box(350 - tail, 69, tail, 12, { fill: "var(--ev-a)", stroke: "none", rx: 1 })],
+      ["结尾的查询仍能用到开头",
+        "解码器各层（L20–L39）共享 L20 写入的 KV。",
+        "输出层用最后一个位置预测回答的开头。",
+        guideNode(0, 3, 134, "开头的「青松」") + guideNode(216, 3, 134, "最后一个查询", "a") +
+        guideText(175, 15, "可选取", "text-muted") + arrow("M 213 26 H 137") +
+        arrow("M 283 37 V 52") + guideNode(0, 55, 350, "最后一个位置的输出  →  回答的第一个 token", "")],
+    ]);
   }
 
-  // =========================================================================
-  // 2. Ch 02 · 图 4 — CSA2 40 层复用脊柱 + Pre-RoPE 分叉 + 两级稀疏漏斗
-  // =========================================================================
-  function renderCh02Csa2(id, ctxMode) {
-    const H = 486;
-    const is1M = ctxMode === "1m";
-    const totalCtx = is1M ? "1,048,576 tok (1M)" : "131,072 tok (128K)";
-    const ratioTxt = is1M ? "缩减 64×" : "缩减 8×";
-    const kvSize = is1M ? "933.2 MB" : "116.7 MB";
-    const candRatio = is1M ? "1.56%" : "12.5%";
-    const topRatio = is1M ? "0.049%" : "0.39%";
-
-    let s = svgOpen(id, 920, H, "CSA2 40层复用拓扑、Pre-RoPE分叉与两级稀疏漏斗");
-    s += txt(24, 30, "图 4 · CSA2 三大核心机制：40 层跨层复用脊柱 · Pre-RoPE 分叉双量化 · 两级稀疏漏斗", { size: 13.5, weight: 700 });
-    s += txt(24, 49, `当前视角：${totalCtx} · Global KV 占 HBM ${kvSize} · L20 候选池把后 4 个 Reindex 层从 O(N) 降为 O(1)`, { size: 11, fill: "var(--text-muted)" });
-
-    // LEFT COLUMN: 40-layer spine (x=24..372, y=68..452)
-    s += box(24, 68, 352, 392, { fill: "var(--bg-panel)", stroke: "var(--border)", rx: 9 });
-    s += txt(40, 90, "① 40 层复用脊柱（36 层零 KV · 30 层零 Indexer）", { size: 11.5, weight: 700, fill: "var(--text)" });
-
-    const groups = [
-      { y: 106, h: 36, lbl: "L0–L1 (2L)", tag: "Pure SWA", sub: "仅 128 窗 · 无 Global KV", color: "var(--ev-d)", bg: "var(--ev-d-bg)", m: "—" },
-      { y: 150, h: 46, lbl: "L2 → L3–L7", tag: "Full + 5 Reuse", sub: "m=2 压缩 · 0.5 slot/tok (178 B/tok)", color: "var(--ev-a)", bg: "var(--ev-a-bg)", m: "m=2" },
-      { y: 204, h: 46, lbl: "L8 → L9–L13", tag: "Full + 5 Reuse", sub: "m=2 压缩 · 0.5 slot/tok (178 B/tok)", color: "var(--ev-a)", bg: "var(--ev-a-bg)", m: "m=2" },
-      { y: 258, h: 46, lbl: "L14 → L15–L19", tag: "Full + 5 Reuse", sub: "m=2 压缩 · 0.5 slot/tok (178 B/tok)", color: "var(--ev-a)", bg: "var(--ev-a-bg)", m: "m=2" },
-      { y: 314, h: 40, lbl: "L20 (KV 源)", tag: "Full + 产候选池", sub: "m=1 无压缩 · 1.0 slot/tok (356 B/tok)", color: "var(--ev-a)", bg: "var(--ev-a-bg)", m: "m=1", bold: true },
-      { y: 362, h: 52, lbl: "L24/28/32/36", tag: "4 Reindex + 15 Reuse", sub: "复用 L20 KV/IndexK · 仅在 16K 池重选 Top-512", color: "var(--ev-b)", bg: "var(--ev-b-bg)", m: "O(1)" },
-    ];
-
-    groups.forEach((g) => {
-      s += box(40, g.y, 320, g.h, { fill: g.bg, stroke: g.color, sw: g.bold ? 2 : 1.2, rx: 6 });
-      s += txt(52, g.y + 18, g.lbl, { size: 11, weight: 700, fill: g.color, mono: true });
-      s += txt(166, g.y + 18, g.tag, { size: 10.6, weight: 700, fill: "var(--text)" });
-      s += txt(52, g.y + (g.h > 42 ? 35 : 31), g.sub, { size: 9.7, fill: "var(--text-muted)", mono: true });
-    });
-
-    // Fan-out arrow from L20 down to L24/28/32/36
-    s += path("M 358 334 L 368 334 L 368 388 L 360 388", { stroke: "var(--ev-a)", sw: 1.6, arrow: `${id}-arr-a` });
-    // Mini ledger at bottom of spine
-    s += box(40, 422, 320, 26, { fill: "var(--bg-code)", stroke: "var(--accent)", sw: 1.1, rx: 5 });
-    s += txt(200, 439, "3×0.5 + 1×1.0 = 2.5 slot/tok × 356 B = 890 B/tok", { size: 10.1, weight: 700, anchor: "middle", mono: true, fill: "var(--accent)" });
-
-    // RIGHT TOP: Pre-RoPE fork & dual quantization (x=392..896, y=68..228)
-    s += box(392, 68, 504, 156, { fill: "var(--bg-panel)", stroke: "var(--border)", rx: 9 });
-    s += txt(410, 90, "② 关键不变量：先分叉，后各自 RoPE + 差异化量化（绝不可倒置）", { size: 11.5, weight: 700, fill: "var(--text)" });
-
-    s += box(410, 118, 128, 66, { fill: "var(--bg-code)", stroke: "var(--border-soft)", sw: 1.3 });
-    s += txt(474, 142, "Compressor", { size: 11.2, weight: 700, anchor: "middle", mono: true });
-    s += txt(474, 159, "512d Pre-RoPE", { size: 10, anchor: "middle", fill: "var(--ev-c)", mono: true });
-    s += txt(474, 174, "latent 向量", { size: 9.8, anchor: "middle", fill: "var(--text-muted)" });
-
-    // Upper branch: Main KV
-    s += path("M 538 136 L 570 136 L 570 128 L 588 128", { stroke: "var(--ev-a)", sw: 1.6, arrow: `${id}-arr-a` });
-    s += box(590, 104, 288, 48, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 1.3 });
-    s += txt(604, 124, "Main KV · V41_FP4 (288 B / entry)", { size: 10.8, weight: 700, fill: "var(--ev-a)", mono: true });
-    s += txt(604, 141, "448 NoPE + 64 RoPE · g=16 · 32×E4M3 SF", { size: 9.8, fill: "var(--text-muted)", mono: true });
-
-    // Lower branch: Indexer K
-    s += path("M 538 166 L 570 166 L 570 184 L 588 184", { stroke: "var(--ev-b)", sw: 1.6, arrow: `${id}-arr-b` });
-    s += box(590, 160, 288, 48, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", sw: 1.3 });
-    s += txt(604, 180, "Indexer K · FP4_INDEX (68 B / entry)", { size: 10.8, weight: 700, fill: "var(--ev-b)", mono: true });
-    s += txt(604, 197, "128d + 独立 RoPE(pⱼ=j·m) · g=32 · 4×UE8M0", { size: 9.8, fill: "var(--text-muted)", mono: true });
-
-    // Note pill
-    s += txt(410, 214, "⚠ 必须从 Pre-RoPE latent 分叉：若已旋转再投影，Indexer Q·K 相对位置内积会被破坏。", { size: 9.8, fill: "var(--ev-d)" });
-
-    // RIGHT BOTTOM: Two-stage sparse funnel (x=392..896, y=238..460)
-    s += box(392, 238, 504, 222, { fill: "var(--bg-panel)", stroke: "var(--border)", rx: 9 });
-    s += txt(410, 260, "③ 两级分层稀疏漏斗（L20 建池 → L24/28/32/36 池内重选）", { size: 11.5, weight: 700, fill: "var(--text)" });
-
-    // Funnel trapezoids (cx = 560)
-    const cx = 576;
-    // Stage 1: full context
-    s += path(`M ${cx - 160} 274 L ${cx + 160} 274 L ${cx + 114} 312 L ${cx - 114} 312 Z`, { fill: "var(--bg-code)", stroke: "var(--text-muted)", sw: 1.2 });
-    s += txt(cx, 297, `全部历史位置 · ${totalCtx} · O(N)`, { size: 10.8, weight: 700, anchor: "middle", mono: true });
-
-    // Stage 2: L20 candidate pool 2048x8
-    s += path(`M ${cx - 114} 320 L ${cx + 114} 320 L ${cx + 68} 364 L ${cx - 68} 364 Z`, { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", sw: 1.6 });
-    s += txt(cx, 339, "L20 候选池：2048 块 × 8 = 16,384", { size: 10.6, weight: 700, anchor: "middle", mono: true, fill: "var(--ev-d)" });
-    s += txt(cx, 355, `${ratioTxt}（占 ${candRatio}）`, { size: 9.8, anchor: "middle", fill: "var(--text-muted)" });
-
-    // Tail block warning callout on right of pool
-    s += line(cx + 92, 342, 718, 342, { stroke: "var(--danger)", sw: 1.3, arrow: `${id}-arr-r` });
-    s += box(720, 314, 162, 56, { fill: "var(--bg-code)", stroke: "var(--danger)", sw: 1.2, rx: 6 });
-    s += txt(730, 332, "⚠ 末块防丢尾不变量", { size: 9.8, weight: 700, fill: "var(--danger)" });
-    s += txt(730, 347, "b = ⌊(clen−1)/8⌋ 强制保留", { size: 9.1, mono: true, fill: "var(--text-muted)" });
-    s += txt(730, 361, "保护未满 8 的最新 token", { size: 9.1, fill: "var(--text-muted)" });
-
-    // Stage 3: Top-512 selected by Reindex
-    s += path(`M ${cx - 68} 372 L ${cx + 68} 372 L ${cx + 56} 412 L ${cx - 56} 412 Z`, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", sw: 1.6 });
-    s += txt(cx, 389, "Top-512", { size: 11, weight: 700, anchor: "middle", mono: true, fill: "var(--ev-b)" });
-    s += txt(cx, 404, `Reindex O(1) · ${topRatio}`, { size: 9, anchor: "middle", fill: "var(--text-muted)" });
-
-    // Plus Local SWA 128 -> FlashMLA
-    s += txt(680, 396, "⊕", { size: 18, weight: 700, anchor: "middle", fill: "var(--accent)" });
-    s += box(720, 378, 162, 34, { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", sw: 1.2, rx: 6 });
-    s += txt(801, 399, "Local SWA 128 (FP8)", { size: 10.2, weight: 700, anchor: "middle", mono: true, fill: "var(--ev-c)" });
-
-    // Final output bar
-    s += line(cx, 410, cx, 424, { stroke: "var(--ev-a)", sw: 1.5, arrow: `${id}-arr-a` });
-    s += path("M 801 412 L 801 436 L 758 436", { stroke: "var(--ev-c)", sw: 1.4, arrow: `${id}-arr-c` });
-    s += box(426, 425, 330, 24, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 1.3, rx: 5 });
-    s += txt(591, 441, "FlashMLA Sparse Attention → 最多读 512 全局 + 128 局部", { size: 10.1, weight: 700, anchor: "middle", fill: "var(--ev-a)" });
-
-    s += "</svg>";
-    return s;
+  function renderCh02Csa2(id, n, stacked) {
+    const arrow = d => guideArrow(id, d);
+    const blocks = Math.min(n / 8, 2048);
+    const pool = guideCount(blocks * 8);
+    const total = guideCount(n);
+    return guideFigure(id, stacked, `CSA2 最后一个查询。L20 对 ${total} 个位置打分，本层选 512 个位置，后续重选范围为 ${pool} 个位置。`, [
+      ["跟踪结尾的一个查询",
+        "L20 用索引器给每个可见的全局位置打分。",
+        "分数越高，那个位置越有可能被选中。",
+        guideNode(0, 5, 132, "最后一个查询", "a") + arrow("M 135 21 H 163") +
+        guideNode(166, 5, 184, `${total} 个位置`) +
+        guideText(175, 70, "每个位置得到一个相关性分数", "text-muted")],
+      ["L20 同时选位置和选块",
+        "本层用得分最高的 512 个位置。每 8 个位置",
+        "组成一块，最多留 2,048 块供后续层重选。",
+        guideNode(0, 27, 108, "L20 的分数", "") +
+        arrow("M 110 43 H 130 V 21 H 148") + arrow("M 110 43 H 130 V 65 H 148") +
+        guideNode(151, 5, 199, "本层用  ·  512 个位置", "a") +
+        guideNode(151, 49, 199, `后续候选  ·  ${guideCount(blocks)} 块`)],
+      ["L24 重新选，L25 直接沿用",
+        `L24 只给候选中的 ${pool} 个位置重新打分。`,
+        "L25–L27 使用 L24 选出的位置，各自算权重。",
+        guideNode(0, 5, 161, `${guideCount(blocks)} 块 × 8`) +
+        arrow("M 164 21 H 185") + guideNode(188, 5, 162, "L24 重选 512 项", "a") +
+        arrow("M 269 39 V 52") + guideNode(188, 55, 162, "L25–L27 沿用", "") +
+        guideText(81, 75, "共享 L20 的 KV", "ev-b")],
+      ["注意力还会读取近处的信息",
+        "全局分支有机会选中开头的「青松」。",
+        "局部分支直接读到结尾的问题。",
+        guideNode(0, 5, 164, "全局最多 512 项", "a") + guideNode(186, 5, 164, "局部最多 128 项", "d") +
+        arrow("M 82 38 V 47 H 133 V 55") + arrow("M 268 38 V 47 H 217 V 55") +
+        guideNode(67, 57, 216, "一起参与注意力计算", "")],
+    ]);
   }
+
 
   // =========================================================================
   // 3. Ch 03 · 图 3 — MoE 双模态选权解耦、非对称精度与 EP64 重叠
@@ -608,135 +458,92 @@
   }
 
   // =========================================================================
-  // 4. Ch 04 · 图 8 — Engram 跨层零停顿异步预取时序与门控解剖
-  // =========================================================================
-  function renderCh04Engram(id, mode) {
-    const H = 450;
-    const isImg = mode === "img";
-    let s = svgOpen(id, 920, H, "Engram 跨层零停顿异步预取时序与门控解剖");
-
-    s += txt(24, 30, "图 8 · Engram（196.61B 条件记忆）：跨 14 层零停顿 RDMA 异步预取 + 非对称存储 + 门控注入", { size: 13.5, weight: 700 });
-    s += txt(
-      24,
-      49,
-      isImg
-        ? "图像 Token 路径：embed_hook 哨兵直接将 Engram 注入置 0，彻底阻断多模态表征串扰"
-        : "文本 Token 路径：因查表索引只依赖 Token ID，早在 L0 启动前即可发起 RDMA GET，完全隐藏延迟",
-      { size: 11, fill: "var(--text-muted)" }
-    );
-
-    // Timeline area (x=156..684)
-    const tx = 156, tw = 524;
-    const stages = [
-      { x: tx, w: 96, lbl: "Pre-L0", sub: "仅看 Token ID" },
-      { x: tx + 100, w: 80, lbl: "L0", sub: "纯 SWA" },
-      { x: tx + 184, w: 68, lbl: "L1", sub: "注入点①" },
-      { x: tx + 256, w: 196, lbl: "L2 … L13 (12 层计算)", sub: "Mega-mHC 全融合" },
-      { x: tx + 456, w: 68, lbl: "L14", sub: "注入点②" },
-    ];
-
-    // Stage headers
-    stages.forEach((st) => {
-      s += box(st.x, 70, st.w, 34, {
-        fill: st.lbl === "L1" || st.lbl === "L14" ? "var(--ev-d-bg)" : "var(--bg-panel)",
-        stroke: st.lbl === "L1" || st.lbl === "L14" ? "var(--ev-d)" : "var(--border)",
-        rx: 5,
-      });
-      s += txt(st.x + st.w / 2, 85, st.lbl, { size: 10.6, weight: 700, anchor: "middle", mono: true, fill: st.lbl === "L1" || st.lbl === "L14" ? "var(--ev-d)" : "var(--text)" });
-      s += txt(st.x + st.w / 2, 99, st.sub, { size: 9, anchor: "middle", fill: "var(--text-muted)" });
-    });
-
-    // Rail background
-    const railLabels = [
-      { y: 118, h: 68, t: "轨 1 · GPU 主流", sub: "计算 + embed_hook" },
-      { y: 200, h: 86, t: "轨 2 · CPU DRAM", sub: "183.11 GiB FP8 表" },
-      { y: 300, h: 64, t: "轨 3 · GPU HBM", sub: "5.72 GiB UE8M0 SF" },
-    ];
-    railLabels.forEach((rl) => {
-      s += box(24, rl.y, 122, rl.h, { fill: "var(--bg-panel)", stroke: "var(--border)", rx: 6 });
-      s += txt(85, rl.y + rl.h / 2 - 4, rl.t, { size: 10.4, weight: 700, anchor: "middle" });
-      s += txt(85, rl.y + rl.h / 2 + 12, rl.sub, { size: 9.2, anchor: "middle", mono: true, fill: "var(--text-muted)" });
-      s += box(tx, rl.y, tw, rl.h, { fill: "var(--bg-panel)", stroke: "var(--border-soft)", rx: 6 });
-    });
-
-    // Rail 1 blocks
-    s += box(tx + 4, 128, 90, 48, { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", sw: 1.3 });
-    s += txt(tx + 49, 148, "词表压缩", { size: 9.8, weight: 700, anchor: "middle", fill: "var(--ev-c)" });
-    s += txt(tx + 49, 163, "2/3/4g×8h=24", { size: 8.8, anchor: "middle", mono: true, fill: "var(--text-muted)" });
-
-    s += box(tx + 104, 128, 72, 48, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", sw: 1.3 });
-    s += txt(tx + 140, 156, "L0 计算", { size: 10.2, weight: 700, anchor: "middle", fill: "var(--ev-b)" });
-
-    s += box(tx + 188, 128, 60, 48, { fill: isImg ? "var(--bg-code)" : "var(--ev-a-bg)", stroke: isImg ? "var(--danger)" : "var(--ev-a)", sw: 1.8 });
-    s += txt(tx + 218, 148, isImg ? "置 0" : "等待+", { size: 9.8, weight: 700, anchor: "middle", fill: isImg ? "var(--danger)" : "var(--ev-a)" });
-    s += txt(tx + 218, 163, isImg ? "哨兵" : "注入", { size: 9.5, anchor: "middle", fill: "var(--text-muted)" });
-
-    s += box(tx + 260, 128, 188, 48, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", sw: 1.3 });
-    s += txt(tx + 354, 148, "L2–L13 正常前向", { size: 10.5, weight: 700, anchor: "middle", fill: "var(--ev-b)" });
-    s += txt(tx + 354, 164, "全量掩盖 Wave 2 拉取", { size: 9.4, anchor: "middle", fill: "var(--text-muted)" });
-
-    s += box(tx + 460, 128, 60, 48, { fill: isImg ? "var(--bg-code)" : "var(--ev-a-bg)", stroke: isImg ? "var(--danger)" : "var(--ev-a)", sw: 1.8 });
-    s += txt(tx + 490, 148, isImg ? "置 0" : "等待+", { size: 9.8, weight: 700, anchor: "middle", fill: isImg ? "var(--danger)" : "var(--ev-a)" });
-    s += txt(tx + 490, 163, isImg ? "哨兵" : "注入", { size: 9.5, anchor: "middle", fill: "var(--text-muted)" });
-
-    // Rail 2: RDMA GET waves (overlapping L0 and L0..L13)
-    s += box(tx + 58, 210, 124, 28, { fill: isImg ? "var(--bg-code)" : "var(--ev-d-bg)", stroke: isImg ? "var(--border)" : "var(--ev-d)", sw: 1.5, dash: isImg ? "4 3" : "" });
-    s += txt(tx + 120, 228, isImg ? "跳过 L1 注入 (无效)" : "Wave 1 · L1 (24×256B)", { size: 9.5, weight: 700, anchor: "middle", mono: !isImg, fill: isImg ? "var(--text-dim)" : "var(--ev-d)" });
-
-    s += box(tx + 58, 246, 392, 28, { fill: isImg ? "var(--bg-code)" : "var(--ev-a-bg)", stroke: isImg ? "var(--border)" : "var(--ev-a)", sw: 1.5, dash: isImg ? "4 3" : "" });
-    s += txt(tx + 254, 264, isImg ? "图像 Token 哨兵：门控强制归零，不污染残差主干" : "Wave 2 · L14 单边 NCCL GIN RDMA GET（完全隐藏于 L0–L13 共 14 层之下）", { size: 9.8, weight: 700, anchor: "middle", fill: isImg ? "var(--text-dim)" : "var(--ev-a)" });
-
-    // Sync arrows from Pre-L0 -> waves -> L1/L14 inject
-    s += line(tx + 49, 176, tx + 49, 224, { stroke: "var(--ev-c)", sw: 1.3, arrow: `${id}-arr-c` });
-    if (!isImg) {
-      s += path(`M ${tx + 182} 224 L ${tx + 210} 224 L ${tx + 210} 178`, { stroke: "var(--ev-d)", sw: 1.5, arrow: `${id}-arr-d` });
-      s += path(`M ${tx + 450} 260 L ${tx + 482} 260 L ${tx + 482} 178`, { stroke: "var(--ev-a)", sw: 1.5, arrow: `${id}-arr-a` });
+  // Ch 04 · Engram. Reuse the reader's wide and stacked figure layouts.
+  function renderCh04Engram(id, mode, stacked) {
+    const arrow = d => guideArrow(id, d);
+    if (mode === "prefetch") {
+      return guideFigure(id, stacked, "DeepInfer 的异步预取示意，横向长度不代表实测时间。", [
+        ["先算地址，再开始跑主干",
+          "输入一旦确定，L1 和 L14 各自要读的",
+          "24 行就能确定。两层的表和行号各自独立。",
+          guideNode(0, 27, 131, "最近 4 个 token") +
+          arrow("M 133 43 H 154 V 22 H 176") + arrow("M 154 43 V 66 H 176") +
+          guideNode(179, 6, 171, "L1  ·  24 个行号") + guideNode(179, 50, 171, "L14  ·  24 个行号")],
+        ["每层只取用到的行",
+          "默认 CUDA 路径从主机读 FP8 权重，",
+          "从显存取对应的缩放因子，供投影使用。",
+          guideNode(0, 5, 163, "主机  ·  183.11 GiB") +
+          arrow("M 165 21 H 195") + guideNode(198, 5, 152, "24 × 256 B", "a") +
+          guideNode(0, 51, 163, "显存  ·  5.72 GiB") +
+          arrow("M 165 67 H 195") + guideNode(198, 51, 152, "24 × 8 B", "a")],
+        ["到使用点再等数据",
+          "预取和主干计算可以重叠。L1 之前只有",
+          "一层计算时间，L14 之前有十四层。",
+          guideNode(0, 0, 72, "L0", "") + guideNode(78, 0, 60, "L1", "a") +
+          guideNode(144, 0, 139, "L2 – L13", "") + guideNode(289, 0, 61, "L14", "a") +
+          guideText(0, 54, "取 L1", "ev-b", "start") + arrow("M 49 49 H 108 V 35") +
+          guideText(0, 81, "取 L14", "ev-b", "start") + arrow("M 54 76 H 319 V 35")],
+      ]);
     }
-
-    // Rail 3: HBM Scale Factors
-    s += box(tx + 58, 314, 392, 36, { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", sw: 1.3 });
-    s += txt(tx + 254, 330, "非对称存储：每行 8B UE8M0 SF 常驻 HBM，经 NVLink LSA 直读", { size: 10, weight: 700, anchor: "middle", fill: "var(--ev-c)" });
-    s += txt(tx + 254, 344, "动机：避免把 8B 超小包也发成独立 RDMA GET 吞掉 NIC Mpps 配额", { size: 9.2, anchor: "middle", fill: "var(--text-muted)" });
-
-    // Bottom bottleneck callout bar under timeline
-    s += box(24, 382, 656, 46, { fill: "var(--bg-panel)", stroke: "var(--ev-d)", sw: 1.2, rx: 7 });
-    s += txt(40, 401, "⚡ 真正硬件瓶颈：NIC 随机读消息率（45–90 Mpps），而非网卡带宽", { size: 10.6, weight: 700, fill: "var(--ev-d)" });
-    s += txt(40, 419, "单 token 24 行 × 256B = 6 KiB 离散小包 → 通过 doorbell_threshold + ncclGinOptFlagsAggregateRequests 聚合门铃开销", { size: 9.6, mono: true, fill: "var(--text-muted)" });
-
-    // RIGHT PANEL: embed_hook Gating Anatomy (x=698..896, y=70..428)
-    s += box(698, 70, 198, 358, { fill: "var(--bg-panel)", stroke: "var(--border)", rx: 9 });
-    s += txt(797, 94, "embed_hook 门控解剖", { size: 11.4, weight: 700, anchor: "middle" });
-    s += txt(797, 110, "（L1 / L14 绕过 Mega-mHC）", { size: 9.4, anchor: "middle", fill: "var(--ev-d)" });
-
-    s += box(716, 126, 162, 46, { fill: "var(--bg-code)", stroke: "var(--border-soft)" });
-    s += txt(797, 146, "24 行 × 264 B", { size: 10.5, weight: 700, anchor: "middle", mono: true });
-    s += txt(797, 162, "→ W_K / W_V 投影", { size: 9.8, anchor: "middle", fill: "var(--text-muted)" });
-
-    s += line(797, 172, 797, 194, { stroke: "var(--text-muted)", sw: 1.4, arrow: `${id}-arr-n` });
-
-    s += box(716, 196, 162, 60, { fill: "var(--accent-bg)", stroke: "var(--accent)", sw: 1.4 });
-    s += txt(797, 217, "上下文门控 αₜ", { size: 10.6, weight: 700, anchor: "middle", fill: "var(--accent)" });
-    s += txt(797, 234, "σ(RMS(h)·RMS(k)/√d)", { size: 9.6, anchor: "middle", mono: true });
-    s += txt(797, 248, "copysign(√|x|) 稳定缩放", { size: 9, anchor: "middle", fill: "var(--text-muted)" });
-
-    s += line(797, 256, 797, 278, { stroke: "var(--text-muted)", sw: 1.4, arrow: `${id}-arr-n` });
-
-    // Three outcome chips
-    s += box(716, 280, 162, 34, { fill: isImg ? "var(--bg-code)" : "var(--ev-a-bg)", stroke: "var(--ev-a)", opacity: isImg ? 0.45 : 1 });
-    s += txt(797, 301, "语义匹配 → αₜ ≈ 1 注入", { size: 9.8, weight: 700, anchor: "middle", fill: "var(--ev-a)" });
-
-    s += box(716, 322, 162, 34, { fill: isImg ? "var(--bg-code)" : "var(--bg-code)", stroke: "var(--border)", opacity: isImg ? 0.45 : 1 });
-    s += txt(797, 343, "哈希碰撞 → αₜ ≈ 0 抑制", { size: 9.8, anchor: "middle", fill: "var(--text-muted)" });
-
-    s += box(716, 364, 162, 48, { fill: isImg ? "rgba(248,81,73,0.18)" : "var(--bg-code)", stroke: "var(--danger)", sw: isImg ? 2 : 1.1 });
-    s += txt(797, 384, "图像 Token 哨兵", { size: 10.2, weight: 700, anchor: "middle", fill: "var(--danger)" });
-    s += txt(797, 400, "强制 αₜ = 0 阻断串扰", { size: 9.6, anchor: "middle", fill: isImg ? "var(--text)" : "var(--text-muted)" });
-
-    s += "</svg>";
-    return s;
+    if (mode === "img") {
+      const strip = (labels, y) => labels.map((t, i) =>
+        guideNode(i * 89, y, 82, t, t === "图像" ? "d" : t === "PAD" ? "" : "b")
+      ).join("");
+      return guideFigure(id, stacked, "图像位置阻断向左回看，图像本身的门值为零。", [
+        ["在「丙」处向左看",
+          "读到「乙」后遇到图像，回看停止。",
+          "更早的「甲」不会跨过图像参与这个短语。",
+          strip(["甲", "图像", "乙", "丙"], 5) +
+          arrow("M 311 49 V 66 H 181") + guideText(133, 72, "停止", "ev-d")],
+        ["保留右侧文字，左侧补齐",
+          "二元组仍是「乙 丙」。三元组补一个 PAD，",
+          "四元组补两个。序列开头也用相同补法。",
+          strip(["PAD", "PAD", "乙", "丙"], 5) +
+          guideText(86, 70, "补齐的两个位置", "text-muted") + guideText(264, 70, "保留的文本", "ev-b")],
+        ["如果当前位置就是图像",
+          "图像掩码把 4 个门值全部置零。",
+          "当前这一步对 4 条残差流的增量都是零。",
+          guideNode(0, 26, 92, "图像", "d") + arrow("M 95 42 H 116") +
+          guideNode(119, 26, 118, "g₀ … g₃ = 0", "") + arrow("M 240 42 H 261") +
+          guideNode(264, 26, 86, "h′ = h", "a")],
+      ]);
+    }
+    const groups = ["的是 · 苹果", "想到 · 的是 · 苹果", "首先 · 想到 · 的是 · 苹果"];
+    const heads = groups.map((label, n) => {
+      const y = n * 30;
+      return guideText(175, y + 19, label, "text", "end") + arrow(`M 184 ${y + 14} h 24`) +
+        Array.from({ length: 8 }, (_, i) => box(217 + 17 * i, y + 5, 13, 18, {
+          fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", rx: 2, sw: 1,
+        })).join("");
+    }).join("");
+    return guideFigure(id, stacked, "读到苹果时，局部词组选择行号，隐藏状态控制注入量。", [
+      ["用短语找到表行",
+        "在「苹果」处截取三种长度的结尾。",
+        "一个蓝格代表取出一行，每行有 256 个数。",
+        heads],
+      ["拼接后做一次投影",
+        "24 行一起构成一份短语表示。矩阵 wkv",
+        "把它变成 4 个用于比较的键和 1 个共享值。",
+        guideNode(0, 26, 96, "6,144 维") + arrow("M 99 42 H 124") +
+        guideNode(127, 26, 65, "wkv", "") +
+        arrow("M 195 42 H 211 V 20 H 229") + arrow("M 211 42 V 65 H 229") +
+        guideNode(232, 4, 118, "K₀ K₁ K₂ K₃") + guideNode(232, 49, 118, "共享值 V")],
+      ["让上下文决定门值",
+        "以第 i 条流为例。比较隐藏状态和对应的键，",
+        "将匹配分数变成 0 到 1 之间的一个数。",
+        guideNode(0, 4, 117, "当前状态 hᵢ", "d") + guideNode(0, 50, 117, "短语键 Kᵢ") +
+        arrow("M 120 20 H 134 V 43 H 149") + path("M 120 66 H 134 V 43", { sw: 1.7 }) +
+        guideNode(152, 27, 94, "匹配分数", "") + arrow("M 249 43 H 270") +
+        guideNode(273, 27, 77, "门值 gᵢ", "a")],
+      ["把值加回残差流",
+        "4 条流分别更新，再由 mHC 混合成一份",
+        "注意力输入。这个步骤发生在 L1 和 L14。",
+        guideNode(0, 27, 159, "hᵢ′ = hᵢ + gᵢ × V", "a") + arrow("M 162 43 H 181") +
+        guideNode(184, 27, 68, "mHC", "") + arrow("M 255 43 H 274") +
+        guideNode(277, 27, 73, "注意力", "")],
+    ]);
   }
 
-  // =========================================================================
   // 5. Ch 04 · 图 9 — Single-Pass mHC 移位破除 RAW 依赖 (20d -> 10d)
   // =========================================================================
   function renderCh04Mhc(id, mode) {
@@ -1275,48 +1082,189 @@
   }
 
   // =========================================================================
-  // Registry of all 9 Precision Interactive Blueprints
+  // 10. Ch 18 · 图 16 — 协议层、多模态零拷贝 E 端与 XGrammar 约束解码
+  // =========================================================================
+  function renderCh18Protocol(id, mode) {
+    const H = 468;
+    const isXg = mode === "xgrammar";
+    let s = svgOpen(id, 920, H, "协议层、多模态零拷贝 E 端与 XGrammar 约束解码全链路");
+
+    if (!isXg) {
+      s += txt(24, 30, "图 16 · 协议归一化 → 多模态零拷贝 E 端 → <｜DSML｜> 流式输出闭环", { size: 13.5, weight: 700 });
+      s += txt(24, 49, "deepseek-recipe (Rust 5-Crate + PyO3) 隔离三类 API 差异 · SharedTorchMemoryPool (8 GiB) 消除 Worker 大张量 IPC 拷贝", { size: 11, fill: "var(--text-muted)" });
+
+      // Stage 1: Clients (x=24..206)
+      s += box(24, 72, 182, 236, { fill: "var(--bg-panel)", stroke: "var(--border)", rx: 9 });
+      s += txt(115, 96, "① 三类外部协议入口", { size: 11.4, weight: 700, anchor: "middle" });
+      ["OpenAI Chat\nCompletions", "OpenAI Responses\n(Custom Tools)", "Anthropic\nMessages API"].forEach((lbl, i) => {
+        const [l1, l2] = lbl.split("\n");
+        const cy = 114 + i * 62;
+        s += box(40, cy, 150, 50, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
+        s += txt(115, cy + 22, l1, { size: 10.4, weight: 700, anchor: "middle" });
+        s += txt(115, cy + 38, l2, { size: 9.4, anchor: "middle", fill: "var(--text-muted)" });
+      });
+
+      s += line(206, 190, 234, 190, { stroke: "var(--accent)", sw: 1.8, arrow: `${id}-arr-ac` });
+
+      // Stage 2: deepseek-recipe (x=236..498)
+      s += box(236, 72, 262, 236, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", sw: 1.6, rx: 9 });
+      s += txt(367, 96, "② deepseek-recipe v0.2.0", { size: 11.4, weight: 700, anchor: "middle", fill: "var(--ev-b)" });
+      s += txt(367, 113, "Rust Core + PyO3 · 935817c6", { size: 9.2, anchor: "middle", mono: true, fill: "var(--text-muted)" });
+
+      const rcBoxes = [
+        { y: 126, t: "reasoning_effort → 50 / 75 / 100", sub: "dsv41.rs · 思考态强制 temp=1.0", c: "var(--ev-b)" },
+        { y: 176, t: "JsonSchema / Regex 统一约束", sub: "output_constraint.rs · 写进 prompt", c: "var(--ev-c)" },
+        { y: 226, t: "ImageTokenSpec (14px · r=3)", sub: "≤1024 tok · <544² 先放大对齐", c: "var(--ev-a)" },
+      ];
+      rcBoxes.forEach((b) => {
+        s += box(252, b.y, 230, 42, { fill: "var(--bg-panel)", stroke: b.c, rx: 6 });
+        s += txt(367, b.y + 18, b.t, { size: 9.9, weight: 700, anchor: "middle", mono: true, fill: b.c });
+        s += txt(367, b.y + 33, b.sub, { size: 9.1, anchor: "middle", fill: "var(--text-muted)" });
+      });
+
+      s += txt(367, 290, "输出 RenderedPrompt + special_ranges", { size: 9.2, anchor: "middle", mono: true, fill: "var(--text-muted)" });
+
+      s += line(498, 190, 526, 190, { stroke: "var(--ev-a)", sw: 1.8, arrow: `${id}-arr-a` });
+
+      // Stage 3: EPD E-end zero-copy + 4 TileLang ops (x=528..896)
+      s += box(528, 72, 368, 236, { fill: "var(--bg-panel)", stroke: "var(--ev-a)", sw: 1.6, rx: 9 });
+      s += txt(712, 96, "③ EPD 视觉 E 端零拷贝管线 (DeepInfer)", { size: 11.4, weight: 700, anchor: "middle", fill: "var(--ev-a)" });
+
+      s += box(546, 112, 332, 54, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 1.4, rx: 6 });
+      s += txt(712, 134, "SharedTorchMemoryPool（默认 8 GiB）", { size: 10.6, weight: 700, anchor: "middle", mono: true, fill: "var(--ev-a)" });
+      s += txt(712, 152, "Worker 仅传句柄，零 Pickle/IPC 拷贝裸 RGB uint8", { size: 9.5, anchor: "middle", fill: "var(--text-muted)" });
+
+      s += line(712, 166, 712, 186, { stroke: "var(--ev-a)", sw: 1.5, arrow: `${id}-arr-a` });
+
+      const vops = [
+        { x: 546, t: "rgb_pad_to", t2: "patches_tl" },
+        { x: 632, t: "prepare_image", t2: "attn_pos_id" },
+        { x: 718, t: "batch_", t2: "downsample" },
+        { x: 804, t: "replace_input", t2: "embeds_tl" },
+      ];
+      vops.forEach((v, i) => {
+        s += box(v.x, 188, 76, 48, { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", rx: 5 });
+        s += txt(v.x + 38, 208, v.t, { size: 8.4, weight: 700, anchor: "middle", mono: true, fill: "var(--ev-c)" });
+        s += txt(v.x + 38, 222, v.t2, { size: 8.4, anchor: "middle", mono: true, fill: "var(--text-muted)" });
+        if (i < 3) s += line(v.x + 76, 212, v.x + 86, 212, { stroke: "var(--ev-c)", sw: 1.2, arrow: `${id}-arr-c` });
+      });
+
+      s += box(546, 248, 332, 46, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
+      s += txt(712, 268, "1302×1302×3 uint8 ≈ 5.09 MB/帧 → 8 GiB 约容 1,680 帧", { size: 9.4, weight: 600, anchor: "middle", mono: true });
+      s += txt(712, 284, "注入 L0 主干前向 · 支持 CUDA 与 Ascend 950DT 双端对称核", { size: 9.1, anchor: "middle", fill: "var(--text-muted)" });
+
+      // Bottom output return loop: DSML streaming parser
+      s += box(24, 332, 872, 112, { fill: "var(--bg-panel)", stroke: "var(--ev-d)", sw: 1.5, rx: 9 });
+      s += txt(42, 356, "④ 输出回译：<｜DSML｜> 流式状态机（output_parser.rs · 888L）+ Grounding 特殊标记", { size: 11.4, weight: 700, fill: "var(--ev-d)" });
+
+      const st = [
+        { x: 42, w: 146, t: "ThinkingInitial", sub: "识别 </think>", c: "var(--ev-b)", bg: "var(--ev-b-bg)" },
+        { x: 210, w: 156, t: "Grounding 标记", sub: "ref / box / point / poly", c: "var(--ev-c)", bg: "var(--ev-c-bg)" },
+        { x: 388, w: 170, t: "<｜DSML｜ invoke>", sub: "解析工具名与参数值", c: "var(--ev-d)", bg: "var(--ev-d-bg)" },
+        { x: 580, w: 136, t: "JSON 组装", sub: "校验 schema 边界", c: "var(--ev-a)", bg: "var(--ev-a-bg)" },
+        { x: 738, w: 140, t: "SSE 流式帧", sub: "回译 3 类客户端协议", c: "var(--accent)", bg: "var(--accent-bg)" },
+      ];
+      st.forEach((b, i) => {
+        s += box(b.x, 372, b.w, 52, { fill: b.bg, stroke: b.c, rx: 6 });
+        s += txt(b.x + b.w / 2, 394, b.t, { size: 9.8, weight: 700, anchor: "middle", mono: i === 2 });
+        s += txt(b.x + b.w / 2, 412, b.sub, { size: 9.1, anchor: "middle", fill: "var(--text-muted)" });
+        if (i < st.length - 1) s += line(b.x + b.w, 398, st[i + 1].x - 2, 398, { stroke: "var(--text-muted)", sw: 1.4, arrow: `${id}-arr-n` });
+      });
+    } else {
+      s += txt(24, 30, "图 16 · XGrammar 约束解码闭环与 SM100 CUDA vs Ascend 950DT 掩码核并排解剖", { size: 13.5, weight: 700 });
+      s += txt(24, 49, "vocab=129,280 → Bitmask 仅 16,160 B/row（FP32 logits 505 KiB 的 3.125%）· 缓存上限 10 GiB 防 CVE-2025-32381 DoS", { size: 11, fill: "var(--text-muted)" });
+
+      // Top pipeline strip (y=72..172)
+      const steps = [
+        { x: 24, w: 204, t: "① XGrammarCompiler", l1: "json(strict) / regex / ebnf", l2: "TIMEOUT=20s · CACHE=10GiB", c: "var(--ev-b)", bg: "var(--ev-b-bg)" },
+        { x: 252, w: 204, t: "② prepare_sample.cpp", l1: "pinned host temp/top_p/seed", l2: "异步 H2D 避免 Python 拼装", c: "var(--ev-c)", bg: "var(--ev-c-bg)" },
+        { x: 480, w: 204, t: "③ apply_token_bitmask", l1: "target_sampling.py#L385", l2: "row_mask 跳过非结构化请求", c: "var(--danger)", bg: "rgba(248,81,73,0.14)" },
+        { x: 708, w: 188, t: "④ fused / rejection", l1: "float_to_fixed 定点采样", l2: "衔接 DSpark 变长验证", c: "var(--ev-a)", bg: "var(--ev-a-bg)" },
+      ];
+      steps.forEach((b, i) => {
+        s += box(b.x, 72, b.w, 84, { fill: b.bg, stroke: b.c, sw: 1.5, rx: 8 });
+        s += txt(b.x + b.w / 2, 97, b.t, { size: 10.6, weight: 700, anchor: "middle", mono: true, fill: b.c });
+        s += txt(b.x + b.w / 2, 118, b.l1, { size: 9.5, anchor: "middle", mono: true });
+        s += txt(b.x + b.w / 2, 138, b.l2, { size: 9.1, anchor: "middle", fill: "var(--text-muted)" });
+        if (i < steps.length - 1) s += line(b.x + b.w, 114, steps[i + 1].x - 2, 114, { stroke: "var(--text-muted)", sw: 1.5, arrow: `${id}-arr-n` });
+      });
+
+      // Bottom side-by-side comparison: CUDA 43L vs Ascend 78L (y=184..444)
+      s += box(24, 184, 424, 258, { fill: "var(--bg-panel)", stroke: "var(--ev-b)", sw: 1.5, rx: 9 });
+      s += txt(42, 210, "CUDA · structure_output.py (43L)", { size: 10.6, weight: 700, fill: "var(--ev-b)", mono: true });
+      s += pill(326, 193, 108, 20, "稀疏条件写", { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", color: "var(--ev-b)", mono: false });
+      s += box(42, 226, 388, 44, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
+      s += txt(56, 245, "T.Kernel(num_rows, ceil(V/8192), threads=128)", { size: 9.6, weight: 700, mono: true });
+      s += txt(56, 261, "T.pdl_sync() → 等上游 Logits 核完成（硬件重叠）", { size: 9.1, fill: "var(--text-muted)" });
+      s += box(42, 282, 388, 92, { fill: "var(--bg-code)", stroke: "var(--ev-b)", dash: "4 3", rx: 6 });
+      s += txt(56, 304, "1. bitmask_smem 仅 1,024 B/tile (8192/32×4B)", { size: 9.6, mono: true });
+      s += txt(56, 326, "2. for i in T.Parallel(8192):", { size: 9.6, mono: true });
+      s += txt(56, 348, "   if (word & (1<<(i%32))) == 0:", { size: 9.6, mono: true, fill: "var(--ev-b)" });
+      s += txt(56, 366, "       logits[n, col] = -inf   // 合法 token 零写回!", { size: 9.4, weight: 700, mono: true, fill: "var(--ev-a)" });
+      s += txt(42, 404, "核心取舍：高并发线程束 + 仅改写被禁 token，最大限度压低", { size: 9.8, fill: "var(--text-muted)" });
+      s += txt(42, 422, "HBM 写流量；当约束很宽松时几乎不产生额外写带宽。", { size: 9.8, fill: "var(--text-muted)" });
+
+      s += box(472, 184, 424, 258, { fill: "var(--bg-panel)", stroke: "var(--ev-a)", sw: 1.5, rx: 9 });
+      s += txt(490, 210, "Ascend · structure_output.py (78L)", { size: 10.6, weight: 700, fill: "var(--ev-a)", mono: true });
+      s += pill(768, 193, 114, 20, "7-stage SIMD", { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", color: "var(--ev-a)", mono: false });
+      s += box(490, 226, 388, 44, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
+      s += txt(504, 245, "T.Persistent([num_rows], num_cores) + 7-stage UB", { size: 9.6, weight: 700, mono: true });
+      s += txt(504, 261, "T.assume_no_conflict → 声明 disjoint tile 安全原地写", { size: 9.1, fill: "var(--text-muted)" });
+      s += box(490, 282, 388, 92, { fill: "var(--bg-code)", stroke: "var(--ev-a)", dash: "4 3", rx: 6 });
+      s += txt(504, 304, "with T.SimdVF():  // 64-lane 向量指令作用域", { size: 9.6, mono: true });
+      s += txt(504, 326, "  words = T.simd.vsel(word0, word1, low_half)", { size: 9.4, mono: true });
+      s += txt(504, 348, "  allowed = T.simd.vcmps(words & flags, 0, \"ne\")", { size: 9.3, mono: true, fill: "var(--ev-a)" });
+      s += txt(504, 366, "  T.simd.vsts(ub, vsel(vals, -inf, allowed))", { size: 9.4, weight: 700, mono: true, fill: "var(--ev-c)" });
+      s += txt(490, 404, "核心取舍：UB 7 级流水掩盖 GM DMA 延迟 + 无分支 SIMD", { size: 9.8, fill: "var(--text-muted)" });
+      s += txt(490, 422, "整块写回，最大化跑满 Vector Core 吞吐。", { size: 9.8, fill: "var(--text-muted)" });
+    }
+
+    s += "</svg>";
+    return s;
+  }
+
+  // =========================================================================
+  // Registry of all 10 Precision Interactive Blueprints
   // =========================================================================
   const BLUEPRINTS = {
     "ch02-ced-yoco": {
-      title: "图 2 · CED 2D 时空截断与两处 SWA Bounded Replay",
+      title: "图 2 · 哪些位置继续计算",
+      guided: true,
       tabs: [
         {
           id: "prefill",
-          label: "① Prefill 截断（~8B）",
-          render: (id) => renderCh02Ced(id, "prefill"),
-          takeaway: "<b>一眼看懂：</b>Prefill 时只有 L0–L19（Encoder）和 L20 投影处理 100% token；<b>L21–L39 前 98.3% token 被 YoCo 直接跳过</b>，末尾 140 tok 才走完 Decoder 产出首 token。",
+          label: "读入 · Prefill",
+          render: (id, stacked) => renderCh02Ced(id, "prefill", stacked),
+          takeaway: "启用 <b>compact</b> 后，灰色部分的 8,052 个位置仍可被查询。解码器省去了 <b>8,052 ÷ 8,192 ≈ 98.3%</b> 的查询位置，实际耗时还取决于编码和缓存写入等工作。",
         },
         {
           id: "decode",
-          label: "② Decode 步进（~16B）",
-          render: (id) => renderCh02Ced(id, "decode"),
-          takeaway: "<b>一眼看懂：</b>Decode 每步必须垂直贯通 <b>全部 40 层 + 3 层 DSpark</b>，所以激活参数是 Prefill 的 2 倍（~16B）；历史前缀则全靠稀疏 Top-512 从 HBM 拉取。",
+          label: "生成 · Decode",
+          render: (id, stacked) => renderCh02Ced(id, "decode", stacked),
+          takeaway: "这里画的是<b>一次生成一个 token</b> 的情况。启用 DSpark 时，额外的 3 层会先起草，主干可以一次验证多个位置。",
         },
         {
           id: "hit",
-          label: "③ 3FS 命中·SWA 缺失重放",
-          render: (id) => renderCh02Ced(id, "hit"),
-          takeaway: "<b>一眼看懂：</b>即使 DRAM SWA 过期，也不必废掉 128K 的 3FS Global KV 缓存——只需在末尾 <b>回退重放 128 tok</b> 即可重建 Encoder SWA（代价仅 ~0.1%）。",
+          label: "复用 · 3FS",
+          render: (id, stacked) => renderCh02Ced(id, "hit", stacked),
+          takeaway: "<b>128</b> 从旧前缀末尾往前数，<b>140</b> 从新输入末尾往前数。图中放大了这两段，便于看清各自的位置。",
         },
       ],
     },
     "ch02-csa2-funnel": {
-      title: "图 4 · CSA2 40 层复用脊柱 · Pre-RoPE 分叉 · 两级稀疏漏斗",
+      title: "图 4 · 一个查询的选择范围",
+      guided: true,
       tabs: [
-        {
-          id: "128k",
-          label: "128K 上下文（漏斗 8×）",
-          render: (id) => renderCh02Csa2(id, "128k"),
-          takeaway: "<b>核心洞察：</b>36/40 层不存 Global KV，30/40 层不算 Indexer；L20 先把 128K 压成 16,384 候选池，后续 4 个 Reindex 层全部退化为 <b>O(1)</b> 池内重选。",
-        },
-        {
-          id: "1m",
-          label: "1M 上下文（漏斗 64×）",
-          render: (id) => renderCh02Csa2(id, "1m"),
-          takeaway: "<b>核心洞察：</b>1M 超长上下文 Global KV 总计仅 <b>933.2 MB/req</b>；L20 候选池压缩率达 <b>64×</b>，且末块保护不变量保证最新未满 8 的 token 绝不会被丢弃。",
-        },
-      ],
+        { id: "8k", label: "8K · 原记录", n: 8192 },
+        { id: "128k", label: "128K · 加长", n: 131072 },
+        { id: "1m", label: "1M · 最长", n: 1048576 },
+      ].map(({ id, label, n }) => ({
+        id, label,
+        render: (diagramId, stacked) => renderCh02Csa2(diagramId, n, stacked),
+        takeaway: n <= 16384
+          ? "原记录只有 <b>1,024 块</b>，全部放得进候选池。切到 <b>128K</b>，看 L20 和 L24 的打分范围如何变化。"
+          : `L20 仍给 <b>${guideCount(n)}</b> 个位置打分。L24、L28、L32、L36 各自只需给 <b>16,384</b> 个候选位置打分，范围缩到原来的 <b>1/${n / 16384}</b>。`,
+      })),
     },
     "ch03-moe-arch": {
       title: "图 3 · MoE 双模态选权解耦 · 非对称精度 · EP64 重叠",
@@ -1336,19 +1284,23 @@
       ],
     },
     "ch04-engram-async": {
-      title: "图 8 · Engram 跨 14 层零停顿 RDMA 预取与门控解剖",
+      title: "图 8 · Engram 如何读出和使用记忆",
+      guided: true,
       tabs: [
         {
-          id: "txt",
-          label: "文本 Token（异步预取 + 注入）",
-          render: (id) => renderCh04Engram(id, "txt"),
-          takeaway: "<b>一眼看懂：</b>查表只依赖 Token ID 不依赖隐状态 → L0 启动前就发起单边 RDMA GET，把 183 GiB DRAM 查表 <b>完全掩盖在 L0 / L0–L13 之下</b>；真瓶颈是 256B 小包 NIC Mpps。",
+          id: "txt", label: "从短语到残差",
+          render: (id, stacked) => renderCh04Engram(id, "txt", stacked),
+          takeaway: "<b>前两步</b>只依赖短语和模型参数。<b>第三步</b>才用到包含上文信息的隐藏状态，第四步保留原状态并加上增量。",
         },
         {
-          id: "img",
-          label: "图像 Token（哨兵置 0 拦截）",
-          render: (id) => renderCh04Engram(id, "img"),
-          takeaway: "<b>一眼看懂：</b>图像 patch token 不对应自然语言 N-gram，<code>embed_hook</code> 通过哨兵强制把门控 <code>αₜ=0</code>，彻底阻断错误查表污染残差主干。",
+          id: "prefetch", label: "异步预取",
+          render: (id, stacked) => renderCh04Engram(id, "prefetch", stacked),
+          takeaway: "图中时间线仅示意依赖关系。<b>183.11 GiB</b> 是两层表的总容量，每个文本位置每层只需读 <b>6 KiB</b> 权重和 <b>192 B</b> 缩放因子。",
+        },
+        {
+          id: "img", label: "遇到图像",
+          render: (id, stacked) => renderCh04Engram(id, "img", stacked),
+          takeaway: "<b>图像之后的文本</b>仍可查表，只是回看在图像处截断。<b>图像位置本身</b>不接收 Engram 的增量。",
         },
       ],
     },
@@ -1371,7 +1323,7 @@
           id: "sp",
           label: "聚焦 V4.1 Mega-mHC",
           render: (id) => renderCh04Mhc(id, "sp"),
-          takeaway: "<b>工程落地：</b><code>77/80</code> 子层入口直走单个 <code>deep_gemm.mega_mhc</code>（Split-K=16 铺满 SM），仅 L0 / L1 / L14 因 Engram 外部钩子回退拆分。",
+          takeaway: "<b>工程落地：</b><code>77/80</code> 子层入口直走单个 <code>deep_gemm.mega_mhc</code>（Split-K=16 铺满 SM），L0 初始化残差流，L1 和 L14 插入 Engram，这三个注意力入口单独处理。",
         },
       ],
     },
@@ -1422,6 +1374,13 @@
       tabs: [
         { id: "read", label: "读削尾路径（发 11 取先到 10）", render: (id) => renderCh12ThreeFs(id, "read"), takeaway: "<b>一眼看懂：</b><code>ReadQuorum</code> 并发请求 11 盘，遇到 <code>D3</code> 18ms 慢盘抖动时直接用先到的 <b>10 盘（含 P1）</b>无阻塞还原返回。" },
         { id: "write", label: "写编码路径（ISA-L 10+2）", render: (id) => renderCh12ThreeFs(id, "write"), takeaway: "<b>一眼看懂：</b>绕过 FUSE 与 MDS 文件树锁，直接通过 <code>libhf3fs_kvcache.so</code> 写 <code>0x13</code> EC 分片，仅 <b>1.2× 空间开销</b>（比 3 副本省 60% SSD）。" },
+      ],
+    },
+    "ch18-protocol-multimodal-xgrammar": {
+      title: "图 16 · 协议层归一化 · 多模态零拷贝 E 端 · XGrammar 约束解码",
+      tabs: [
+        { id: "proto", label: "① 协议 + 多模态零拷贝 E 端", render: (id) => renderCh18Protocol(id, "proto"), takeaway: "<b>一眼看懂：</b><code>deepseek-recipe</code> 隔离三类 API 差异，<code>SharedTorchMemoryPool (8 GiB)</code> 零拷贝送裸 RGB 上卡，末尾经 <code>&lt;｜DSML｜&gt;</code> 状态机流式回译 SSE。" },
+        { id: "xgrammar", label: "② XGrammar 与 SM100/Ascend 掩码核", render: (id) => renderCh18Protocol(id, "xgrammar"), takeaway: "<b>双端本质：</b>Bitmask 仅 <code>16,160 B/row</code>（logits 的 3.125%）；CUDA 靠 <code>if bit==0</code> 稀疏写省带宽，Ascend 靠 7-stage UB + <code>T.SimdVF</code> 无分支满跑 Vector Core。" },
       ],
     },
   };

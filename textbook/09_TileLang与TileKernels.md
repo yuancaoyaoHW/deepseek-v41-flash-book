@@ -650,6 +650,27 @@ sequenceDiagram
   SMEM->Reg->GMEM           xs[0]->xl->ol  xs[1]->xl->ol  xs[0]->xl->ol  xs[1]->xl->ol -> layer_input
 ```
 
+### 7.6 核心算子补遗与 SM100 CUDA（34）vs Ascend 950DT（33）双端并排解剖 `[A]`
+
+在 `DeepInfer/deepinfer/model_executor/layers/tilelang_ops/` 下，CUDA 与 Ascend 后端高度对称：**CUDA 共 34 个算子文件、Ascend 共 33 个算子文件、双端共有 31 个**（统计排除 `__init__.py`）`[A]`：
+- **CUDA 独有（3 个）**：`outlier_detection.py`、`prepare_decode_metadata.py`、`quant.py`；
+- **Ascend 独有（2 个）**：`kv_quant.py`、`prepare_v4_decode_metadata.py`。
+
+此前正文未单独索引的 3 个高频 CUDA 核心胶水算子职责如下 `[A]`：
+
+| 算子文件 | 行数 | 关键函数签名 | 核心职责与上下游衔接 |
+| :--- | :---: | :--- | :--- |
+| [`cuda/fused_transform.py`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/fused_transform.py#L17-L578) | 578 | `fused_norm_rope_cast_store_kvcache_tl` | 融合 RMSNorm + RoPE + FP8/FP4 量化 + Paged KV Cache 写入，减少多核往返 HBM |
+| [`cuda/compress.py`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/compress.py#L31-L323) | 323 | `compress_and_update_state_{prefill,decode}_tl` | 驱动 Encoder `L2/L8/L14` 的 `m=2` 压缩并同步维护 `ca_state`/`ica_state` |
+| [`cuda/candidate_blocks.py`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/candidate_blocks.py#L16-L225) | 225 | `candidate_block_max_tl` / `get_candidate_compact_lens_tl` / `restore_candidate_indices_inplace_tl` | 为 `L20` 生成与还原 `2048×8` 分层候选池，保障 `L24/28/32/36` Reindex 退化为 $O(1)$ |
+
+#### 3 组代表算子 SM100 CUDA vs Ascend 950DT 编程范式并排对比 `[A]`
+
+| 对比维度 | **`structure_output.py`**（43L vs 78L） | **`compress.py`**（323L vs 432L） | **`fused_sample.py`**（540L vs 708L） |
+| :--- | :--- | :--- | :--- |
+| **CUDA (`target="cuda"`)** | `threads=128`, `T.pdl_sync()`, `T.Parallel(8192)`；仅 `bit==0` 稀疏写 `-inf`（[`L18-L43`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/structure_output.py#L18-L43)） | 动态 `_num_threads` / `_compute_dim_block`，依赖 SIMT 线程束并发掩盖延迟（[`L7-L323`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/compress.py#L7-L323)） | 单核 `fused_sample_tl` 融合 logits 归一化、Top-K/P 截断与采样（[`L29-L540`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/fused_sample.py#L29-L540)） |
+| **Ascend (`tilelang.ascend`)** | `T.Persistent` + `T.Pipelined(num_stages=7)` + `T.assume_no_conflict` + `T.SimdVF()` 无分支向量写回（[`L17-L78`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/asc/structure_output.py#L17-L78)） | 显式管理 Vector Core 持久化循环与 UB 分块搬运（[`L12-L432`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/asc/compress.py#L12-L432)） | 拆分 `_get_lse_block_size` + `accumulate_search_chunk` 多段 UB 分块归约（[`L22-L708`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/asc/fused_sample.py#L22-L708)） |
+
 ---
 
 ## 8. 性能数据与瓶颈分析

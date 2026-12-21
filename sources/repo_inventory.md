@@ -1482,3 +1482,93 @@
   - `examples/ascend/flashmla/README.md` (92 L)
   - `examples/ascend/flashmla/decode.py` (14 L)
   - ...（其余 1141 个文件已省略）
+
+---
+
+## `deepseek-recipe` (`935817c66f`, 139 files)
+
+- `.gitignore`
+- `CHANGELOG.md`
+- `Cargo.lock`
+- `Cargo.toml`
+- `LICENSE`
+- `README.md`
+- `README.zh.md`
+- `deepseek-recipe/Cargo.toml`
+- `deepseek-recipe/LICENSE`
+- `deepseek-recipe/src/error_response.rs`
+- `deepseek-recipe/src/lib.rs`
+- `deepseek-recipe/src/protocol/anthropic/messages/mod.rs`
+- `deepseek-recipe/src/protocol/anthropic/messages/request/convert.rs`
+- `deepseek-recipe/src/protocol/anthropic/messages/request/mod.rs`
+- `deepseek-recipe/src/protocol/anthropic/messages/request/schema.rs`
+- `deepseek-recipe/src/protocol/anthropic/messages/response/chunk_generator.rs`
+- `deepseek-recipe/src/protocol/anthropic/messages/response/mod.rs`
+- `deepseek-recipe/src/protocol/anthropic/messages/response/schema.rs`
+- `deepseek-recipe/src/protocol/anthropic/mod.rs`
+- `deepseek-recipe/src/protocol/client_tools.rs`
+- `deepseek-recipe/src/protocol/image.rs`
+- `deepseek-recipe/src/protocol/json_schema.rs`
+- `deepseek-recipe/src/protocol/mod.rs`
+- `deepseek-recipe/src/protocol/openai/chat_completion/mod.rs`
+- `deepseek-recipe/src/protocol/openai/chat_completion/request/convert.rs`
+- `deepseek-recipe/src/protocol/openai/chat_completion/request/mod.rs`
+- `deepseek-recipe/src/protocol/openai/chat_completion/request/schema.rs`
+- `deepseek-recipe/src/protocol/openai/chat_completion/response/chunk_generator.rs`
+- `deepseek-recipe/src/protocol/openai/chat_completion/response/mod.rs`
+- `deepseek-recipe/src/protocol/openai/chat_completion/response/schema.rs`
+- ... (+109 more files)
+
+---
+
+## `DualPipe` (`030ce4325f`, 13 files)
+
+- `.gitignore`
+- `LICENSE`
+- `README.md`
+- `dualpipe/__init__.py`
+- `dualpipe/comm.py`
+- `dualpipe/dualpipe.py`
+- `dualpipe/dualpipev.py`
+- `dualpipe/utils.py`
+- `examples/example_dualpipe.py`
+- `examples/example_dualpipev.py`
+- `images/dualpipe.png`
+- `images/dualpipev.png`
+- `setup.py`
+
+---
+
+## `smallpond` (`52ecc5e455`, 78 files)
+
+- `.github/workflows/ci.yml`
+- `.gitignore`
+- `LICENSE`
+- `MANIFEST.in`
+- `Makefile`
+- `README.md`
+- `benchmarks/file_io_benchmark.py`
+- `benchmarks/gray_sort_benchmark.py`
+- `benchmarks/hash_partition_benchmark.py`
+- `benchmarks/urls_sort_benchmark.py`
+- `docs/Makefile`
+- `docs/make.bat`
+- `docs/source/api/dataframe.rst`
+- `docs/source/api/dataset.rst`
+- `docs/source/api/execution.rst`
+- `docs/source/api/nodes.rst`
+- `docs/source/api/tasks.rst`
+- `docs/source/api.rst`
+- `docs/source/conf.py`
+- `docs/source/getstarted.rst`
+- `docs/source/index.rst`
+- `docs/source/internals.rst`
+- `examples/__init__.py`
+- `examples/fstest.py`
+- `examples/shuffle_data.py`
+- `examples/shuffle_mock_urls.py`
+- `examples/sort_mock_urls.py`
+- `examples/sort_mock_urls_v2.py`
+- `pyproject.toml`
+- `smallpond/__init__.py`
+- ... (+48 more files)

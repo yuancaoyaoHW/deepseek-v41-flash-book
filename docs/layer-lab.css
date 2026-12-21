@@ -1,0 +1,935 @@
+/* Lab 1 occupies the unused chapter rail only while its view is mounted. */
+[data-theme="light"] #dsv41-flow {
+  color-scheme: light;
+}
+[data-theme="dark"] #dsv41-flow {
+  color-scheme: dark;
+}
+.workspace.layer-lab {
+  --rail-w: 0px;
+}
+.workspace.layer-lab .right-rail {
+  display: none;
+}
+.workspace.layer-lab .main-pane {
+  padding: 18px clamp(12px, 2vw, 32px) 40px;
+}
+#dsv41-flow :is(button, select):not(:disabled) {
+  cursor: pointer;
+}
+#dsv41-flow :is(button, select, a):focus-visible {
+  outline: 2px solid var(--cobalt);
+  outline-offset: 2px;
+}
+#dsv41-flow .rows .col:focus-visible {
+  z-index: 2;
+}
+#dsv41-flow .rows .col {
+  min-width: 0;
+}
+#dsv41-flow .expanders button {
+  min-width: 0;
+}
+#dsv41-flow .extra dd {
+  overflow-wrap: anywhere;
+}
+.layer-notes {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 12px 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.layer-notes nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.layer-notes code {
+  overflow-wrap: anywhere;
+}
+
+#dsv41-flow {
+  --paper: light-dark(#fff, #121a27);
+  --canvas: light-dark(#f2f6fc, #0c1524);
+  --ink: light-dark(#101e34, #edf4ff);
+  --muted: light-dark(#51657e, #a5b7ce);
+  --border: light-dark(#d6e0ec, #2a3a50);
+  --faint: light-dark(#e8eef6, #1b2a40);
+  --cobalt: light-dark(#1456c8, #83b4ff);
+  --key: light-dark(#007868, #36ddbd);
+  --top: light-dark(#a04d04, #ffb451);
+  --draft: light-dark(#724bb5, #ba98ff);
+  --track: light-dark(#94a8c5, #637e9d);
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --pad: 22px;
+  background: var(--paper);
+  color: var(--ink);
+  font:
+    14px/1.45 -apple-system,
+    BlinkMacSystemFont,
+    "SF Pro Text",
+    "PingFang SC",
+    "Microsoft YaHei",
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  border-radius: 17px;
+  border: 1px solid var(--border);
+  container: flow / inline-size;
+  isolation: isolate;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+#dsv41-flow * {
+  box-sizing: border-box;
+}
+#dsv41-flow button,
+#dsv41-flow select {
+  padding: 0;
+  margin: 0;
+  appearance: none;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  font: inherit;
+  color: inherit;
+  touch-action: manipulation;
+}
+#dsv41-flow :disabled {
+  opacity: 0.35;
+}
+#dsv41-flow button svg,
+#dsv41-flow label svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  stroke-width: 1.7;
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+}
+#dsv41-flow :is(header, .mode-row, .reading, .nav-wrap, .extra) {
+  padding-inline: var(--pad);
+}
+#dsv41-flow
+  :is(
+    header,
+    .mode-row,
+    .reading,
+    .lab-name,
+    .transport,
+    .lens,
+    .selected-layer,
+    .markers,
+    .expanders,
+    .insight,
+    .increment
+  ) {
+  display: flex;
+  align-items: center;
+}
+#dsv41-flow :is(header, .mode-row, .reading) {
+  justify-content: space-between;
+  gap: 10px;
+}
+#dsv41-flow header {
+  padding-block: 14px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+#dsv41-flow .lab-name {
+  gap: 12px;
+}
+#dsv41-flow h1 {
+  font-size: 19px;
+  font-weight: 670;
+  letter-spacing: -0.04em;
+  margin: 0;
+  line-height: 1.26;
+  color: var(--ink);
+}
+#dsv41-flow .model {
+  font: 550 11px/1.45 var(--mono);
+  color: var(--muted);
+  letter-spacing: 0.025em;
+  margin-bottom: 1px;
+}
+#dsv41-flow .transport {
+  gap: 5px;
+}
+#dsv41-flow .transport button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  font: 550 13px var(--mono);
+  color: var(--muted);
+}
+#dsv41-flow .transport button:hover:not(:disabled),
+#dsv41-flow .expanders button:hover {
+  background: var(--faint);
+  color: var(--ink);
+}
+#dsv41-flow .transport button[data-play] {
+  padding-inline: 15px 17px;
+  color: #fff;
+  background: #1959d6;
+  font:
+    550 13px -apple-system,
+    BlinkMacSystemFont,
+    "PingFang SC",
+    sans-serif;
+  box-shadow:
+    inset 0 1px 0 #ffffff38,
+    0 2px 4px #05318a21;
+}
+#dsv41-flow .transport button[data-play]:hover {
+  background: #0648bb;
+  color: white;
+}
+#dsv41-flow .transport button[data-play] svg {
+  fill: currentColor;
+  stroke-width: 1;
+}
+#dsv41-flow .transport button[data-speed] {
+  margin-left: 4px;
+  border: 1px solid var(--border);
+  font-size: 12px;
+  min-width: 40px;
+}
+#dsv41-flow .stage {
+  position: relative;
+  isolation: isolate;
+  background:
+    radial-gradient(ellipse at 80% 52%, light-dark(#d9e6ff99, #102e5d80), transparent 45%),
+    radial-gradient(ellipse at 16% 47%, light-dark(#d7f2efaa, #0a41463d), transparent 45%), var(--canvas);
+  border-bottom: 1px solid var(--border);
+}
+#dsv41-flow .stage:before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle, color-mix(in srgb, var(--track) 43%, transparent) 0.75px, transparent 1px)
+    center / 16px 16px;
+  mask-image: linear-gradient(transparent, #000 33%, #000 73%, transparent);
+  z-index: -1;
+  pointer-events: none;
+}
+#dsv41-flow .mode-row {
+  padding-top: 15px;
+  flex-wrap: wrap;
+}
+#dsv41-flow .selected-layer {
+  gap: 9px;
+}
+#dsv41-flow .selected-layer label {
+  position: relative;
+}
+#dsv41-flow .selected-layer select {
+  font: 690 26px/1.15 var(--mono);
+  letter-spacing: -0.065em;
+  color: var(--cobalt);
+  padding: 2px 16px 2px 0;
+  width: 62px;
+}
+#dsv41-flow .selected-layer option {
+  font: 14px var(--mono);
+  color: var(--ink);
+  background: var(--paper);
+}
+#dsv41-flow .selected-layer label svg {
+  width: 13px;
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--cobalt);
+  pointer-events: none;
+}
+#dsv41-flow .phase {
+  font-size: 14px;
+  font-weight: 600;
+}
+#dsv41-flow .mode {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font: 500 12px var(--mono);
+  color: var(--muted);
+}
+#dsv41-flow .mode:before {
+  content: "";
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--track);
+}
+#dsv41-flow .lens {
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--border) 48%, var(--canvas));
+  padding: 3px;
+  gap: 1px;
+}
+#dsv41-flow .lens button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 12px;
+  padding: 7px 11px;
+  border-radius: 7px;
+  line-height: 16px;
+}
+#dsv41-flow .lens svg {
+  width: 15px;
+  height: 15px;
+}
+#dsv41-flow .lens button[aria-pressed="true"] {
+  background: var(--paper);
+  box-shadow: 0 1px 4px #10284e21;
+  color: var(--cobalt);
+  font-weight: 650;
+}
+#dsv41-flow .drawing {
+  position: relative;
+  margin: 2px var(--pad);
+  height: clamp(282px, 33cqw, 332px);
+}
+#dsv41-flow .drawing > svg {
+  width: 100%;
+  height: 100%;
+  position: absolute;
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+}
+#dsv41-flow .drawing text {
+  font-family: inherit;
+}
+#dsv41-flow .drawing .hit {
+  position: absolute;
+  display: block;
+  border-radius: 12px;
+}
+#dsv41-flow .drawing .hit:hover {
+  background: color-mix(in srgb, var(--cobalt) 6%, transparent);
+}
+#dsv41-flow .reading {
+  padding-block: 12px 16px;
+  flex-wrap: wrap;
+}
+#dsv41-flow .insight {
+  font-size: 13px;
+  gap: 0;
+  display: block;
+  line-height: 1.75;
+}
+#dsv41-flow .insight b {
+  font-family: var(--mono);
+  font-weight: 650;
+}
+#dsv41-flow .key {
+  --t: var(--key);
+  color: var(--key);
+}
+#dsv41-flow .top {
+  --t: var(--top);
+  color: var(--top);
+}
+#dsv41-flow .increment {
+  font-size: 12px;
+  color: var(--muted);
+  gap: 7px;
+  white-space: nowrap;
+}
+#dsv41-flow .increment strong {
+  font: 650 13px var(--mono);
+  color: var(--ink);
+}
+#dsv41-flow .nav-wrap {
+  padding-block: 17px 14px;
+}
+#dsv41-flow .rail {
+  display: flex;
+  gap: 12px;
+  --indent: 79px;
+}
+#dsv41-flow .bank {
+  min-width: 0;
+  position: relative;
+  flex: var(--count) 1 0px;
+}
+#dsv41-flow .bank:first-child {
+  padding-left: var(--indent);
+}
+#dsv41-flow .bank:last-child {
+  min-width: 65px;
+}
+#dsv41-flow .bank h3 {
+  margin: 0 0 7px;
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 600;
+  line-height: 1.5;
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+#dsv41-flow .bank h3 small {
+  font: 11px var(--mono);
+  font-weight: 450;
+}
+#dsv41-flow .bank.current h3 {
+  color: var(--ink);
+}
+#dsv41-flow .bank.current h3:before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--cobalt);
+}
+#dsv41-flow .rows {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--count), minmax(0, 1fr));
+  grid-template-rows: 27px 23px 23px;
+  row-gap: 4px;
+}
+#dsv41-flow .rows .col {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  position: relative;
+  height: 81px;
+  z-index: 1;
+  border-radius: 5px;
+}
+#dsv41-flow .rows .col span {
+  font: 500 11px/24px var(--mono);
+  width: 100%;
+  letter-spacing: -0.03em;
+  border-radius: 5px;
+  color: var(--muted);
+}
+#dsv41-flow .rows .col.src span {
+  color: var(--ink);
+  font-weight: 700;
+}
+#dsv41-flow .rows .col:hover {
+  background: color-mix(in srgb, var(--cobalt) 9%, transparent);
+}
+#dsv41-flow .rows .col[aria-pressed="true"] span {
+  background: var(--cobalt);
+  color: var(--paper);
+  font-weight: 700;
+}
+#dsv41-flow .rows .col[aria-pressed="true"]:after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 23px;
+  transform: translateX(-50%);
+  border: 4px solid transparent;
+  border-top: 5px solid var(--cobalt);
+}
+#dsv41-flow .rows .segment {
+  margin: 0 1px;
+  background: color-mix(in srgb, var(--t) 10%, var(--paper));
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font: 600 11px var(--mono);
+  pointer-events: none;
+}
+#dsv41-flow .rows .segment.active {
+  background: color-mix(in srgb, var(--t) 24%, var(--paper));
+}
+#dsv41-flow .rows .local {
+  background:
+    repeating-linear-gradient(-45deg, transparent 0 4px, color-mix(in srgb, var(--track) 15%, transparent) 4px 5px),
+    var(--canvas);
+  color: var(--muted);
+  font-size: 11px;
+}
+#dsv41-flow .rows .rowname {
+  position: absolute;
+  left: calc(-1 * var(--indent));
+  font-size: 12px;
+  line-height: 23px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 550;
+}
+#dsv41-flow .rows .rowname::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--t);
+}
+#dsv41-flow .rows .rowname.top::before {
+  transform: rotate(45deg);
+  border-radius: 1px;
+}
+#dsv41-flow .rows .rowname:first-of-type {
+  color: var(--muted);
+}
+#dsv41-flow .rows .rowname:first-of-type:before {
+  display: none;
+}
+#dsv41-flow .bank:not(:first-child) .rowname {
+  display: none;
+}
+#dsv41-flow .markers {
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 16px;
+  color: var(--muted);
+  font-size: 12px;
+}
+#dsv41-flow .markers .roles {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+#dsv41-flow .markers .roles span {
+  white-space: nowrap;
+}
+#dsv41-flow .markers .roles b {
+  color: var(--ink);
+  font-family: var(--mono);
+}
+#dsv41-flow .markers .special {
+  margin-left: auto;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+#dsv41-flow .special button {
+  color: var(--cobalt);
+  font-weight: 550;
+  font-family: var(--mono);
+  line-height: 22px;
+}
+#dsv41-flow .special button:hover {
+  text-decoration: underline;
+}
+#dsv41-flow .expanders {
+  border-top: 1px solid var(--border);
+  background: var(--canvas);
+}
+#dsv41-flow .expanders button {
+  display: flex;
+  padding: 13px var(--pad);
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 550;
+  flex: 1;
+  white-space: nowrap;
+}
+#dsv41-flow .expanders .mini-icon {
+  display: flex;
+  color: var(--cobalt);
+}
+#dsv41-flow .expanders button + button {
+  border-left: 1px solid var(--border);
+}
+#dsv41-flow .expanders .down {
+  width: 13px;
+  margin-left: auto;
+  color: var(--muted);
+}
+#dsv41-flow .expanders button[aria-expanded="true"] .down {
+  transform: rotate(180deg);
+}
+#dsv41-flow .expanders button[aria-expanded="true"] {
+  background: var(--paper);
+  color: var(--cobalt);
+}
+#dsv41-flow .detail-mini {
+  font: 12px var(--mono);
+  color: var(--muted);
+}
+#dsv41-flow .expanders b {
+  font: 650 13px var(--mono);
+}
+#dsv41-flow .extra {
+  padding-block: 14px 18px;
+  font-size: 13px;
+}
+#dsv41-flow .extra dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  margin: 0;
+  gap: 15px;
+}
+#dsv41-flow .extra dt {
+  font-size: 12px;
+  margin-bottom: 4px;
+  color: var(--muted);
+}
+#dsv41-flow .extra dd {
+  margin: 0;
+  font-weight: 550;
+}
+#dsv41-flow .allocation {
+  display: flex;
+  gap: 3px;
+  margin: 6px 0 12px;
+}
+#dsv41-flow .allocation button {
+  flex: 1;
+  min-width: 0;
+  background: color-mix(in srgb, var(--key) 10%, var(--paper));
+  padding: 7px 1px;
+  border-radius: 5px;
+  color: var(--key);
+  font: 600 12px/1.6 var(--mono);
+}
+
+#dsv41-flow .allocation button[aria-pressed="true"] {
+  background: var(--key);
+  color: var(--paper);
+}
+#dsv41-flow .allocation span {
+  display: block;
+  font-size: 11px;
+}
+#dsv41-flow .allocation + div {
+  color: var(--muted);
+  font-size: 12px;
+}
+@container flow (max-width:835px) {
+  #dsv41-flow :is(header, .stage, .nav-wrap, .expanders, .extra) {
+    --pad: 16px;
+  }
+  #dsv41-flow .rail {
+    --indent: 74px;
+  }
+  #dsv41-flow .rows .col:not(.src):not([aria-pressed="true"]) span {
+    color: transparent;
+  }
+  #dsv41-flow .rows .col:not(.src):not([aria-pressed="true"]):before {
+    content: "";
+    position: absolute;
+    top: 10px;
+    width: 1px;
+    height: 7px;
+    background: var(--track);
+  }
+  #dsv41-flow .rows .col[aria-pressed="true"] span {
+    min-width: 20px;
+  }
+  #dsv41-flow .rows .col.nextTo span {
+    color: transparent;
+  }
+  #dsv41-flow .markers .special {
+    margin-left: 0;
+  }
+}
+@container flow (max-width:740px) {
+  #dsv41-flow .detail-mini {
+    display: none;
+  }
+  #dsv41-flow .reading {
+    gap: 5px 10px;
+  }
+  #dsv41-flow .rail {
+    gap: 9px;
+  }
+  #dsv41-flow .bank h3 small {
+    display: none;
+  }
+  #dsv41-flow .bank:last-child h3 {
+    font-size: 12px;
+    gap: 3px;
+  }
+}
+@container flow (max-width:610px) {
+  #dsv41-flow .rail {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 13px;
+    --indent: 74px;
+  }
+  #dsv41-flow .bank,
+  #dsv41-flow .bank:last-child {
+    padding-left: var(--indent);
+  }
+  #dsv41-flow .bank:not(:first-child) .rowname {
+    display: flex;
+  }
+  #dsv41-flow .bank h3 {
+    margin-bottom: 2px;
+  }
+  #dsv41-flow .bank h3 small {
+    display: inline;
+  }
+  #dsv41-flow .bank:last-child {
+    display: flex;
+    align-items: center;
+    padding-left: 0;
+    gap: 12px;
+  }
+  #dsv41-flow .bank:last-child h3 {
+    min-width: 64px;
+  }
+  #dsv41-flow .bank:last-child .rows {
+    display: flex;
+    gap: 7px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  #dsv41-flow .bank:last-child .col {
+    height: 32px;
+    width: 36px;
+    align-items: center;
+    background: var(--canvas);
+  }
+  #dsv41-flow .bank:last-child .col[aria-pressed="true"] span {
+    color: var(--paper);
+  }
+  #dsv41-flow .bank:last-child .col::before,
+  #dsv41-flow .bank:last-child .col::after,
+  #dsv41-flow .bank:last-child .rowname {
+    display: none;
+  }
+  #dsv41-flow .bank:last-child .segment {
+    background: none;
+    font-size: 12px;
+  }
+  #dsv41-flow .mode-row {
+    gap: 6px;
+  }
+  #dsv41-flow .lens button {
+    padding: 6px 9px;
+  }
+  #dsv41-flow .lens svg {
+    display: none;
+  }
+  #dsv41-flow .drawing {
+    height: 254px;
+  }
+  #dsv41-flow .markers .special {
+    gap: 5px 12px;
+  }
+  #dsv41-flow .model {
+    font-size: 10px;
+  }
+}
+@container flow (max-width:475px) {
+  #dsv41-flow :is(header, .stage, .nav-wrap, .expanders, .extra) {
+    --pad: 12px;
+  }
+  #dsv41-flow .drawing {
+    height: 337px;
+    margin-block: 5px;
+  }
+  #dsv41-flow .lab-name {
+    gap: 6px;
+  }
+  #dsv41-flow .lab-name > svg {
+    width: 22px;
+  }
+  #dsv41-flow .model {
+    font-size: 9.5px;
+  }
+  #dsv41-flow h1 {
+    font-size: 16px;
+  }
+  #dsv41-flow header {
+    padding-block: 10px;
+    gap: 5px;
+  }
+  #dsv41-flow .transport {
+    gap: 2px;
+  }
+  #dsv41-flow .transport button[data-play] {
+    padding: 0;
+    min-width: 36px;
+  }
+  #dsv41-flow .transport button[data-speed] {
+    margin-left: 0;
+    min-width: 34px;
+  }
+  #dsv41-flow .transport span,
+  #dsv41-flow .phase {
+    display: none;
+  }
+  #dsv41-flow .lens button {
+    padding: 6px 7px;
+    font-size: 11px;
+  }
+  #dsv41-flow .selected-layer {
+    gap: 4px;
+  }
+  #dsv41-flow .selected-layer select {
+    font-size: 22px;
+    width: 55px;
+  }
+  #dsv41-flow .mode {
+    font-size: 11px;
+    gap: 5px;
+  }
+  #dsv41-flow .reading {
+    padding-block: 6px 12px;
+  }
+  #dsv41-flow .insight {
+    font-size: 12px;
+  }
+  #dsv41-flow .increment {
+    font-size: 11px;
+  }
+  #dsv41-flow .markers {
+    font-size: 11px;
+  }
+  #dsv41-flow .markers .roles {
+    gap: 7px;
+  }
+  #dsv41-flow .expanders button {
+    font-size: 12px;
+    gap: 5px;
+  }
+  #dsv41-flow .expanders b {
+    font-size: 11px;
+  }
+  #dsv41-flow .expanders .mini-icon {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #dsv41-flow .pulse {
+    display: none;
+  }
+}
+@container flow (max-width:337px) {
+  #dsv41-flow .lab-name > svg {
+    display: none;
+  }
+  #dsv41-flow .transport button[data-speed] {
+    min-width: 30px;
+  }
+  #dsv41-flow .transport button {
+    min-width: 30px;
+  }
+  #dsv41-flow .rail {
+    --indent: 70px;
+  }
+  #dsv41-flow .rows .rowname {
+    font-size: 11px;
+    gap: 5px;
+  }
+  #dsv41-flow .rows .local {
+    font-size: 10px;
+  }
+  #dsv41-flow .lens button {
+    padding-inline: 5px;
+  }
+}
+@media (pointer: coarse) {
+  #dsv41-flow .transport button,
+  #dsv41-flow .selected-layer select {
+    height: 42px;
+  }
+  #dsv41-flow .lens button {
+    min-height: 39px;
+  }
+}
+
+@container flow (max-width:370px) {
+  #dsv41-flow .model .prefix {
+    display: none;
+  }
+}
+@media (min-width: 821px) and (max-height: 815px) {
+  .workspace.layer-lab .main-pane {
+    padding-top: 12px;
+  }
+  #dsv41-flow .drawing {
+    height: clamp(242px, 34vh, 278px);
+  }
+  #dsv41-flow header {
+    padding-block: 10px;
+  }
+  #dsv41-flow .nav-wrap {
+    padding-block: 12px;
+  }
+  #dsv41-flow .markers {
+    margin-top: 10px;
+  }
+}
+
+#dsv41-flow .extra dd button {
+  font: 600 13px var(--mono);
+  color: var(--cobalt);
+}
+#dsv41-flow .extra dd button:hover {
+  text-decoration: underline;
+}
+#dsv41-flow .nav-wrap .roles {
+  align-items: center;
+}
+#dsv41-flow .nav-wrap .roles span:first-child {
+  color: var(--ink);
+  font-weight: 600;
+}
+#dsv41-flow .roles span:last-child {
+  border-left: 1px solid var(--border);
+  padding-left: 10px;
+}
+
+/* Leave room for search and theme controls on phones. */
+@media (max-width: 490px) {
+  body:has(.workspace.layer-lab) .topbar .brand-title {
+    display: none;
+  }
+  body:has(.workspace.layer-lab) .topbar :is(.brand-badge, .search-trigger) {
+    white-space: nowrap;
+  }
+  body:has(.workspace.layer-lab) .topbar .search-trigger {
+    padding-inline: 6px;
+    justify-content: center;
+  }
+}
+@media (max-width: 355px) {
+  body:has(.workspace.layer-lab) .topbar .progress-pill {
+    display: none;
+  }
+}
+@media (max-width: 820px) {
+  .workspace.layer-lab:not(.sidebar-open) .sidebar {
+    box-shadow: none;
+  }
+}
+@container flow (max-width:835px) {
+  #dsv41-flow .bank:not(:last-child) .rows .col:not([aria-pressed="true"]):is(:hover, :focus-visible) span {
+    color: var(--ink);
+    background: var(--paper);
+    min-width: 20px;
+    z-index: 3;
+    pointer-events: none;
+  }
+}
+@container flow (max-width:610px) {
+  #dsv41-flow .insight {
+    text-wrap: pretty;
+  }
+  #dsv41-flow .extra dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

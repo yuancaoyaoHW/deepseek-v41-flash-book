@@ -17,7 +17,7 @@
 - **本地离线阅读门户**：运行 `./open_reader.sh` 或直接打开 [`docs/index.html`](./docs/index.html)（含 `Cmd/Ctrl+K` 全栈搜索、Mermaid 缩放灯箱、证据等级高亮过滤、以及 4 大交互式 AI Infra 工程实验室）。
 - **Markdown 直读入口**：从 [`textbook/00_总览与技术地图.md`](./textbook/00_总览与技术地图.md) 开始。
 
-## 全书目录（总览与因果骨架 + 四篇 18 章 + 实战附录）
+## 全书目录（总览与因果骨架 + 五篇 19 章 + 实战附录）
 
 ### 总览与因果骨架
 - [00 总览与技术地图](./textbook/00_总览与技术地图.md)（图 1 整体架构图 · 五层算子依赖总图 · 参数速查 · 15 图总目）
@@ -46,7 +46,10 @@
 ### 第四篇：性能、演进与全栈索引篇（15–17）
 - [15 性能分析与 Benchmark](./textbook/15_性能分析与Benchmark.md)（Roofline 建模 · 官方 Pareto 像素标定 · SM100 vs Ascend 950DT）
 - [16 技术演进与横向比较](./textbook/16_技术演进与横向比较.md)（V1→V4.1 437× KV 演进 · DeepInfer vs vLLM V1 / SGLang / TRT-LLM）
-- [17 源码索引与参考资料](./textbook/17_源码索引与参考资料.md)（18 仓库 Commit 总表 · 分类跳转索引 · 术语表 · 参考资料）
+- [17 源码索引与参考资料](./textbook/17_源码索引与参考资料.md)（21 仓库 Commit 总表 · 分类跳转索引 · 术语表 · 参考资料）
+
+### 第五篇：协议层、多模态与训练栈（18）
+- [18 协议层、多模态与约束解码全链路](./textbook/18_协议层多模态与约束解码全链路.md)（`deepseek-recipe` 五 Crate 与 `<｜DSML｜>` 状态机 · `SharedTorchMemoryPool` 零拷贝视觉池 · `XGrammar` 与 SM100/Ascend 掩码核）
 
 ### 工程实战附录（v4.0）
 - [附录 · AI Infra 工程实战手册](./textbook/附录_AI_Infra工程实战手册.md)（三大角色 7/30 天源码精读路线 · 全量 62 个 `DEEPINFER_*` 环境变量表 · 12 道硬核工程推演题 · 10 项上线红线）

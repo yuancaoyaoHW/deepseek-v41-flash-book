@@ -64,6 +64,7 @@ EXPECTED_CHAPTERS = [
     "15_性能分析与Benchmark.md",
     "16_技术演进与横向比较.md",
     "17_源码索引与参考资料.md",
+    "18_协议层多模态与约束解码全链路.md",
 ]
 
 REQUIRED_FIG_MARKERS = [

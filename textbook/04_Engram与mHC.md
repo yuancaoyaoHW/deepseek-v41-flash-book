@@ -1,90 +1,110 @@
 # 第 04 章：Engram 条件记忆系统与 Single-Pass mHC / Mega-mHC
 
-> **证据分级约定**（本章全程严格执行）：
-> - **`[A]`**：直接来自本机核验的开源代码、配置文件或 Kernel 源码（附带真实 commit SHA 永久链接与精确 `#Lstart-Lend` 行号）。
-> - **`[B]`**：直接来自 `DeepSeek_V41_Tech_Report.txt` 官方技术报告（附带节号与页码）。
-> - **`[C]`**：来自官方文档 / README / 官方独立参考实现仓库（如 `deepseek-ai/Engram` Demo 或论文说明）。
-> - **`[D]`**：基于 `[A]`/`[B]` 事实的第一性原理数学推导、访存下界或架构分析（非实测数据）。
-> - **`[U]`**：未开源或报告未披露的细节（严禁臆测补全）。
+## 1. Engram 如何记住常见搭配？
 
----
+**连续几个 token 决定查哪些行，上下文决定把查到的特征加多少。** 这就是 Engram 的「条件记忆」。[原论文 §2](https://arxiv.org/html/2601.07372v1#S2) 把这两步称为检索和融合。`[C]`
 
-> **系统定位锚（Macro ↔ Micro）**  
-> - **全栈坐标与上下游**：`L1 · 模型算法架构` · 上游 [01 模型架构](./01_DeepSeek模型架构.md) → **本章** → 下游 [07 DeepGEMM Mega-mHC](./07_DeepGEMM源码.md) · [08 DeepEP `engram_fetch`](./08_DeepEP源码.md) · [09 TileKernels](./09_TileLang与TileKernels.md)  
-> - **服务的因果主链**：`C3`（196.61B 记忆外置 CPU DRAM + RDMA 预取）· `C5`（4 路残差 `20d→10d`）  
-> - **128K 统一标本账单**：命中 `S4`（`L0` 前提前发射 Engram RDMA GET，掩盖至 `L1/L14`）与 `S15`（38 层 `Mega-mHC`，估算占 Decode **~10%** `[D]`）；DRAM 主表 **`183.11 GiB`** + HBM SF **`5.72 GiB`** `[A][D]`。  
-> - **反事实雪崩（缺省/写坏后果）**：误开 `FORCE_GPU_STORAGE` 会让 GPU HBM 暴涨 `~183 GiB` 直接 OOM；若把 `L1/L14` 强塞进 `Mega-mHC`，会破坏 `hc_post_intervention` 语义导致输出发散。
+**为什么值得单独查一次表？** V4.1-Flash 把两所学校的名字切成 `上海 | 交通大学` 和 `西安 | 交通大学`。读到「交通大学」时，普通词嵌入只看当前 token，两次取到同一个向量。要分清学校，主干还得把地名和校名组合起来。Engram 可以直接用这两个 token 一起查表，让模型复用训练时学过的校名特征。`[A]` `[C]`
 
-## 1. 本章技术目标
+**表里存了什么？** 每行是 256 个可训练的数。在同一层，同一个搭配会读到同一组行，训练时的预测误差会通过反向传播调整这些数。推理时表已固定，当前对话不会写回这张表。`[A]` `[B]`
 
-DeepSeek-V4.1-Flash 在 552B 主干参数（Prefill 激活 8B、Decode 激活 16B）之外，额外引入 **196B 条件记忆参数（Engram）**，并对残差流进行 **Single-Pass mHC** 升级 `[B]`（Sec 2.1, p.7；Sec 2.4, pp.12–13）。本章从「算法原理 → 数学公式与张量维度 → 生产级 Kernel 与通信实现 → 访存瓶颈量化」四个层面，彻底打通两条核心主线：
+**同一个短语有两种意思怎么办？** 把「谈到水果，我首先想到的是苹果」里的「水果」改成「手机」。在「苹果」这个位置，末尾 4 个 token 完全相同。Engram 读到的内容也相同，但前面各层的注意力能把话题带进隐藏状态。模型用这个状态调节写入量，这一步叫**门控**。`[A]`
 
-1. **Engram 条件记忆系统（Conditional Memory）**：
-   - 理解为何「确定性 N-gram 查表」与 MoE 的「动态条件计算」构成互补的稀疏轴；
-   - 精确验算 `engram_layer_ids=[1, 14]`、`engram_num_embeddings=[384006168, 384016682]`、`engram_max_ngram_size=4`、`engram_vocab_size=16000000`、`engram_n_heads=8`、`engram_head_dim=256`、`engram_compressed_vocab_size=99092` 如何精确得出约 **196.93B** 总参数（其中表本体 196.61B）；
-   - 打通 **HF 参考实现 → `Engram` 官方 Demo → `TileKernels`（Hash / Gate / Sinkhorn 优化器）→ `DeepEP`（GPU 发起的 NCCL GIN + GDAKI CPU/GPU 混合 RDMA GET）→ `DeepInfer`（`EngramRuntime` 与 `gather_engram_tokens_zos` 投机解码双源采集）** 的完整开源调用链。
-2. **mHC / Single-Pass mHC 与 Mega-mHC**：
-   - 掌握 $n=4$ 条并行残差流（Hyper-Connections）与 Sinkhorn-Knopp 双随机投影（`hc_sinkhorn_iters=20`, `hc_eps=1e-6`）的稳定性原理；
-   - 推演 **传统多趟 mHC `(4n+4)d` → 两趟融合 `(3n+2)d` → Single-Pass mHC `(2n+2)d`** 的数据依赖消除与访存减半机理；
-   - 逐行解剖 **HF 参考实现 → `TileKernels`（`pre_big_fuse` / `sinkhorn` / `pre_split_mixes`）→ `DeepInfer` `hc.py` 调度逻辑 → `DeepGEMM` SM100 CUDA `sm100_mega_mhc_inference.cuh` 与 `DeepGEMM-Ascend` `mega_mhc.hpp`** 的双后端真实实现。
+```widget:engram-lookup
+```
 
-### 1.1 Infra 工程师 60 秒速查卡（Architecture Cheat Sheet）
+**沿着「苹果」这个位置走一遍**
+
+此时模型已经读入「苹果」。Engram 更新的是这个位置的表示，后续网络会用它来预测下一个 token。
+
+1. **定位。** 连续的 $n$ 个 token 组成一个 $n$-gram。以「苹果」结尾的 2、3、4-gram 分别是 `的是 | 苹果`、`想到 | 的是 | 苹果` 和 `首先 | 想到 | 的是 | 苹果`。每个片段在 8 个独立的表区间各取一行。比如把「首先」换成「最后」，前两组可以原样复用，只有 4-gram 的 8 行改变。`[A]` `[D]`
+2. **组合。** 把 24 行按顺序拼成 `24 × 256 = 6,144` 维向量，再乘一个训练好的矩阵 `wkv`。结果分成 **4 个键 K 和 1 个值 V**。键用来和当前上下文比较，值是准备加进模型的内容。到这里还用不到更早的上下文。`[A]`
+3. **写入。** mHC 让模型同时保留 4 份隐藏状态，叫作 4 条残差流。每条流用自己的状态 $h_i$ 和键 $K_i$ 算出一个标量 $g_i$，再更新为 $h'_i = h_i + g_i V$。四条流共享同一个 $V$，各自决定加多少。随后 mHC 把更新后的流混合，送入本层注意力。`[A]`
+
+回到「苹果」。两句话在**同一层**得到相同的 $K$ 和 $V$。即使某条流的门值不同，它也只能缩放同一个 $V$，无法把它换成另一条释义。水果和品牌的区别还要靠原有的 $h_i$ 与后续网络表达。这里的门值也不代表「苹果是水果」的概率。
+
+<details class="ch04-note">
+<summary>核对例句、分词和行号</summary>
+
+「交通大学」的原始 ID 是 `91413`。用 `上海 | 交通大学` 和 `西安 | 交通大学` 查询 L1 的 2-gram 第 0 号头，命中的行号分别为 `13,018,122` 和 `8,158,503`。行号从 0 开始。这里能验证两组 ID 选中了不同的行，具体学到什么还需分析权重。
+
+例句用 [V4.1-Flash 的 tokenizer.json](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/tokenizer.json) 编码，不加特殊 token。用 [build_compressed_token_map](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/engram.py#L17-L61) 映射 ID，再用 [NgramHashState.forward](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/engram.py#L159-L184) 计算行号。第 4.1 节给出「的是 | 苹果」前两个头的算式。`[A]`
+
+| 改动（每次仅改一处） | 2-gram 改变 | 3-gram 改变 | 4-gram 改变 | 原因 |
+| --- | --- | --- | --- | --- |
+| 水果 → 手机 | 0 行 | 0 行 | 0 行 | 变化在窗口外 |
+| 首先 → 最后 | 0 行 | 0 行 | 8 行 | 仅 4-gram 包含这个位置 |
+| 苹果 → 香蕉 | 8 行 | 8 行 | 8 行 | 三个片段都以它结尾 |
+
+以上是本例在 L1、L14 **各自层内**与原句比较的结果。换别的词时还要考虑词表压缩和哈希碰撞。交互示例中的门值按 [Engram.forward](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L350-L365) 的公式演示，输入分数由读者设定。真实分数需要该层的权重和隐藏状态。`[A]` `[D]`
+
+</details>
+
+<details class="ch04-note">
+<summary>本章阅读路线与证据分级</summary>
+
+- **模型原理**见图 8 和第 3.1 节。第 4.1 节把一次查表拆成张量运算，第 4.2 节核算两张表的参数量。图 9 和第 3.2 节解释 mHC 如何接收 Engram 的输出。
+- **推理路径**从 [01 模型架构](./01_DeepSeek模型架构.md) 进入本章，再看 [07 DeepGEMM](./07_DeepGEMM源码.md)、[08 DeepEP](./08_DeepEP源码.md) 和 [09 TileKernels](./09_TileLang与TileKernels.md)。128K 请求中的 `S4` 对应 Engram 预取（`C3`），`S15` 对应残差流融合（`C5`）。
+- **证据标记**沿用本章约定。`[A]` 对应锁定版本的源码、配置及可复现的索引，`[B]` 对应 [V4.1-Flash 技术报告](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/DeepSeek_V41_Tech_Report.pdf)（§2.4.2、§2.5、§3.1.3），`[C]` 对应原论文、官方 Demo 或文档，`[D]` 表示推导或教学算例，`[U]` 表示公开材料尚未证实。
+
+</details>
+
+### 1.1 Engram 与 mHC 参数速查卡
+
+DeepSeek-V4.1-Flash 的技术报告把模型规模记为 552B 主干加 196B Engram。两个 Engram 模块位于从 0 编号的 L1 和 L14，报告给出的选层理由是均衡训练流水线各阶段的内存占用。**每个文本位置在每个模块只读 24 行**，表可以很大，单次读取量仍然固定。`[B]`（§2.1，第 7 页，§2.4.2，第 13 页）
 
 | 维度 | Engram 条件记忆 | Single-Pass mHC / Mega-mHC |
 | --- | --- | --- |
-| **核心规模** | 2 层（Layer `1, 14`）× 3 阶 `{2,3,4}`-gram × `8` heads = **48 素数桶**；总参数 **196.93B**（表 `196.61B` + 投影 `0.31B`）`[A][D]` | `hc_mult = 4`、`hidden = 5120`、`mix_hc = 24`、`sinkhorn_iters = 20`、`hc_eps = 1e-6` `[A]` |
-| **存储与流量** | FP8 权重 **`183.11 GiB`**（默认 **CPU Host DRAM**）+ UE8M0 SF **`5.72 GiB`**（占 `3.125%`，**GPU HBM** LSA 全聚集）`[A][D]` | 单 token 残差 `X_l`: `40 KiB`（BF16）；子层边界激活访存 **`20d → 10d`**（`200 KiB → 100 KiB/token`）`[B][D]` |
-| **关键开关 / 环境变量** | `DEEPINFER_ENGRAM_FORCE_GPU_STORAGE`（**Ascend 强制为 True**）、`DEEPINFER_ENGRAM_PAD_TOKEN=2`、`NCCL_GIN_TYPE=3`（GDAKI）、`NCCL_GIN_GDAKI_MAX_QP_RD_ATOMIC=8`、`NCCL_WIN_STRIDE`、`EP_NUM_MAX_LOCAL_RANKS=16` `[A]` | `use_mega_mhc` 门控：`hc_mult == 4` ∧ `fn.shape[1] % 4096 == 0` ∧ `hc_post_intervention is None`（**Layer 0/1/14 绕过**）；Split-K 默认 `16` `[A]` |
-| **主瓶颈象限** | **RDMA 随机小包 IOPS / 延迟隐藏**：单行仅 `256 B`，以 `nic_read_mpps`（`45` / `90 Mpps`）为核心；靠 Layer 0 前异步预取 + 门铃聚合隐藏 `[A][D]` | **SMEM / 寄存器预算 + 小 Batch 并行度**：SM100 6-WG 占用寄存器 **`480/480`**（`61,440 ≤ 64,512`）、数据 SMEM **`221.0 KiB`**；Decode 靠 16 路 Split-K 铺满 SM `[A][D]` |
+| **核心规模** | 2 层（Layer `1, 14`）× 3 阶 `{2,3,4}`-gram × `8` heads = **48 个独立区间**；总参数 **196.93B**（表 `196.61B` + 投影 `0.31B`）`[A]` `[D]` | `hc_mult = 4`、`hidden = 5120`、`mix_hc = 24`、`sinkhorn_iters = 20`、`hc_eps = 1e-6` `[A]` |
+| **存储与流量** | FP8 权重 **`183.11 GiB`**（默认 **CPU Host DRAM**）+ UE8M0 SF **`5.72 GiB`**（占 `3.125%`，**GPU HBM** LSA 全聚集）`[A]` `[D]` | 单 token 残差 `X_l`: `40 KiB`（BF16）；子层边界激活访存 **`20d → 10d`**（`200 KiB → 100 KiB/token`）`[B]` `[D]` |
+| **关键开关 / 环境变量** | `DEEPINFER_ENGRAM_FORCE_GPU_STORAGE`（**Ascend 强制为 True**）、`DEEPINFER_ENGRAM_PAD_TOKEN=2`、`NCCL_GIN_TYPE=3`（GDAKI）、`NCCL_GIN_GDAKI_MAX_QP_RD_ATOMIC=8`、`NCCL_WIN_STRIDE`、`EP_NUM_MAX_LOCAL_RANKS=16` `[A]` | `use_mega_mhc` 门控：`hc_mult == 4` ∧ `fn.shape[1] % 4096 == 0` ∧ `hc_post_intervention is None`（**L0、L1、L14 的注意力入口绕过**）；Split-K 默认 `16` `[A]` |
+| **主瓶颈象限** | **RDMA 随机小包 IOPS / 延迟隐藏**：单行仅 `256 B`，以 `nic_read_mpps`（`45` / `90 Mpps`）为核心；可通过提前预取、聚合门铃降低等待开销 `[A]` `[D]` | **SMEM / 寄存器预算 + 小 Batch 并行度**：SM100 6-WG 占用寄存器 **`480/480`**（`61,440 ≤ 64,512`）、数据 SMEM **`221.0 KiB`**；Decode 靠 16 路 Split-K 铺满 SM `[A]` `[D]` |
 | **Top-3 源码永久链接** | 1. [DeepEP `engram_fetch.cuh`](https://github.com/deepseek-ai/DeepEP/blob/009ee50ae7f076c2e73a15318a4429a442971c5f/deep_ep/include/deep_ep/impls/engram/engram_fetch.cuh#L54-L255)<br/>2. [DeepInfer `v4_modules/engram.py`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/engram.py#L1-L253) | 3. [DeepGEMM `sm100_mega_mhc_inference.cuh`](https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/deep_gemm/include/deep_gemm/impls/sm100_mega_mhc_inference.cuh#L29-L180)<br/>（调度入口：[DeepInfer `v4_modules/hc.py`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/hc.py#L50-L357)） |
 
 ---
 
-## 2. 架构图与文字解读
+## 2. Engram 在哪一步改写残差流？
 
-### 图 8：Engram 条件记忆数据读取与异步预取图
+### 图 8 · 查表、门控与异步预取
+
+Engram 有两路输入，汇合在门控这一步。**一路是当前位置结尾的短语，另一路是主干已经算出的上下文表示。** 只有第一路能在主干开始计算前确定。图中按一个文本位置、一个 Engram 模块计数。`[A]`
 
 ```mermaid
 %% arch: ch04-engram-async
 flowchart TB
-    subgraph PRE["Pre-L0（仅依赖 Token ID，无需隐状态）"]
-        direction LR
-        TOK["Token IDs"] --> HASH["压缩词表 99,092<br/>2/3/4-gram × 8 质数头 = 24 列"]:::kernel
-    end
-
-    subgraph OVERLAP["异步非对称预取（瓶颈：256B 小包 NIC 45–90 Mpps）"]
-        direction LR
-        DRAM["CPU DRAM 183.11 GiB FP8<br/>单边 NCCL GIN RDMA GET"]:::comm
-        HBM["GPU HBM 5.72 GiB UE8M0 SF<br/>NVLink LSA 直读"]:::mem
-    end
-
-    subgraph COMPUTE["主算力流与门控注入（L1/L14 绕过 Mega-mHC）"]
-        direction LR
-        L0["L0 计算<br/>掩盖 Wave 1 (L1)"]:::model --> L1["L1 embed_hook<br/>αₜ 门控 · 图像哨兵=0"]:::key --> L213["L2–L13 计算<br/>掩盖 Wave 2 (L14)"]:::model --> L14["L14 embed_hook<br/>αₜ 门控 · 图像哨兵=0"]:::key
-    end
-
-    HASH --> DRAM
-    HASH --> HBM
-    DRAM -.->|"Wave 1 就绪"| L1
-    DRAM -.->|"Wave 2 就绪"| L14
-    HBM -.-> L1
-    HBM -.-> L14
-
-    classDef model fill:#3b82f622,stroke:#3b82f6
-    classDef kernel fill:#a855f722,stroke:#a855f7
-    classDef comm fill:#f59e0b22,stroke:#f59e0b
-    classDef mem fill:#10b98122,stroke:#10b981
-    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
+    ID["当前 token 和之前最多 3 个 token"] --> N["压缩 ID 后取 2、3、4-gram"]
+    N --> R["每阶取 8 行<br/>拼成 6,144 维向量"]
+    R --> W["wkv 投影"]
+    W --> K["每条流各有一个键 Kᵢ"]
+    W --> V["四条流共享一个值 V"]
+    X["上文形成的四条残差流 hᵢ"] --> G["逐流比较 hᵢ 和 Kᵢ<br/>得到门值 gᵢ"]
+    K --> G
+    G --> A["更新 hᵢ + gᵢ × V"]
+    V --> A
+    X --> A
+    A --> M["mHC 混合后送入本层注意力"]
+    classDef read fill:#3b82f61a,stroke:#3b82f6
+    classDef context fill:#d299221a,stroke:#d29922
+    classDef write fill:#10b9811a,stroke:#10b981
+    class ID,N,R,W,K,V read
+    class X,G context
+    class A,M write
 ```
 
-**图 8 核心解读**：
+**为什么能提前取数，却要等到这一层才写入？**
 
-1. **为什么能在 Layer 0 之前就把 Layer 1 与 Layer 14 的表全部预取？**
-   Engram 的查表地址**完全取决于输入 Token 序列本身**，不依赖任何隐藏状态 $h$ `[B]`（Sec 3.1.3, p.18）。因此在 `DeepInfer` 的 `deepseek.py` 中，进入 `for i in range(self.num_layers)` 之前就一次性构建 `[2, T, 24]` 哈希索引并发起 `self._buffer.fetch(...)` `[A]`。两个 Engram 模块对应的 `gin.wait(...)` 延迟到 Layer 1 和 Layer 14 真正进入 `Engram.forward` 的第一行 `embeddings = embed_hook()` 才执行 `[A]`，实现跨层计算—通信重叠。
-2. **「权重放 CPU DRAM，缩放因子放 GPU HBM」的非对称存储设计**：
-   按 FP8 E4M3（1 B/元素）与块大小 32 的 UE8M0 缩放因子（1 B/32 元素）计算，两层总权重高达 **183.11 GiB**，而缩放因子仅 **5.72 GiB**（占权重 3.125%）`[D]`。`DeepEP` 的 `engram_fetch_impl` 利用 **Warp 专职化**：Issue Warp 走 **NCCL GIN + GDAKI** 从远端/本地 CPU DRAM（默认开启，`use_cpu_rdma_storage=True`）做异步 RDMA GET；SF Warp 走 NVLink/LSA 域直接从 GPU HBM 上的 `sf_shards` 拉取打包好的 UE8M0（CUDA 为 `int32`、Ascend 为 `int16`）`[A]`。
-3. **多模态防串扰哨兵机制**：
-   视觉 token 在压缩词表中被映射为哨兵 `DEAD = -1`。沿 lookback 方向一旦触碰 `-1`（或序列起点 `pos < shift`），该阶及更高阶 n-gram 均被填充为压缩后的 `pad_id`，且在门控阶段通过 `token_mask` 将图像 token 的 gate 强制清零，确保图像 span 不参与 n-gram 哈希也不接收 Engram 注入 `[A]`。
+- **进入 L0 之前。** 给定当前这批 token 和最近的历史，两个模块各自的行号都已确定。DeepInfer [一次发起两层的预取](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L204-L246)。每个文本位置每层只取 `24 × 256 B = 6 KiB` 的 FP8 权重，另读 `24 × 8 B = 192 B` 的缩放因子。生成时只能预取已经知道 ID 的位置。`[A]` `[D]`
+- **到达 L1 或 L14 的注意力入口。** [embed_hook() 等待对应数据就绪](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/engram.py#L142-L166)，随后做投影，用刚算完的残差流求门值并写回。L1 可借用 L0 的计算时间，L14 可借用 L0 至 L13 的计算时间。数据若仍未到达，这里就会等待。`[A]` `[D]`
+- **交回 mHC。** [参考实现先改写四条流，再调用当前层](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L1252-L1270)。DeepInfer 把这一步放在上一子层的 `hc_post` 与本层的 `hc_pre` 之间，所以这两个注意力入口要拆开执行图 9 中的融合操作。`[A]`
+
+<details class="ch04-note">
+<summary>两个边界情况 · 句首不够四个 token，或中间夹了一张图</summary>
+
+假设输入是 `甲 | 图像 | 乙 | 丙`。在「丙」处，二元组是 `乙 | 丙`，三元组和四元组分别是 `PAD | 乙 | 丙`、`PAD | PAD | 乙 | 丙`。向左遇到图片或句首，保留已经读到的文本，更早的位置补 PAD。正常的 Prefill / Decode 分界会保留历史，不会自动补 PAD。`[A]`
+
+如果**当前位置本身是图像**，HF 参考路径使用补齐后的索引并用 `token_mask` 把四个门置零。DeepInfer 的 [CUDA 哈希核](https://github.com/deepseek-ai/TileKernels/blob/370fc7fcc09a6f7ea04679ee65c9a9f3b50f4a18/tile_kernels/engram/engram_hash_cuda.py#L42-L71) 对图像位置输出 `-1`，使 [DeepEP 跳过相应权重请求](https://github.com/deepseek-ai/DeepEP/blob/009ee50ae7f076c2e73a15318a4429a442971c5f/deep_ep/include/deep_ep/impls/engram/engram_fetch.cuh#L133-L155)。两条路径都让图像位置的残差原样通过 Engram。`[A]`
+
+</details>
 
 ---
 
@@ -126,38 +146,41 @@ flowchart TB
 
 ## 3. 原理解释
 
-### 3.1 Engram：作为「条件记忆」的新稀疏轴
+### 3.1 短语如何共享参数？
 
-#### （1）稀疏参数访问 vs 传统 Dense / MoE 权重
-| 维度 | Dense FFN 权重 | MoE 路由专家权重 | Engram 条件记忆表 |
-| --- | --- | --- | --- |
-| 触发方式 | 静态无条件 | 动态（依赖 Hidden State Router） | **确定性（仅依赖 Input Token IDs）** `[B]` |
-| 访问粒度 | 全矩阵乘 | 按 Token 选 `6/384` 个专家 | 按 Token 查 `24` 行定长向量（每行 256 维） `[A]` |
-| 计算密度 | 高（Compute-bound） | 中高（Group GEMM） | **极低（Memory/Latency-bound）** `[D]` |
-| 寻址时机 | 执行到该层时 | 执行到该层 Gate 后 | **序列确定即可预取（Layer 0 前）** `[A]` |
-| 理想介质 | GPU HBM | GPU HBM | **CPU Host DRAM（权重）+ GPU HBM（SF）** `[A]` |
-| V4.1-Flash 规模 | — | 552B 主干主力 | **196.93B 总参数（196.61B 查表 + 0.31B 投影）** `[A][D]` |
+#### （1）同样是「查」，和词嵌入、注意力、MoE 有什么区别？
 
-如 `deepseek-ai/Engram` 官方 README 所述，Transformer 缺乏原生的静态知识查表原语；MoE 虽然通过条件计算扩展了容量，但仍需在早期层用神经计算重建常见短语/实体模式 `[C]`。Engram 提供 $O(1)$ 复杂度的确定性 $N$-gram 查表，将「记忆」与「计算」解耦。
+假设上文说「我们把新产品起名叫青松」，后文问「产品叫什么」。Engram 可以提供「青松」附近常见搭配的特征。要知道**这一次**作者给产品取了什么名字，模型还需要利用本次输入中「起名」与「青松」的关系。四种机制在这里各做一件事。`[A]` `[D]`
 
-#### （2）词表压缩（Tokenizer Compression）
-原始词表大小 `vocab_size = 129280` `[A]`。在真实分词器中，`" The"`、`"the"`、`"THE"`、带重音或不同空白符的变体往往占用不同的 Token ID。`build_compressed_token_map` 对每个 Token ID 单独 `decode` 后依次执行：
-`NFKC -> NFD -> StripAccents -> Lowercase -> Collapse Whitespace -> Single-space sentinel (\ue000) -> Strip -> Restore sentinel` `[A]`。
-- 若解码结果包含 UTF-8 替换字符 `\ufffd`（即半个多字节 UTF-8 字节 token），则跳过归一化，改用原始 `id_to_token(tid)` 作为 key，防止不同字节碎片错误塌缩 `[A]`。
-- 单空格被临时替换为私用区字符 `\ue000` 再 `Strip()`，防止单空格 token 塌缩成空串而与无关标点合并 `[A]`。
-- 压缩后词表从 **129,280** 降至 **99,092**（压缩率约 **23.35%**）`[A][D]`。由于后续哈希乘子 `multiplier_bound` 由压缩词表大小决定，源码用 `assert vocab_size == args.engram_compressed_vocab_size` 严格防错 `[A]`。
+| 机制 | 如何选择 | 得到什么 |
+| --- | --- | --- |
+| 输入词嵌入 | 当前一个原始 token ID | 一份基础向量。同一个 token 在不同句子中从同一行起步 |
+| Engram | 当前 token 和左侧最多 3 个 token 的压缩 ID 决定行号，隐藏状态决定门值 | 从训练好的参数表取出局部组合特征，按门值加到残差流 |
+| 因果自注意力 | 当前查询与可见位置的键计算相关性 | 从这次请求的上下文中组合信息。KV Cache 保存已计算的键和值 |
+| MoE | 路由器根据隐藏状态选专家 | 让选中的专家网络对当前状态做变换。主干另有一个共享专家 |
 
-#### （3）多头质数分桶与哈希碰撞缓解
-若直接为所有 2/3/4-gram 建表，词表空间可达 $99092^4 \approx 9.6 \times 10^{19}$，物理不可行。Engram 采用 **Multi-Head N-gram Hashing**：
-- 每个 Engram 层对 $n \in \{2, 3, 4\}$ 共 3 种阶数，每阶设 `n_heads = 8` 个独立哈希头，合计 `3 × 8 = 24` 列哈希输出 `[A]`。
-- 每一层使用独立 RNG 种子 `10007 * layer_id` 生成 `max_ngram_size=4` 个**奇数乘子**，上界限制为 $\lfloor(\text{INT64\_MAX} / V_{\text{comp}}) / 2\rfloor$，确保 `token_id * multiplier` 不会发生 `int64` 溢出 `[A]`。
-- 不同层、不同阶数、不同头之间，按顺序从 `engram_vocab_size - 1`（`15,999,999`）向上搜索**全局互不重复的素数**作为各自的取模桶大小（共 $2 \times 3 \times 8 = 48$ 个素数），并累加前缀和 `offsets` 映射到同一张扁平大表的**互不相交区间** `[A]`。
-- **为什么素数分桶 + 多头？** 素数模数避免与 2 的幂次或乘子公约数共振导致聚簇碰撞；多头（8 个独立素数模数）使得即便两个不同的 4-gram 在某个头上发生碰撞，它们在全部 8 个头上同时碰撞的概率也呈指数级下降 `[D]`。同时模型侧再经过上下文感知的 **RMS 归一化点积门控**，在当前隐藏状态与查表键向量不匹配时（例如碰撞噪声或语义不符）自动压低 gate 值 `[D]`。
+**训练时，地址固定，内容可学。** 假设某个二元组在两个样本里都选中第 $r$ 行。反向传播时，两个样本对这行的梯度会相加，优化器据此更新参数。下一次遇到它，就能直接读到更新后的特征。哈希函数只负责选行，训练还会学习怎样把这些行组合成键和值，以及怎样用当前状态调节它们。一次查表无需搜索相似词，也无需从训练语料中找原句。`[A]` `[B]` `[D]`
+
+**为什么能把表做大？** 对每个文本位置，固定查 $3 \times 8$ 行。如果只增加每个区间的容量，读取次数保持不变。论文中的 $O(1)$ 指固定阶数和头数时，单个位置的寻址开销不随序列长度增长。处理 $T$ 个位置仍需 $24T$ 次逻辑行读取（每层），还要付出投影、门控和数据传输的开销。`[C]` `[D]`
+
+#### （2）压缩的是 ID 空间，序列长度保持不变
+
+模型主干仍使用原始的 129,280 个 token ID。Engram 另建一份按原始 ID 查找的映射 $c$。多个原始 ID 可以指向同一个压缩 ID。例如分词器把 `The` 和 `THE` 分别编码为 `671` 和 `20852`，两者都映射到 `237`。当其余位置也相同时，两个写法可以共享训练信号。逐 token 映射保留位置，**分词边界不同的两串文本仍可能查到不同的行**。`[A]` `[D]`
+
+[压缩映射的实现](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/engram.py#L17-L61) 逐个解码，再做 Unicode 规范化、去重音、小写化和空白整理。半个 UTF-8 字符会回退到原始 token 字符串，单空格会临时用哨兵保护。最后得到 99,092 个 ID。这个大小还决定哈希乘子的取值范围，所以加载时要核对 `engram_compressed_vocab_size`。`[A]`
+
+#### （3）为什么一个短语要读 8 行？
+
+给每个四元组分配一行需要 $99092^4 \approx 9.6 \times 10^{19}$ 行。V4.1-Flash 把每种长度的组合映射到 8 个区间，每个区间约 1,600 万行。**同一层、同一阶先算一次混合值，再用 8 个不同的素数分别取余。** 每个余数加上所属区间的起点，才是这一层表中的行号。8 个头全部读取，按固定顺序拼接。`[A]`
+
+用两个小整数看一次碰撞。假设两个片段的混合值是 12 和 17。第一个头有 5 行，两者取余都是 2，共用一行。第二个头有 7 行，余数分别为 5 和 3，加上起点 5，得到第 10 行和第 8 行。这样即便第一个头相同，拼起来的特征仍有机会区分两个片段。`[D]`
+
+多个头共享同一混合值。若两个片段在取余前就已经得到相同的值，同阶的 8 个头都会相同。**门控只看当前流和查表特征的匹配程度**，它拿不到碰撞标签，无法保证把冲突的内容都滤掉。精确算式见第 4.1 节。`[A]` `[D]`
 
 #### （4）V4.1-Flash 相比原版 Engram Demo 的两大演进
 报告明确指出两项关键修改 `[B]`（Sec 2.4.2, p.13）：
-1. **移除 ShortConv 短因果卷积**：原版 `engram_demo_v1.py` 中有 `ShortConv(kernel_size=4, dilation=max_ngram_size)` `[C]`，但在 V4.1-Flash 中因收益不足以抵消推理栈复杂度，已完全移除 `[A][B]`。
-2. **训练期 Sinkhorn 平衡优化器替代 Adam**：为 196B 嵌入表维护 Adam 的二阶矩 $v_t$ 会带来灾难性的显存开销 `[B]`（Sec 2.5, p.15）。V4.1-Flash 改为类似 Muon 的 **Nesterov 动量 + Sinkhorn 平衡**（`K=11` 步，仅存动量缓冲 $M_t$），并配合 `TileKernels` 的 `engram_sinkhorn_cuda.py` 将行归一化与列统计部分和累加融合在单核内 `[A][B]`。此外，在推理侧将原版分开的 `key_projs`（4 个）+ `value_proj`（1 个）合并为单一矩阵 `wkv`，并预先将 `q_weight * k_weight` 融合成 `weight_fused` `[A]`。
+1. **移除 ShortConv 短因果卷积**：原版 `engram_demo_v1.py` 中有 `ShortConv(kernel_size=4, dilation=max_ngram_size)` `[C]`，但在 V4.1-Flash 中因收益不足以抵消推理栈复杂度，已完全移除 `[A]` `[B]`。
+2. **训练期 Sinkhorn 平衡优化器替代 Adam**：为 196B 嵌入表维护 Adam 的二阶矩 $v_t$ 会带来灾难性的显存开销 `[B]`（Sec 2.5, p.15）。V4.1-Flash 改为类似 Muon 的 **Nesterov 动量 + Sinkhorn 平衡**（`K=11` 步，仅存动量缓冲 $M_t$），并配合 `TileKernels` 的 `engram_sinkhorn_cuda.py` 将行归一化与列统计部分和累加融合在单核内 `[A]` `[B]`。此外，在推理侧将原版分开的 `key_projs`（4 个）+ `value_proj`（1 个）合并为单一矩阵 `wkv`，并预先将 `q_weight * k_weight` 融合成 `weight_fused` `[A]`。
 
 #### （5）CPU Host Memory vs GPU HBM vs RDMA 与 Engram 并行
 - **训练期**：按行分片至独立的 `engram_parallel_group`（EP/Engram Parallel），优化器状态在表分片副本间继续切分；由于查表索引只依赖 token，Pipeline 阶段启动前即可为整批 microbatch 异步预取，多模态下与 ViT 前向/反向重叠；**RL Rollout 期间为缓解宿主机内存碎片与 OOM，表驻留 GPU 显存** `[B]`（Sec 3.1.3, p.18）。
@@ -177,13 +200,13 @@ flowchart TB
 - $C_l \in \mathbb{R}^{n \times 1}$（`post_mix`）：将子层输出广播写回 $n$ 条流；约束 $C_l = 2\sigma(\cdot) \in (0, 2)$；
 - $B_l \in \mathbb{R}^{n \times n}$（`comb_res_mix`）：控制 $n$ 条残差流彼此之间的跨流混合。
 
-若 $B_l$ 无约束，深层（40 层 × 2 子层 = 80 次连乘 $\prod B_l$）极易产生信号爆炸或梯度消失 `[D]`。mHC 通过 **Sinkhorn-Knopp 算法** 将 $B_l$ 投影到 **Birkhoff 多面体（双随机矩阵流形）** 上：所有元素非负，且每行、每列元素之和均为 1 `[A][D]`。
+若 $B_l$ 无约束，深层（40 层 × 2 子层 = 80 次连乘 $\prod B_l$）极易产生信号爆炸或梯度消失 `[D]`。mHC 通过 **Sinkhorn-Knopp 算法** 将 $B_l$ 投影到 **Birkhoff 多面体（双随机矩阵流形）** 上：理想投影中所有元素非负，且每行、每列元素之和均为 1 `[A]` `[D]`。
 
 #### （2）双随机矩阵（Doubly Stochastic Matrix）的保范与稳定性
 双随机矩阵具有三条核心数学性质 `[D]`：
 1. **谱范数上界为 1**：由 Perron-Frobenius / Birkhoff-von Neumann 定理，双随机矩阵是置换矩阵的凸组合，故 $\|B_l\|_2 \le 1$，任意深度连乘 $\left\|\prod_l B_l\right\|_2 \le 1$，**从根本上杜绝残差主干的指数发散**。
 2. **封闭性**：两个双随机矩阵的乘积仍是双随机矩阵，跨层混合的组合依然保持在稳定流形内。
-3. **非负凸组合与均值守恒**：每条输出流是输入流的凸组合，同时各流总能量均值守恒，既允许不同流演化出差异化特征（例如某些流偏重记忆/Engram，某些流偏重当前上下文），又不会破坏信息传播的保范特性。
+3. **非负凸组合与均值守恒**：每条输出流是输入流的凸组合，各流的向量均值保持不变。平方范数之和可以减小，例如两条方向相反的流被平均时会相互抵消。
 
 #### （3）为何从 mHC 升级为 Single-Pass mHC，以及为何必须写 Mega-mHC
 观察 V4 原始更新式与 V4.1-Flash 移位更新式：
@@ -210,10 +233,26 @@ $$
 \text{idx}^{(\ell, k, j)}_t = \left(h^{(\ell, k)}_t \bmod p^{(\ell, k, j)}\right) + \text{offset}^{(\ell, k, j)}, \quad j \in \{0, \dots, 7\}
 $$
 
-- 注意：源码使用 `int64` / `uint64` 无符号乘法与 `__umul64hi` 快速取模（`TileKernels` 中）`[A]`；在 `HF` 中 `rolling` 沿 `i = 1..3` 递增 XOR，每步产出对应 $(i+1)$-gram 的哈希值 `[A]`。
+- 注意：TileKernels 使用 `uint64` 乘法与 `__umul64hi` 快速取模 `[A]`。在 `HF` 中 `rolling` 沿 `i = 1..3` 递增 XOR，每步产出对应 $(i+1)$-gram 的哈希值 `[A]`。
 - **维度演进**：`input_ids [B, L]` $\to$ `compressed [B, L]` $\to$ `tokens [B, L, 4]` $\to$ `hash_ids [B, L, 2, 24]`（`DeepInfer` 布局为 `[2, T, 24]` `int32`）。
 
+**算出头两行。** 取开头原句「谈到水果，我首先想到的是苹果」，看 L1 的 2-gram。按文本顺序，`首先 | 想到 | 的是 | 苹果` 的原始 ID 是 `7346, 7608, 3115, 19416`，压缩后是 `6111, 6320, 2644, 15453`。代码从当前位置往左读，先处理「苹果」，再处理「的是」。`[A]`
+
+```python
+# L1 的前两个位置乘子。^ 是按位异或，% 是取余。
+mix = (15453 * 76632096046245) ^ (2644 * 4839876093313)
+row_0 = mix % 16000057               # 15,635,797
+row_1 = 16000057 + (mix % 16000079)  # 28,568,177
+```
+
+第 0 号头的区间从 0 开始，第 1 号头的区间从第 `16,000,057` 行起算。继续把「想到」对应的乘积异或进 `mix`，就得到 3-gram 的混合值，再加入「首先」就得到 4-gram 的混合值。各层从自己的第 0 行算偏移。L14 有独立的乘子、素数和表权重，不能直接沿用 L1 的行号。`[A]`
+
+[乘子生成](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/engram.py#L64-L83) 使用 `10007 × layer_id` 作种子，每层按回看距离生成 4 个奇数，限制乘积不超出 int64 范围。[区间分配](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/engram.py#L103-L126) 从 16,000,000 起依次取未使用过的素数。第 4.2 节列出全部 48 个区间的长度。`[A]`
+
 #### Step 2：分片查表与 FP8 反量化 / 投影
+
+每个头读一行参数。下式用 $T^{(\ell)}$ 表示该层的嵌入表。每 32 个 FP8 元素共用一个缩放因子，反量化后按阶数、头号拼接。这里没有对 24 行做 softmax 或加权平均。
+
 $$
 E^{(\ell)} = \text{Concat}_{k, j}\left(\text{DeqFP8}\left(T^{(\ell)}[\text{idx}^{(\ell, k, j)}]\right)\right) \in \mathbb{R}^{T \times (24 \times 256)} = \mathbb{R}^{T \times 6144}
 $$
@@ -237,7 +276,7 @@ s_{t,i} = \frac{1}{\sqrt{d}} \left(\sum_{j=0}^{d-1} h_{t,i,j} \cdot w_{i,j} \cdo
 $$
 
 $$
-g_{t,i} = \sigma\left(\text{sign}(s_{t,i}) \sqrt{\max(|s_{t,i}|,\; 10^{-6})}\right) \cdot \mathbb{1}[\text{mask}_t]
+g_{t,i} = \sigma\left(\operatorname{copysign}\left(\sqrt{\max(|s_{t,i}|,10^{-6})},\;s_{t,i}\right)\right) \cdot \mathbf{1}_{\text{text}(t)}
 $$
 
 $$
@@ -245,10 +284,14 @@ h'_{t,i} = h_{t,i} + g_{t,i} \cdot V_t
 $$
 
 - **注意归一化范围**：`rstd` 是**按 `(token, hc_copy)` 沿 `dim=5120` 独立归一化**，不是跨 4 条流联合归一化（源码注释明确强调 `"NOT jointly over the copies"` `[A]`）。
-- **为何加 `copysign(sqrt)`？** 在 $|s_{t,i}|$ 接近 0 时放大梯度的敏感度、在较大时温和压缩进入 sigmoid 饱和区之前的值 `[D]`；`clamp_min(1e-6)` 防止 $\sqrt{x}$ 在 $x=0$ 处导数发散（反向传播安全）`[A]`。
+- **从分数到门值。** 先对分数的绝对值取平方根，再用 `copysign` 恢复原来的正负号，最后交给 sigmoid。较大的分数会被压缩。`clamp_min(1e-6)` 给开方设下限，所以 $s=+0$ 时得到 $\sigma(0.001)\approx 0.50025$。图像掩码在最后把门值置零。$\varepsilon$ 则用在上面的 RMS 归一化中，两处用途不同。`[A]` `[D]`
+- **四个门各自生效。** 假设四条流算出的分数是 $[4,1,-1,-4]$，开方后是 $[2,1,-1,-2]$，门值约为 $[0.881,0.731,0.269,0.119]$。若共享值 $V$ 的某个分量是 2，这个分量在四条流上分别增加约 $1.762,1.462,0.538,0.238$。四个门无需加起来等于 1。这是算例，未使用模型权重。`[D]`
 - **维度演进**：`h [T, 4, 5120]`，`K [T, 4, 5120]`，`V [T, 5120]` $\to$ `dot/gate [T, 4]` $\to$ `out [T, 4, 5120]`。
 
-#### Step 4：训练期 Sinkhorn 平衡更新（Engram / Embedding / Head）
+#### 训练补充 · 表中的参数如何更新
+
+推理前向在上一步结束。训练时，表中命中的行接收来自损失函数的梯度。这里的 Sinkhorn 平衡作用于**参数更新矩阵**，第 4.3 节的 mHC Sinkhorn 则作用于**四条残差流的混合矩阵**，推理时仍要执行后者。
+
 对大矩阵 $W_t \in \mathbb{R}^{m \times n}$ 与 Nesterov 动量更新 $\hat{G}_t$，通过 $K$（奇数，报告配置 $K=11$, $\tau=10^{-3}$, $\varepsilon=10^{-20}$, $\gamma=0.18$，Engram 学习率放大 $5\times$ `[B]` Sec 2.5, p.15; Sec 4.2.2, p.22）步交替行列归一化寻找对角缩放阵 $D_r, D_c$：
 
 $$
@@ -261,7 +304,7 @@ $$
 
 ### 4.2 Engram 精确参数量与 48 个素数验算（Python 实测复现）
 
-使用 HF `config.json` 真实参数（`engram_layer_ids=[1, 14]`, `engram_max_ngram_size=4`, `engram_vocab_size=16000000`, `engram_n_heads=8`, `engram_head_dim=256`, `hidden_size=5120`, `hc_mult=4`），按 `find_next_prime` 规则逐个生成全局不重复素数，结果**与 `config.json` 零误差完全一致** `[A][D]`：
+使用 HF `config.json` 真实参数（`engram_layer_ids=[1, 14]`, `engram_max_ngram_size=4`, `engram_vocab_size=16000000`, `engram_n_heads=8`, `engram_head_dim=256`, `hidden_size=5120`, `hc_mult=4`），按 `find_next_prime` 规则逐个生成全局不重复素数，结果**与 `config.json` 零误差完全一致** `[A]` `[D]`：
 
 | Engram 层 | N-gram 阶数 | 8 个素数桶大小（全局递增不重复） | 阶数行数小计 |
 | --- | --- | --- | --- |
@@ -281,11 +324,11 @@ $$
 - 单层 `wkv` 投影参数：$6144 \times (5 \times 5120) = 157,286,400$
 - 单层 `q_weight + k_weight`：$2 \times 4 \times 5120 = 40,960$
 - 两层非嵌入参数合计：$2 \times (157,286,400 + 40,960) = \mathbf{314,654,720}$（**0.31B**）
-- **Engram 总参数量**：$196,613,849,600 + 314,654,720 = \mathbf{196,928,504,320}$（**196.93B**，与报告所述 **196B** 精确吻合 `[B]`！）
+- **Engram 总参数量**：$196,613,849,600 + 314,654,720 = \mathbf{196,928,504,320}$（约 **196.93B**，含投影和门控权重。报告按 **196B** 概述规模 `[B]`）
 - **存储字节数（FP8 E4M3 + UE8M0 SF, `block_size=32`）**：
   - FP8 权重（1 B/elem）：$196,613,849,600\text{ B} = \mathbf{183.11\text{ GiB}}$（196.61 GB）——存放在 **CPU DRAM**（默认）。
-  - UE8M0 SF（每行 $256 / 32 = 8\text{ B}$）：$768,022,850 \times 8 = 6,144,182,800\text{ B} = \mathbf{5.72\text{ GiB}}$（6.14 GB，仅为权重的 **3.125%**）——全量 All-Gather 驻留在 **GPU HBM**（NVLink/LSA 域内）`[A][D]`。
-  - **总表存储**：$\mathbf{202,758,032,400\text{ B} = 188.83\text{ GiB}}$。
+  - UE8M0 SF（每行 $256 / 32 = 8\text{ B}$）：$768,022,850 \times 8 = 6,144,182,800\text{ B} = \mathbf{5.72\text{ GiB}}$（6.14 GB，仅为权重的 **3.125%**）——全量 All-Gather 驻留在 **GPU HBM**（NVLink/LSA 域内）`[A]` `[D]`。
+  - 两层嵌入表连同缩放因子共 `202,758,032,400 B`，约 **188.83 GiB**。
 
 > **为什么是 "16M × 24 × 256 × 2 ≈ 196.6B"？**
 > 因为 $(16 \times 10^6) \times (3 \times 8) \times 256 \times 2 = 196,608,000,000$，多出的 $5.85\text{M}$ 参数正是 48 个质数大于 `16,000,000` 的素数偏移量（总多出 $22,850 \times 256 = 5,849,600$ 参数）！
@@ -304,7 +347,7 @@ r_t = \left(\frac{1}{n d} \sum_{j=0}^{nd-1} \tilde{X}_{t, j}^2 + \varepsilon_{\t
 z_t = \left(\tilde{X}_t W_{\text{fn}}^\top\right) \cdot r_t \in \mathbb{R}^{24}
 $$
 
-其中 $W_{\text{fn}} \in \mathbb{R}^{24 \times 20480}$（**RMSNorm 权重已离线折叠进 $W_{\text{fn}}$** `[A][B]`）。随后拆分并加上缩放 `hc_scale [3]` 与偏置 `hc_base [24]`：
+其中 $W_{\text{fn}} \in \mathbb{R}^{24 \times 20480}$（**RMSNorm 权重已离线折叠进 $W_{\text{fn}}$** `[A]` `[B]`）。随后拆分并加上缩放 `hc_scale [3]` 与偏置 `hc_base [24]`：
 
 $$
 A_l = \sigma\!\left(z_{[0:4]} \cdot s_0 + b_{[0:4]}\right) + \varepsilon_{\text{hc}} \in \mathbb{R}^{T \times 4}
@@ -397,9 +440,9 @@ $$
 ### 5.3 源码与技术报告 / 开源 Demo 的真实差异核查
 
 1. **字段命名微差**：HF 根目录 `config.json:143` 为 `engram_pad_token_id: 2`，而 `inference/config.json:47` 为 `engram_pad_id: 2`（代码读 `args.engram_pad_id`）`[A]`。
-2. **Demo 与 V4.1-Flash 的差异**：`repos/Engram/engram_demo_v1.py` 保留 `ShortConv`，使用 `max_ngram_size=3`、`layer_ids=[1, 15]`、独立的 `key_projs`/`value_proj`/`norm1`/`norm2`；V4.1-Flash **删除了 `ShortConv`**，升级为 `max_ngram_size=4`、`layer_ids=[1, 14]`，并融合为 `wkv` 与 `q_weight * k_weight` `[A][B][C]`。
-3. **两层表行数并不严格相等**：报告 Sec 2.4.2 泛称 "evenly across two modules"，实测因 48 个全局递增不重复素数，Layer 1 为 `384,006,168` 行、Layer 14 为 `384,016,682` 行（差 `10,514` 行，约 `0.0027%`）`[A][B]`。
-4. **Engram 异步预取重叠范围**：报告 Sec 2.4.2 强调首个 Engram 模块与第 1 个 Transformer Block 重叠；而 `DeepInfer` 源码 `deepseek.py:205-216` 实际上在 Layer 0 前**一次性发起两层全部 RDMA 预取**，因此 Layer 14 拥有长达 14 层的重叠窗口 `[A][B]`。
+2. **Demo 与 V4.1-Flash 的差异**：`repos/Engram/engram_demo_v1.py` 保留 `ShortConv`，使用 `max_ngram_size=3`、`layer_ids=[1, 15]`、独立的 `key_projs`/`value_proj`/`norm1`/`norm2`；V4.1-Flash **删除了 `ShortConv`**，升级为 `max_ngram_size=4`、`layer_ids=[1, 14]`，并融合为 `wkv` 与 `q_weight * k_weight` `[A]` `[B]` `[C]`。
+3. **两层表行数并不严格相等**：报告 Sec 2.4.2 泛称 "evenly across two modules"，实测因 48 个全局递增不重复素数，Layer 1 为 `384,006,168` 行、Layer 14 为 `384,016,682` 行（差 `10,514` 行，约 `0.0027%`）`[A]` `[B]`。
+4. **Engram 异步预取重叠范围**：报告 Sec 2.4.2 强调首个 Engram 模块与第 1 个 Transformer Block 重叠；而 `DeepInfer` 源码 `deepseek.py:205-216` 实际上在 Layer 0 前**一次提交这批位置在两层所需的表行**，因此 Layer 14 拥有长达 14 层的重叠窗口 `[A]` `[B]`。
 5. **Sinkhorn 默认参数**：`mhc_ops.py:90` 的函数签名默认值是 `repeat: int = 10`，但运行时从 `cfg.hc_sinkhorn_iters` 覆盖为 `20`（与 HF/报告一致）`[A]`。
 6. **Engram 插入位置**：HF `model.py:1265-1266` 在进入 `layer(...)` 之前调用 `layer.engram`；DeepInfer `decoder_layer.py:114-143` 将其注册为 `hc_post_intervention`，在上一子层 `hc_post` 之后、本层 `mhc_pre_apply_mix` 之前执行——语义等价，但工程上使 Layer 1/14 **跳过 `mega_mhc`** `[A]`。
 7. **Mega-mHC 硬件后端限制**：`DeepGEMM` 的 CUDA `sm100_mega_mhc_inference.cuh` 仅针对 **SM100（Blackwell，`__CUDA_ARCH__ >= 1000`）** 使用 `tcgen05` 与 `TMEM` `[A]`；非 SM100 CUDA 架构在仓库中**未提供**等价单核 `mega_mhc` 实现，而 `DeepGEMM-Ascend` 提供了独立的昇腾 Cube+Vector 混合核实现 `[A]`。
@@ -443,7 +486,7 @@ def forward(self, x: torch.Tensor, hash_ids: torch.Tensor, token_mask: torch.Ten
     kv = self.wkv(self.embed(hash_ids).flatten(-2))               # 查表 [B,L,24,256] -> flatten [B,L,6144] -> 投至 [B,L,25600]
     key, value = kv.split([self.hc_mult * self.dim, self.dim], dim=-1)  # 4 条流各自独立 key，共享一份 value
     key = key.float().unflatten(-1, (self.hc_mult, self.dim))     # [B, L, 4, 5120] 升精度 FP32 防 RMS 溢出
-    weight = self.q_weight.float() * self.k_weight.float()        # 推理期恒等常量，TileKernels 会离线预融合
+    weight = self.q_weight.float() * self.k_weight.float()        # 推理期固定的可学习权重乘积，DeepInfer 初始化时融合
     h, eps = x.float(), self.eps
     # 关键：沿最后一个 dim=5120 对每条残差流独立做 RMS 归一化，而非 4 条流联合归一化
     rstd = torch.rsqrt(h.square().mean(-1) + eps) * torch.rsqrt(key.square().mean(-1) + eps)
@@ -519,7 +562,7 @@ for row in T.serial(
 T.copy(col_acc_frag, col_sumsq_partial[pid, :], disable_tma=True) # 输出 [num_ctas, head_dim] 给后续确定性归约核
 ```
 
-这正是报告 Sec 3.1.3（p.18）所描述的真实源码：“*Sinkhorn normalization maintains row and column scaling vectors across iterations to avoid repeated writes of the full normalized matrix. Row normalization and the accumulation of partial column statistics are fused into a single kernel*” `[A][B]`。
+这正是报告 Sec 3.1.3（p.18）所描述的真实源码：“*Sinkhorn normalization maintains row and column scaling vectors across iterations to avoid repeated writes of the full normalized matrix. Row normalization and the accumulation of partial column statistics are fused into a single kernel*” `[A]` `[B]`。
 
 ### 6.4 DeepEP 生产级 RDMA 预取核：`engram_fetch_impl`
 
@@ -556,7 +599,7 @@ if (warp_idx < kNumIssueWarpsPerSM) {
 }
 ```
 
-**深层洞见**：`__ballot_sync` + `__popc` 双缓冲队列 + `ncclGinOptFlagsAggregateRequests` 门铃聚合 + `sf_shards` LSA 域直读 + 列主序 TMA 对齐写入——这是把「随机小包（256 B/行）RDMA 查表」压榨到网卡 IOPS 极限的教科书级实现 `[A][D]`。`engram_fetch_wait_impl` 则极简（仅 30 行）：遍历活跃 `(context, peer)` 调用 `gin.wait(last_gin_req, cuda::memory_order_relaxed)` `[A]`。
+**深层洞见**：`__ballot_sync` + `__popc` 双缓冲队列 + `ncclGinOptFlagsAggregateRequests` 门铃聚合 + `sf_shards` LSA 域直读 + 列主序 TMA 对齐写入——这是把「随机小包（256 B/行）RDMA 查表」压榨到网卡 IOPS 极限的教科书级实现 `[A]` `[D]`。`engram_fetch_wait_impl` 则极简（仅 30 行）：遍历活跃 `(context, peer)` 调用 `gin.wait(last_gin_req, cuda::memory_order_relaxed)` `[A]`。
 
 ### 6.5 DeepInfer 投机解码双源采集：`gather_engram_tokens_zos_tl`
 
@@ -706,7 +749,7 @@ const auto sinkhorn_normalize = [&](float value) {
    - `engram_hash_kernel_cuda` 产出 `[2, T, 24]`（`int32`）哈希索引。
    - `EngramBuffer.fetch` 立即发射 `engram_fetch_impl`（Issue Warps 异步 RDMA GET CPU DRAM 中的 FP8 权重；SF Warps 从 GPU HBM 读取 `sf_shards` 并按 TMA 列主序写入接收缓冲区），返回 `{1: hook_1, 14: hook_14}`。
 2. **Layer 0**：
-   - `expand_to_mhc` 将 `[T, 5120]` 扩展为 `[T, 4, 5120]`；`pre_mix` 为 one-hot 取流 0；运行 Attention 与 MoE。**此期间 Layer 1 与 Layer 14 的 RDMA 传输在后台并行推进** `[A][B]`。
+   - `expand_to_mhc` 将 `[T, 5120]` 扩展为 `[T, 4, 5120]`；`pre_mix` 为 one-hot 取流 0；运行 Attention 与 MoE。**此期间 Layer 1 与 Layer 14 的 RDMA 传输在后台并行推进** `[A]` `[B]`。
 3. **Layer 1（Engram 模块 0）**：
    - 先执行 `hc_post` 更新 4 条残差流（不可融入 `mega_mhc`）。
    - 执行 `hc_post_intervention`：`embeddings = hook_1()` 调用 `gin.wait(...)` 确保 Layer 1 权重到位 → FP8 `wkv` 投影 → `engram_gate_fwd_kernel_cuda`（`inplace=True`）原地更新 `[T, 4, 5120]`。
@@ -818,13 +861,13 @@ fetched_sf 接收区列主序落盘示意（engram_fetch.cuh:239，零额外转�
 
 **关键瓶颈分析** `[D]`：
 - 以 40 层 × 2 子层 = 80 个子层入口计算，单 token 每步省下 $80 \times 100\text{ KiB} \approx 7.8\text{ MiB}$ 激活 HBM 流量（扣除 Layer 0/1/14 三个非融合入口后为 77 个，省约 **7.52 MiB/token**）。在大 batch Prefill 或高吞吐 Decode 下，这直接消除了残差流反复往返 HBM 带来的带宽墙，也是全模型 Reuse Mode 层能压到 **Prefill 15 个 kernel / Decode 11 个 kernel** 的关键支柱之一 `[B]`（Sec 3.2, pp.18–19）。
-- **为什么 `kDefaultNumSplits = 16`？** 在 Decode 小 batch（`num_m_blocks` 较小）时，单 token 的 $24 \times 20480$ 投影沿 `M` 维并行度严重不足；沿隐藏维 `K` 切分为 16 路 Split-K（每路处理 `5120 / 16 = 320 = 5 × BLOCK_K`），可将单次 `mega_mhc` 铺满 Blackwell SM，同时保持 `Mix` 归约仅需 16 个标量加法 `[A][D]`。
+- **为什么 `kDefaultNumSplits = 16`？** 在 Decode 小 batch（`num_m_blocks` 较小）时，单 token 的 $24 \times 20480$ 投影沿 `M` 维并行度严重不足；沿隐藏维 `K` 切分为 16 路 Split-K（每路处理 `5120 / 16 = 320 = 5 × BLOCK_K`），可将单次 `mega_mhc` 铺满 Blackwell SM，同时保持 `Mix` 归约仅需 16 个标量加法 `[A]` `[D]`。
 
 ### 8.2 Engram 随机查表带宽与延迟隐藏分析
 
 按每 token 每层查询 `24` 行 × `256 B`（FP8）$= 6\text{ KiB}$ 计算 `[D]`：
-- **单 token 两层总 RDMA 读取量**：$2 \times 24 \times 256\text{ B} = \mathbf{12\text{ KiB}}$（权重）$+ 2 \times 24 \times 8\text{ B} = \mathbf{384\text{ B}}$（GPU HBM 内 SF）。
-- **随机小包 IOPS 瓶颈**：虽然总字节量很小，但 24 行哈希索引高度离散，单次 RDMA GET 仅 **256 字节**——此时瓶颈不是网卡峰值带宽，而是 **RDMA Read 消息率（Mpps）**！这解释了 `DeepEP/deep_ep/buffers/engram.py:144` 中**直接以 `nic_read_mpps = 90`（快速原子/读支持）或 `45` 作为 `get_theoretical_config` 核心参数**，并通过 `doorbell_threshold` + `ncclGinOptFlagsAggregateRequests` 聚合门铃开销 `[A][D]`。
+- **单个文本 token 两层的逻辑读取量**：$2 \times 24 \times 256\text{ B} = \mathbf{12\text{ KiB}}$（默认从主机读取权重）$+ 2 \times 24 \times 8\text{ B} = \mathbf{384\text{ B}}$（从 GPU HBM 读取缩放因子）。
+- **随机小包 IOPS 瓶颈**：单次 RDMA GET 仅 **256 字节**，离散访问可能先达到网卡的读消息率上限（Mpps）。这解释了 `DeepEP/deep_ep/buffers/engram.py:144` 中**直接以 `nic_read_mpps = 90`（快速原子/读支持）或 `45` 作为 `get_theoretical_config` 核心参数**，并通过 `doorbell_threshold` + `ncclGinOptFlagsAggregateRequests` 聚合门铃开销 `[A]` `[D]`。
 - **典型负载估算（理论值 `[D]`，非实测 `[U]`）**：假设 Decode batch size $B = 256$、每层 $256 \times 24 = 6,144$ 次 256B GET（共 1.5 MiB）。在跨节点 `45 Mpps` 理论读速率下（忽略网络排队与 PCIe 延迟），发射与处理开销约为 $136\,\mu\text{s}$ 级别（多卡 `engram_parallel_size` 分摊与本地 CPU 共享命中后更低）；而只要这段时间短于 Layer 0（对 Layer 1）或 Layers 0–13（对 Layer 14）的 GPU 计算耗时，RDMA 延迟即可被**完全隐藏** `[D]`。
 
 > **关于 `[U]` 边界声明**：DeepSeek-V4.1-Flash 技术报告及开源仓库未公布 Engram 在真实集群上的 P50/P99 查表延迟、PCIe/RDMA 命中分布或 Mega-mHC 独立微基准吞吐数值，此处不作臆测。
@@ -835,12 +878,12 @@ fetched_sf 接收区列主序落盘示意（engram_fetch.cuh:239，零额外转�
 
 ### 9.1 本章核心结论
 
-1. **Engram = 确定性静态记忆 + CPU/GPU 非对称存储 + 零阻塞异步预取**：用约 `196.61B` FP8（183.11 GiB）静态质数分桶查表替代早期层的模式重建计算；利用「仅依赖 Token ID」的特性在 Layer 0 前通过 `NCCL GIN + GDAKI` 异步预取，并以仅占 3.125%（5.72 GiB）的 GPU 常驻 UE8M0 缩放因子配合 TMA 列主序落盘，实现了与主干计算的重叠 `[A][B][D]`。
-2. **Single-Pass mHC + Mega-mHC = 算法微调换取硬件访存下界**：仅仅把 `pre` 混合系数 $A$ 向后移位一个子层，就在几乎无精度损失的前提下打碎了残差流的数据依赖，使 SM100 6-WG 持久化 `mega_mhc`（以及 Ascend `__mix__(1, 2)` 核）得以在单次隐藏维扫描中完成全部 `Post + Pre + Mix + Sinkhorn + RMSNorm + FP8 Cast`，**将激活访存从 `20d` 精确砍半至 `10d`** `[A][B]`。
+1. **局部 token 决定读哪些行，当前上下文决定加多少。** L1、L14 各自把 24 个短语特征向量投影成 4 个键和 1 个共享值，逐流门控后写回。地址可以在 L0 之前算出，DeepInfer 因而能提前取数。实际等待时间取决于数据何时到达和这一层何时使用它。`[A]` `[B]` `[D]`
+2. **Single-Pass mHC + Mega-mHC = 算法微调换取硬件访存下界**：仅仅把 `pre` 混合系数 $A$ 向后移位一个子层，就在几乎无精度损失的前提下打碎了残差流的数据依赖，使 SM100 6-WG 持久化 `mega_mhc`（以及 Ascend `__mix__(1, 2)` 核）得以在单次隐藏维扫描中完成全部 `Post + Pre + Mix + Sinkhorn + RMSNorm + FP8 Cast`，**将激活访存从 `20d` 精确砍半至 `10d`** `[A]` `[B]`。
 
 ### 9.2 与其他子系统的关键耦合关系
 
-- **与视觉多模态（ViT / Aligner）的耦合**：图像 token 在压缩词表空间标为 `DEAD=-1`，`NgramHashState`、`gather_engram_tokens_zos` 与 `engram_hash_kernel_cuda` 均遇 `-1` 截断，且 `engram_gate_fwd` 将图像位置 gate 置 0；同时训练期 Engram 预取可与 ViT 前向/反向重叠 `[A][B]`。
+- **与视觉多模态（ViT / Aligner）的耦合**：图像 token 在压缩词表空间标为 `DEAD=-1`，向左回看时在图像边界截断，CUDA 哈希核对当前图像位置输出无效索引，且 `engram_gate_fwd` 将图像位置 gate 置 0；同时训练期 Engram 预取可与 ViT 前向/反向重叠 `[A]` `[B]`。
 - **与 Mega-MoE / Attention 的耦合**：`deep_gemm.mega_mhc` 直接承接上一子层输出，并按消费者需求原地输出三种 UE8M0 SF 布局（`y_gemm_sf` 给 Attention，`y_routed_sf` + `y_shared_sf` 直接写入 `sym_buffer` 给 Mega-MoE）`[A]`。
 - **与 DSpark / ZOS 投机解码的耦合**：`gather_engram_tokens_zos` 处理多步验证序列的接受/拒绝回退，确保老序列在 GPU 上直接完成 token 压缩查表而无需等待 CPU 同步 `[A]`。
 - **与 Layer 1 / 14 融合策略的权衡**：因 Engram 需通过 `hc_post_intervention` 改写 4 条残差主干，Layer 1 与 Layer 14 是全网仅有的两个（除 Layer 0 外）显式跳过 `mega_mhc` 的子层入口 `[A]`。
@@ -860,7 +903,7 @@ fetched_sf 接收区列主序落盘示意（engram_fetch.cuh:239，零额外转�
 
 ### 10.2 三阶段源码精读路线
 
-1. **Stage 1（15 min，建立算法与张量直觉）**：按顺序精读 `HF config.json#L128-L144` → `HF inference/engram.py`（压缩词表 + 48 素数 + `DEAD=-1`）→ `HF inference/model.py#L983-L996`（Single-Pass 移位 `pre_mix` 顺序）。目标：闭眼写出 `[2, T, 24]` 与 `[T, 4, 5120]` 的维度流转。
+1. **Stage 1（15 min，建立算法与张量直觉）**：按顺序精读 `HF config.json#L128-L144` → `HF inference/engram.py`（压缩 ID、取行号）→ `HF inference/model.py#L350-L365`（投影与门控）→ `HF inference/model.py#L983-L996`（Single-Pass 移位 `pre_mix` 顺序）。目标：闭眼写出 `[2, T, 24]` 与 `[T, 4, 5120]` 的维度流转。
 2. **Stage 2（45 min，啃透单卡 Kernel 与内存布局）**：精读 `TileKernels/engram/engram_hash_cuda.py`（`__umul64hi` 无除法取模）→ `DeepGEMM/layout/mega_mhc.cuh`（对照 7.3 节布局图核算 `221 KiB` SMEM）→ `DeepGEMM/epilogue/sm100_mega_mhc_forward.cuh#L76-L108`（手推 `lane ^ 4` 与 `lane ^ 24`）。目标：理解「为何单核只读写 `10d`」及「为何 Sinkhorn 零 SMEM」。
 3. **Stage 3（60 min，打通分布式与引擎调度闭环）**：精读 `DeepEP/buffers/engram.py` + `engram_fetch.cuh`（Warp 专职化 + GDAKI 门铃聚合 + LSA 列主序 SF）→ `DeepEP-Ascend/engram_fetch.hpp`（对比 HBM + UB/MTE 双后端差异）→ `DeepInfer/models/deepseek.py#L204-L246` + `v4_modules/hc.py` + `gather_engram_tokens_zos.py`。目标：完整串联 Prefill / ZOS 投机解码 / Ascend 三条执行路径。
 
@@ -870,7 +913,7 @@ fetched_sf 接收区列主序落盘示意（engram_fetch.cuh:239，零额外转�
 
 ### 一手文献与官方仓库
 1. DeepSeek-AI. *DeepSeek-V4.1-Flash Technical Report*（本机 `sources/DeepSeek_V41_Tech_Report.txt`）：Sec 1 (p.5), Sec 2.1 (p.7), Sec 2.4.1 (pp.12–13), Sec 2.4.2 (p.13), Sec 2.5 (pp.15–16), Sec 3.1.3 (p.18), Sec 3.2 (pp.18–19), Sec 4.2.1–4.2.2 (p.22). `[B]`
-2. DeepSeek-AI. *Conditional Memory via Scalable Lookup: A New Axis of Sparsity for Large Language Models* (`deepseek-ai/Engram`, commit `fb7f84a21f91223715394a33a1dc24bbfb7f788e`, `README.md` & `engram_demo_v1.py`). `[C]`
+2. Cheng et al. [Conditional Memory via Scalable Lookup](https://arxiv.org/abs/2601.07372)，§2.2–2.5 (`deepseek-ai/Engram`, commit `fb7f84a21f91223715394a33a1dc24bbfb7f788e`, `README.md` & `engram_demo_v1.py`). `[C]`
 3. Xu et al. *mHC: Manifold-Constrained Hyper-Connections*, 2026 (`https://arxiv.org/abs/2512.24880`, 报告参考文献 p.43). `[B]`
 4. Hugging Face `deepseek-ai/DeepSeek-V4.1-Flash`（commit `314113f8a7dadb388215396ba5fbee2c610a04d6`）. `[A]`
 5. `deepseek-ai/TileKernels`（commit `370fc7fcc09a6f7ea04679ee65c9a9f3b50f4a18`）. `[A]`

@@ -69,148 +69,101 @@
   }
 
   // =========================================================================
-  // 1. Ch 02: CED + CSA2 40-Layer Sharing Matrix & SWA Bounded Replay Bar
-  // =========================================================================
-  REGISTRY["ced-csa2"] = {
-    badge: "交互微模型 · 第 02 章",
-    title: "CSA2 40+3 层跨层复用矩阵 & SWA Bounded Replay 截断器",
-    subtitle: "对齐 config.json",
+  // Chapter 02: the two controls use the same examples as figures 2 and 4.
+  REGISTRY["ced-replay"] = {
     mount(root) {
-      root.innerHTML = cardShell(this.badge, this.title, this.subtitle);
+      const windowSize = window.DEEPSEEK_BOOK_DATA.config.sliding_window;
+      root.innerHTML = cardShell("图 2", "调整输入长度和解码器保留的查询数", "单次读入 · compact");
       const body = root.querySelector(".w-body");
-      const kvSrc = [2, 8, 14, 20];
-      const idxSrc = [2, 8, 14, 20, 24, 28, 32, 36];
-      const ratios = [
-        0, 0,
-        2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-        0, 0, 0,
-      ];
-      const meta = Array.from({ length: 43 }, (_, i) => {
-        const isDspark = i >= 40;
-        const isEnc = i < 20;
-        const r = ratios[i];
-        let mode = "SWA";
-        if (!isDspark && r > 0) {
-          if (kvSrc.includes(i)) mode = "Full";
-          else if (idxSrc.includes(i)) mode = "Reindex";
-          else mode = "Reuse";
-        }
-        const ownerKv = mode === "SWA" ? null : kvSrc.filter((k) => k <= i).pop();
-        const ownerIdx = mode === "SWA" ? null : idxSrc.filter((k) => k <= i).pop();
-        return { i, isDspark, isEnc, r, mode, ownerKv, ownerIdx };
-      });
-      let selected = 24;
-
       body.innerHTML = `
-        <div class="w-tabs">
-          <button type="button" class="w-tab active" data-tab="matrix">40+3 层 CSA2 复用矩阵</button>
-          <button type="button" class="w-tab" data-tab="replay">Bounded Replay 截断器</button>
+        <div class="w-ctrl-grid">
+          <label class="w-ctrl"><span>输入长度</span><input type="range" min="256" max="16384" step="256" value="8192" id="w2-new"/><output for="w2-new"></output></label>
+          <label class="w-ctrl"><span>保留位置数</span><input type="range" min="64" max="512" step="4" value="140" id="w2-keep"/><output for="w2-keep"></output></label>
+          <label class="w-ctrl"><span>最大回退数</span><input type="range" min="0" max="32" step="1" value="0" id="w2-bt"/><output for="w2-bt"></output></label>
         </div>
-        <div class="w-pane" data-pane="matrix">
-          <div class="w-legend">
-            <span><i class="w-dot" style="background:var(--ev-a)"></i>Full KV 源 (4)</span>
-            <span><i class="w-dot" style="background:var(--ev-b)"></i>Reindex 索引源 (4)</span>
-            <span><i class="w-dot" style="background:var(--text-dim)"></i>Reuse 纯复用 (30)</span>
-            <span><i class="w-dot" style="background:var(--ev-c)"></i>Pure SWA (2+3)</span>
-            <span class="w-hint">点击任意层查看依赖源</span>
-          </div>
-          <div class="w-layer-strip" id="w2-strip"></div>
-          <div class="w-readout" id="w2-detail"></div>
-        </div>
-        <div class="w-pane hidden" data-pane="replay">
-          <div class="w-ctrl-grid">
-            <label class="w-ctrl"><span>新算 Prompt 长度</span><input type="range" min="256" max="16384" step="256" value="8192" id="w2-new"/><strong id="w2-new-v" class="w-mono">8192</strong></label>
-            <label class="w-ctrl"><span>KEEP_TOKENS (YoCo)</span><input type="range" min="64" max="512" step="4" value="140" id="w2-keep"/><strong id="w2-keep-v" class="w-mono">140</strong></label>
-            <label class="w-ctrl"><span>MAX_BACKTRACKING</span><input type="range" min="0" max="32" step="1" value="5" id="w2-bt"/><strong id="w2-bt-v" class="w-mono">5</strong></label>
-          </div>
-          <div id="w2-replay-viz"></div>
-          <div class="w-kpi-row" id="w2-replay-kpi"></div>
-        </div>
-      `;
-
-      const wireTabs = () => {
-        body.querySelectorAll(".w-tab").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            body.querySelectorAll(".w-tab").forEach((b) => b.classList.toggle("active", b === btn));
-            body.querySelectorAll(".w-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== btn.dataset.tab));
-          });
+        <div id="w2-replay-viz"></div>
+        <div class="w-readout" id="w2-replay-kpi" aria-live="polite"></div>`;
+      const draw = () => {
+        const [n, keep, rollback] = Array.from(body.querySelectorAll("input"), input => {
+          const value = Number(input.value);
+          input.nextElementSibling.value = value.toLocaleString("en-US");
+          return value;
         });
+        const minimum = windowSize + rollback;
+        const active = Math.min(keep, n);
+        const skipped = n - active;
+        const readout = body.querySelector("#w2-replay-kpi");
+        const plot = body.querySelector("#w2-replay-viz");
+        if (keep < minimum) {
+          plot.innerHTML = "";
+          readout.innerHTML = `<b style="color:var(--danger)">保留位置不足。</b>窗口需要 ${windowSize} 个位置，回退还需 ${rollback} 个，请将保留位置数调到至少 ${minimum}。`;
+          return;
+        }
+        const total = n.toLocaleString("en-US");
+        const bars = [["写入全局 KV", total, 100, "b"], ["发起查询 Q", active, active / n * 100, "a"]];
+        plot.innerHTML = bars.map(([label, value, pct, color]) =>
+          `<div class="ch02-bar"><span>${label}</span><div><i style="width:${pct}%;background:var(--ev-${color})"></i></div><b>${value}</b></div>`
+        ).join("");
+        readout.innerHTML = skipped
+          ? `解码器少算 <b>${skipped.toLocaleString("en-US")} ÷ ${total} ≈ ${(skipped / n * 100).toFixed(2)}%</b> 的查询位置。全局 KV 仍覆盖 ${total} 个位置。`
+          : `输入长度没有超过保留位置数，全部 <b>${total}</b> 个位置都发起查询。`;
       };
-      wireTabs();
+      body.addEventListener("input", draw);
+      draw();
+    },
+  };
 
-      const drawMatrix = () => {
-        const cur = meta[selected];
-        const strip = body.querySelector("#w2-strip");
-        strip.innerHTML = meta.map((m) => {
-          const isSel = m.i === selected;
-          const isKvOwn = cur.ownerKv === m.i && !isSel;
-          const isIdxOwn = cur.ownerIdx === m.i && !isSel && !isKvOwn;
-          const cls = [
-            "w-cell",
-            `w-mode-${m.mode}`,
-            isSel ? "selected" : "",
-            isKvOwn ? "own-kv" : "",
-            isIdxOwn ? "own-idx" : "",
-          ].filter(Boolean).join(" ");
-          return `<button type="button" class="${cls}" data-l="${m.i}"><b>L${m.i}</b><span>${m.isDspark ? "DS" : m.r === 0 ? "SWA" : `r=${m.r}`}</span></button>`;
-        }).join("");
-        strip.querySelectorAll("[data-l]").forEach((b) => {
-          b.addEventListener("click", () => {
-            selected = Number(b.dataset.l);
-            drawMatrix();
-          });
-        });
-        const role = cur.isDspark ? "DSpark 草稿层（纯 SWA, W=128）" : cur.isEnc ? "Causal Encoder 层 (Prefill 8B)" : "Decoder 层 (Decode 16B)";
-        const kvTxt = cur.ownerKv === null ? "无 Global KV（仅 SWA 528 B/tok）" : `复用 <b>L${cur.ownerKv}</b> 的 Global KV（r=${meta[cur.ownerKv].r}，主 KV 仅 ${cur.ownerKv === 20 ? "288+68=356" : "356/2=178"} B/tok 摊销）`;
-        const idxTxt = cur.ownerIdx === null ? "无 Indexer" : `索引源 <b>L${cur.ownerIdx}</b>${cur.i >= 24 && !cur.isDspark ? " · 在 L20 候选池 (2048×8) 内重打分" : ""}`;
-        const slotCalc = "L2(r=2→0.5) + L8(r=2→0.5) + L14(r=2→0.5) + L20(r=1→1.0) = <b>2.5 槽/tok</b> × (288B FP4 + 68B Index) = <b>890 B/tok</b>";
-        body.querySelector("#w2-detail").innerHTML = `
-          <div><b>L${cur.i}</b> · ${role} · 模式：<code>${cur.mode}</code></div>
-          <div>Global KV：${kvTxt} &nbsp;|&nbsp; Indexer：${idxTxt}</div>
-          <div class="w-muted">全网 Global KV 槽账本：${slotCalc}</div>
-        `;
-      };
+  REGISTRY["ced-csa2"] = {
+    mount(root) {
+      const { layers, config } = window.DEEPSEEK_BOOK_DATA;
+      const names = { "Causal Encoder": "编码器", "Decoder": "解码器", "DSpark Draft": "草稿层" };
+      const mode = layer => layer.compress_ratio ? layer.csa_mode : "SWA";
+      root.innerHTML = cardShell("图 4", "逐层查看全局缓存和选中位置的来源", "按照 config.json 生成");
+      const body = root.querySelector(".w-body");
+      body.innerHTML = `
+        <div class="w-legend">
+          <span><i class="w-dot" style="background:var(--ev-b)"></i>写缓存并选位置 · Full</span>
+          <span><i class="w-dot" style="background:var(--ev-a)"></i>重新选位置 · Reindex</span>
+          <span><i class="w-dot" style="background:var(--text-dim)"></i>沿用位置 · Reuse</span>
+          <span><i class="w-dot" style="background:var(--ev-d)"></i>只看局部 · SWA</span>
+        </div>
+        <div id="w2-strip">${Object.entries(names).map(([stage, name]) =>
+          `<div class="ch02-group"><b>${name}</b><div class="w-layer-strip">${layers.filter(l => l.stage === stage).map(l =>
+            `<button type="button" class="w-cell w-mode-${mode(l)}" data-l="${l.id}" title="L${l.id} · ${mode(l)}">L${l.id}</button>`
+          ).join("")}</div></div>`
+        ).join("")}</div>
+        <div class="w-readout" id="w2-detail" aria-live="polite"></div>`;
 
-      const drawReplay = () => {
-        const nTok = Number(body.querySelector("#w2-new").value);
-        const keep = Number(body.querySelector("#w2-keep").value);
-        const bt = Number(body.querySelector("#w2-bt").value);
-        body.querySelector("#w2-new-v").textContent = String(nTok);
-        body.querySelector("#w2-keep-v").textContent = String(keep);
-        body.querySelector("#w2-bt-v").textContent = String(bt);
-        const minKeep = 128 + bt;
-        const ok = keep >= minKeep;
-        const effKeep = Math.min(keep, nTok);
-        const encOnly = nTok - effKeep;
-        const pctDec = (effKeep / nTok) * 100;
-        const decSave = 100 - pctDec;
-        const W = 680, H = 74;
-        const hitW = 140, newW = W - hitW - 24;
-        const keepPx = Math.max(12, Math.round((effKeep / nTok) * newW));
-        const encPx = newW - keepPx;
-        body.querySelector("#w2-replay-viz").innerHTML = `
-          <svg viewBox="0 0 ${W} ${H}" class="w-svg">
-            <rect x="8" y="14" width="${hitW}" height="32" rx="5" fill="var(--ev-c-bg)" stroke="var(--ev-c)"/>
-            <text x="${8 + hitW / 2}" y="34" text-anchor="middle" class="w-svg-lbl" style="fill:var(--text)">3FS 命中 122,880 tok</text>
-            <rect x="${14 + hitW}" y="14" width="${encPx}" height="32" rx="5" fill="var(--ev-b-bg)" stroke="var(--ev-b)"/>
-            <text x="${14 + hitW + encPx / 2}" y="34" text-anchor="middle" class="w-svg-lbl" style="fill:var(--text)">仅 Enc L0-L19 (${encOnly} tok)</text>
-            <rect x="${16 + hitW + encPx}" y="14" width="${keepPx}" height="32" rx="5" fill="${ok ? "var(--ev-a-bg)" : "rgba(248,81,73,0.22)"}" stroke="${ok ? "var(--ev-a)" : "var(--danger)"}"/>
-            <text x="${16 + hitW + encPx + keepPx / 2}" y="64" text-anchor="middle" class="w-svg-lbl" style="fill:${ok ? "var(--ev-a)" : "var(--danger)"}">Dec Replay: ${effKeep} tok (${pctDec.toFixed(2)}%)</text>
-            <line x1="${16 + hitW + encPx + keepPx / 2}" y1="46" x2="${16 + hitW + encPx + keepPx / 2}" y2="53" stroke="${ok ? "var(--ev-a)" : "var(--danger)"}"/>
-          </svg>
-        `;
-        body.querySelector("#w2-replay-kpi").innerHTML = `
-          <div class="w-kpi"><span>安全下界 (W+backtrack)</span><strong class="w-mono">${minKeep} tok</strong></div>
-          <div class="w-kpi"><span>Decoder Prefill 占比</span><strong class="w-mono" style="color:${ok ? "var(--ok)" : "var(--danger)"}">${pctDec.toFixed(2)}%</strong></div>
-          <div class="w-kpi"><span>省下 Decoder 计算量</span><strong class="w-mono">${decSave.toFixed(2)}%</strong></div>
-          <div class="w-kpi"><span>状态检查</span><strong style="color:${ok ? "var(--ok)" : "var(--danger)"}">${ok ? "✓ 安全回溯" : "⚠ 低于下界!"}</strong></div>
-        `;
-      };
-
-      ["#w2-new", "#w2-keep", "#w2-bt"].forEach((s) => body.querySelector(s).addEventListener("input", drawReplay));
-      drawMatrix();
-      drawReplay();
+      function select(layer) {
+        const m = mode(layer);
+        for (const button of body.querySelectorAll("[data-l]")) {
+          const id = Number(button.dataset.l);
+          const active = id === layer.id;
+          button.setAttribute("aria-pressed", String(active));
+          button.classList.toggle("selected", active);
+          button.classList.toggle("own-kv", !active && id === layer.kv_source);
+          button.classList.toggle("own-idx", !active && id === layer.index_source && id !== layer.kv_source);
+        }
+        const title = `<b>L${layer.id} · ${m}</b>　`;
+        let description;
+        if (m === "SWA") {
+          description = `只读取最近至多 ${layer.swa_window} 个位置，无需全局 KV 和全局索引。`;
+        } else if (m === "Full") {
+          const entries = layer.compress_ratio === 1 ? "每个位置" : `每 ${layer.compress_ratio} 个位置`;
+          description = `${entries}写一条全局 KV，本层自己选出 Top-512。` +
+            (layer.is_candidate_source ? "它还按块选出候选位置，供 L24、L28、L32、L36 重新打分。" : "");
+        } else if (m === "Reindex") {
+          description = `读取 <b>L${layer.kv_source}</b> 的全局 KV，在 L${config.candidate_source_layer_id} 留下的候选中重新选出 Top-512。后续三层沿用这个选择。`;
+        } else {
+          description = `读取 <b>L${layer.kv_source}</b> 的全局 KV，沿用 <b>L${layer.index_source}</b> 选出的 Top-512。本层自己计算注意力权重，无需重新打分选位置。`;
+        }
+        body.querySelector("#w2-detail").innerHTML = title + description;
+      }
+      body.querySelector("#w2-strip").addEventListener("click", event => {
+        const button = event.target.closest("[data-l]");
+        if (button) select(layers[Number(button.dataset.l)]);
+      });
+      select(layers[config.candidate_source_layer_id]);
     },
   };
 
@@ -399,14 +352,193 @@
   };
 
   // =========================================================================
-  // 3. Ch 04: Engram Multi-Prime Hash + mHC Sinkhorn-Knopp (20d -> 10d)
-  // =========================================================================
-  REGISTRY["engram-mhc"] = {
-    badge: "交互微模型 · 第 04 章",
-    title: "Engram N-gram 素数哈希查表 & mHC Sinkhorn-Knopp 迭代收敛",
-    subtitle: "196.61B DRAM + 10d 残差",
+  // Ch 04 · The HF V4.1-Flash layout is fixed at 314113f8 (textbook §4.1–4.2).
+  // compute_hash_multipliers([1, 14], 4, 99092), EngramLayout.from_args().primes
+  // BigInt preserves all bits of the products and XOR (Number bitwise ops use 32 bits).
+  const engramTables = {
+    1: {
+      multipliers: [76632096046245n, 4839876093313n, 35959672319349n, 73987337458391n],
+      primes: [
+        [16000057, 16000079, 16000081, 16000097, 16000121, 16000129, 16000133, 16000183],
+        [16000189, 16000207, 16000211, 16000253, 16000277, 16000289, 16000307, 16000321],
+        [16000339, 16000381, 16000393, 16000399, 16000403, 16000409, 16000447, 16000463],
+      ],
+    },
+    14: {
+      multipliers: [67716810739261n, 51510806800915n, 30921347202721n, 82619226485591n],
+      primes: [
+        [16000477, 16000487, 16000499, 16000507, 16000511, 16000573, 16000609, 16000627],
+        [16000667, 16000669, 16000693, 16000697, 16000711, 16000729, 16000759, 16000769],
+        [16000781, 16000799, 16000813, 16000819, 16000841, 16000877, 16000879, 16000889],
+      ],
+    },
+  };
+
+  function engramRows(ids, layer) {
+    const { multipliers, primes } = engramTables[layer];
+    const products = ids.slice().reverse().map((id, i) => BigInt(id) * multipliers[i]);
+    let mix = products[0], offset = 0;
+    return primes.map((heads, n) => {
+      mix ^= products[n + 1];
+      return heads.map(p => {
+        const index = offset + Number(mix % BigInt(p));
+        offset += p;
+        return index;
+      });
+    });
+  }
+
+  REGISTRY["engram-lookup"] = {
+    badge: "Engram",
+    title: "改一个词，哪些表行会变？",
     mount(root) {
-      root.innerHTML = cardShell(this.badge, this.title, this.subtitle);
+      root.innerHTML = cardShell(this.badge, this.title);
+      const body = root.querySelector(".w-body");
+      const get = selector => root.querySelector(selector);
+      // Individual tokens from the pinned tokenizer, mapped by build_compressed_token_map.
+      const tokenId = { 首先: 6111, 最后: 3989, 想到: 6320, 的是: 2644, 苹果: 15453, 香蕉: 48153 };
+      const original = ["首先", "想到", "的是", "苹果"];
+      const baselineIds = original.map(t => tokenId[t]);
+      const choices = [
+        ["水果 → 手机", "换的是更早的话题。三组行号都相同，前文仍能影响门值。"],
+        ["首先 → 最后", "只改了倒数第 4 个 token。前两组仍能复用，只有最长的一组换了行。"],
+        ["苹果 → 香蕉", "改的是当前 token。三个片段都包含它，本例中 24 行全部改变。"],
+        ["图像位置", "当前位置是图像。DeepInfer 的 CUDA 路径用 −1 标记无效行，四条流的门都关闭。"],
+        ["自填 ID", "按输入的压缩 ID 计算，缺少的历史和遇到图像后的更早位置补 PAD。"],
+      ];
+      get(".w-head").insertAdjacentHTML("beforeend", `
+        <label>比较层 <select id="w4-layer"><option value="1">L1</option><option value="14">L14</option></select></label>`);
+      body.innerHTML = `
+        <div class="eg-options" role="group" aria-label="选择对照句">
+          ${choices.map(([name], i) => `<button type="button" data-case="${i}" class="w-mini-btn">${name}</button>`).join("")}
+        </div>
+        <div id="w4-custom" hidden>
+          <label for="w4-toks">从左到右输入压缩 ID，最后一个是当前位置。允许 0–99091，图像用 -1，最多回看 3 个位置。</label>
+          <input class="w-input w-mono" id="w4-toks" value="${baselineIds.join(", ")}" autocomplete="off" spellcheck="false">
+          <div role="alert" id="w4-error"></div>
+        </div>
+        <div id="w4-result">
+          <div id="w4-pair"></div>
+          <div id="w4-slots"></div>
+          <div id="w4-eng-out" aria-live="polite"></div>
+          <details class="ch04-note" id="w4-rows">
+            <summary>核对压缩 ID 和 24 个行号</summary>
+            <div id="w4-row-data"></div>
+          </details>
+          <div class="eg-gate">
+            <div class="eg-gate-title"><b>门控决定加多少</b><span>单条流演示 · 分数手动设定</span></div>
+            <div id="w4-projection"></div>
+            <label class="eg-score">
+              <span>匹配分数 <b id="w4-score" class="w-mono"></b></span>
+              <input type="range" min="-9" max="9" step="0.5" value="4" id="w4-dot" aria-label="单条残差流的示例匹配分数">
+            </label>
+            <div class="eg-update">
+              <span class="eg-track" aria-hidden="true"><span></span></span>
+              <output for="w4-dot" class="w-mono" id="w4-add"></output>
+            </div>
+            <div id="w4-gate-note"></div>
+          </div>
+        </div>`;
+
+      let mode = 0;
+      const slider = get("#w4-dot");
+      function drawGate() {
+        const score = Number(slider.value);
+        const signedRoot = Math.sqrt(Math.max(1e-6, Math.abs(score))) * (score < 0 ? -1 : 1);
+        const gate = slider.disabled ? 0 : sigmoid(signedRoot);
+        get("#w4-score").textContent = slider.disabled ? "—" : score.toFixed(1);
+        get(".eg-track span").style.width = (gate * 100) + "%";
+        get("#w4-add").textContent = `h′ = h + ${gate.toFixed(3)} × V`;
+        get("#w4-gate-note").textContent = slider.disabled ? "当前增量为 0，输出等于输入。" :
+          `若 V 的某个分量是 2，这一维就加上 ${(2 * gate).toFixed(3)}。拖动分数，行号保持不变。`;
+      }
+
+      function draw() {
+        const custom = mode === 4;
+        get("#w4-custom").hidden = !custom;
+        root.querySelectorAll("[data-case]").forEach((btn, i) => {
+          btn.classList.toggle("active", mode === i);
+          btn.setAttribute("aria-pressed", String(mode === i));
+        });
+
+        const words = original.slice();
+        if (mode === 1) words[0] = "最后";
+        if (mode === 2) words[3] = "香蕉";
+        if (mode === 3) words[3] = "图像";
+        let ids = words.map(t => tokenId[t] ?? -1);
+        if (custom) {
+          const tokens = get("#w4-toks").value.trim().split(/[，,\s]+/);
+          const valid = tokens.every(t => /^(?:-1|\d+)$/.test(t) && Number(t) < 99092);
+          get("#w4-error").textContent = valid ? "" : "请输入 0 到 99091 之间的整数或 -1，用空格或逗号隔开。";
+          if (!valid) {
+            get("#w4-result").hidden = true;
+            return;
+          }
+          ids = tokens.slice(-4).map(Number);
+          // Walk left up to the first image, preserving newer text.
+          const boundary = ids.lastIndexOf(-1);
+          const image = boundary === ids.length - 1;
+          const suffix = ids.slice(boundary + 1);
+          const pad = 4 - suffix.length;
+          ids = [...Array(pad).fill(2), ...suffix];
+          ids.forEach((id, i) => { words[i] = i < pad ? "PAD" : String(id); });
+          if (image) { ids[3] = -1; words[3] = "图像"; }
+        }
+        get("#w4-result").hidden = false;
+        const image = ids[3] === -1;
+        const layer = get("#w4-layer").value;
+        const base = engramRows(baselineIds, layer);
+        const rows = image ? null : engramRows(ids, layer);
+        const reference = custom ? baselineIds.map(String) : original;
+        const sentence = (label, topic, tokens) => `<div class="eg-sentence">
+          <b>${label}</b><span>${topic}</span>
+          <span class="eg-window">${tokens.map((t,i) => `<span class="${t === reference[i] ? "" : "eg-new"}">${t}</span>`).join("")}</span>
+        </div>`;
+        get("#w4-pair").innerHTML = sentence("原句", custom ? "末尾 4 个 ID" : "谈到水果，我", reference)
+          + sentence("对照", custom ? "末尾 4 个位置" : mode === 0 ? "谈到<em>手机</em>，我" : "谈到水果，我", words);
+
+        let changed = 0;
+        get("#w4-slots").innerHTML = base.map((heads, n) => {
+          let count = 0;
+          const cells = heads.map((index, h) => {
+            const diff = !image && index !== rows[n][h];
+            if (diff) count++;
+            return `<i class="${image ? "eg-off" : diff ? "eg-new" : ""}"></i>`;
+          }).join("");
+          changed += count;
+          return `<div class="eg-order"><b>${n + 2}-gram</b>
+            <span>${image ? "跳过读取" : words.slice(2 - n).join(" · ")}</span>
+            <div class="eg-heads" aria-hidden="true">${cells}</div>
+            <span class="${count ? "eg-diff" : ""}">${image ? "无效" : count ? count + " 行变化" : "8 行相同"}</span></div>`;
+        }).join("");
+        get("#w4-eng-out").innerHTML = (image ? "" : `<b>L${layer} · ${changed} / 24 行变化</b> `) + choices[image ? 3 : mode][1];
+        get("#w4-rows").hidden = image;
+        get("#w4-row-data").innerHTML = image ? "" : `
+          <div>对照句的压缩 ID（从左到右）<span class="w-mono"> ${ids.join(" · ")}</span></div>
+          <div>下方按头 0 到 7 列出 L${layer} 表内的行号，从 0 开始。粗体标出变化的行。</div>
+          ${rows.map((heads,n) => `<div class="eg-indices"><b>${n + 2}-gram</b>
+            <div class="w-mono">${heads.map((index,h) => `<span class="${index !== base[n][h] ? "eg-diff" : ""}">${index}</span>`).join("")}</div>
+          </div>`).join("")}`;
+        slider.disabled = image;
+        get("#w4-projection").textContent = image ? "图像掩码将四个门值全部置零。" : "24 行 → 6,144 维 → 4 个键 K 和 1 个共享值 V";
+        drawGate();
+      }
+
+      root.querySelectorAll("[data-case]").forEach((btn, i) => btn.addEventListener("click", () => {
+        mode = i;
+        draw();
+      }));
+      get("#w4-layer").addEventListener("change", draw);
+      get("#w4-toks").addEventListener("input", draw);
+      slider.addEventListener("input", drawGate);
+      draw();
+    },
+  };
+
+  // The Sinkhorn demonstration stays with the mHC diagram.
+  REGISTRY["engram-mhc"] = {
+    mount(root) {
+      root.innerHTML = cardShell("mHC", "Sinkhorn 迭代如何让行和、列和接近 1", "4 条残差流");
       const body = root.querySelector(".w-body");
       const BASE_LOGITS = [
         [2.4, 0.3, -0.4, 0.1],
@@ -414,82 +546,15 @@
         [0.4, -0.3, 1.9, 0.5],
         [0.1, 0.5, 0.2, 2.2],
       ];
-      const PRIMES = [1000003, 2000003, 4000037];
-      const L1_MOD = 384006168;
-      const L14_MOD = 384016682;
-
       body.innerHTML = `
-        <div class="w-tabs">
-          <button type="button" class="w-tab active" data-tab="engram">Engram 2/3/4-gram 查表</button>
-          <button type="button" class="w-tab" data-tab="mhc">mHC Sinkhorn-Knopp (20d→10d)</button>
-        </div>
-        <div class="w-pane" data-pane="engram">
           <div class="w-ctrl-inline">
-            <label class="w-ctrl flex1"><span>输入模拟 Token IDs (逗号分隔)</span><input id="w4-toks" type="text" class="w-input w-mono" value="128, 4501, 9023, 3311"/></label>
-            <div class="w-chip-group">
-              <button type="button" class="w-mini-btn active" id="w4-mod-txt">文本 Token</button>
-              <button type="button" class="w-mini-btn" id="w4-mod-img">图像哨兵 (置 0)</button>
-            </div>
-            <div class="w-chip-group">
-              <button type="button" class="w-mini-btn active" id="w4-l1">L1 表 (384,006,168)</button>
-              <button type="button" class="w-mini-btn" id="w4-l14">L14 表 (384,016,682)</button>
-            </div>
-          </div>
-          <div id="w4-slots" class="w-eng-slots"></div>
-          <div class="w-readout" id="w4-eng-out"></div>
-          <div class="w-kpi-row">
-            <div class="w-kpi"><span>单行记录 (head_dim=256)</span><strong class="w-mono">264 B (256 FP8 + 8 SF)</strong></div>
-            <div class="w-kpi"><span>单 Token 查表 (8h × 3n)</span><strong class="w-mono">24 行 = 6,336 B/层</strong></div>
-            <div class="w-kpi"><span>两层 DRAM 驻留</span><strong class="w-mono">183.11 GiB FP8</strong></div>
-            <div class="w-kpi"><span>SF 驻留 HBM (LSA 全聚)</span><strong class="w-mono">5.72 GiB UE8M0</strong></div>
-          </div>
-        </div>
-        <div class="w-pane hidden" data-pane="mhc">
-          <div class="w-ctrl-inline">
-            <label class="w-ctrl flex1"><span>Sinkhorn 迭代次数 (hc_sinkhorn_iters)</span><input id="w4-it" type="range" min="0" max="20" step="1" value="6"/><strong id="w4-itv" class="w-mono">6 / 20</strong></label>
+            <label class="w-ctrl flex1"><span>Sinkhorn 迭代次数</span><input id="w4-it" type="range" min="0" max="20" step="1" value="6"/><strong id="w4-itv" class="w-mono">6 / 20</strong></label>
             <button type="button" class="w-mini-btn" id="w4-play">▶ 演示 0→20</button>
           </div>
           <div id="w4-mat" class="w-mat-wrap"></div>
           <div class="w-readout" id="w4-mhc-bw"></div>
-        </div>
       `;
-
-      let layerMod = L1_MOD;
-      let isImgTok = false;
       let timer = null;
-      body.querySelectorAll(".w-tab").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          body.querySelectorAll(".w-tab").forEach((b) => b.classList.toggle("active", b === btn));
-          body.querySelectorAll(".w-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== btn.dataset.tab));
-        });
-      });
-
-      const drawEngram = () => {
-        const raw = body.querySelector("#w4-toks").value.split(/[\s,]+/).map((s) => Math.abs(parseInt(s, 10) || 0) % 99092).slice(-4);
-        while (raw.length < 4) raw.unshift(2); // pad_token_id=2
-        const slotHtml = [2, 3, 4].map((n, idx) => {
-          const slice = raw.slice(4 - n);
-          const baseMix = slice.reduce((acc, tid, j) => (acc * 131 + (tid * PRIMES[(idx + j) % 3])) % layerMod, 17);
-          const cells = Array.from({ length: 8 }, (_, h) => {
-            const rowId = (baseMix + h * 999983 + idx * 31) % layerMod;
-            const shard = rowId % 64;
-            return `<div class="w-eng-cell${isImgTok ? " masked" : ""}" title="${n}-gram h${h}: row #${rowId.toLocaleString()} (EP rank ${shard})"><span>${n}g·h${h}</span><b>${isImgTok ? "0" : `R${shard}`}</b></div>`;
-          }).join("");
-          return `<div class="w-eng-row"><span class="w-eng-n w-mono">${n}-gram</span>${cells}</div>`;
-        }).join("");
-        body.querySelector("#w4-slots").innerHTML = slotHtml;
-        if (isImgTok) {
-          body.querySelector("#w4-eng-out").innerHTML = `<b style="color:var(--danger)">图像 Token 哨兵已拦截：</b>24 个槽位全部强制 <code>αₜ = 0</code>，跳过残差注入，避免非自然语言 patch token 的哈希碰撞污染主干。`;
-        } else {
-          const rows = [2, 3, 4].map((n, idx) => {
-            const slice = raw.slice(4 - n);
-            const mix = slice.reduce((acc, tid, j) => (acc * 131 + (tid * PRIMES[(idx + j) % 3])) % layerMod, 17);
-            return `<div><b>${n}-gram</b> <code>[${slice.join(", ")}]</code> → 8 质数头离散分片 → 示例 <code>row #${mix.toLocaleString()}</code> <span class="w-muted">(DRAM 256B + HBM SF 8B)</span></div>`;
-          }).join("");
-          body.querySelector("#w4-eng-out").innerHTML = `${rows}<div class="w-muted" style="margin-top:6px">24 个小包合计 6,144 B/层，<code>DeepEP engram_fetch</code> 在 <b>L0 前</b>发起单边 RDMA GET，完全隐藏在 L0 / L0–L13 之下。</div>`;
-        }
-      };
-
       const computeSinkhorn = (iters) => {
         let M = BASE_LOGITS.map((r) => r.map((v) => Math.exp(v)));
         for (let k = 0; k < iters; k++) {
@@ -528,31 +593,6 @@
         `;
       };
 
-      body.querySelector("#w4-toks").addEventListener("input", drawEngram);
-      body.querySelector("#w4-mod-txt").addEventListener("click", (e) => {
-        isImgTok = false;
-        e.target.classList.add("active");
-        body.querySelector("#w4-mod-img").classList.remove("active");
-        drawEngram();
-      });
-      body.querySelector("#w4-mod-img").addEventListener("click", (e) => {
-        isImgTok = true;
-        e.target.classList.add("active");
-        body.querySelector("#w4-mod-txt").classList.remove("active");
-        drawEngram();
-      });
-      body.querySelector("#w4-l1").addEventListener("click", (e) => {
-        layerMod = L1_MOD;
-        e.target.classList.add("active");
-        body.querySelector("#w4-l14").classList.remove("active");
-        drawEngram();
-      });
-      body.querySelector("#w4-l14").addEventListener("click", (e) => {
-        layerMod = L14_MOD;
-        e.target.classList.add("active");
-        body.querySelector("#w4-l1").classList.remove("active");
-        drawEngram();
-      });
       body.querySelector("#w4-it").addEventListener("input", drawMhc);
       body.querySelector("#w4-play").addEventListener("click", (e) => {
         if (timer) { clearInterval(timer); timer = null; e.target.textContent = "▶ 演示 0→20"; return; }
@@ -568,7 +608,6 @@
           drawMhc();
         }, 180);
       });
-      drawEngram();
       drawMhc();
     },
   };

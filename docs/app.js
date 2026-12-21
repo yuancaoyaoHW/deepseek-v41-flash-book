@@ -38,11 +38,19 @@
   let minimapCollapsed = localStorage.getItem(STORAGE_MINIMAP) === "1";
   let sectionIndexCache = null;
   let tracerTimer = null;
+  let disposeLayerLab = null;
   let focusedChainId = null;
   let lbState = { scale: 1, tx: 0, ty: 0, w: 0, h: 0, svgText: "" };
   let renderSeq = 0;
   let toastTimer = null;
   let scrollRafPending = false;
+
+  function leaveCurrentView() {
+    stopTracerPlay();
+    disposeLayerLab?.();
+    disposeLayerLab = null;
+    hideGlossaryPopover();
+  }
 
   function stopTracerPlay() {
     if (tracerTimer) {
@@ -522,7 +530,8 @@
     const codePlaceholders = [];
 
     // 1. Protect fenced code blocks first so `$` inside bash/awk/code is never treated as math
-    let work = md.replace(/```([\w+\-]*)\n([\s\S]*?)```/g, (full, lang, body) => {
+    // Include widget:name so its closing fence cannot capture the next diagram.
+    let work = md.replace(/```([\w+:\-]*)\n([\s\S]*?)```/g, (full, lang, body) => {
       const idx = codePlaceholders.length;
       codePlaceholders.push({ lang: (lang || "").trim(), body });
       return `\n\n@@CODEBLOCK_${idx}@@\n\n`;
@@ -1132,8 +1141,7 @@
   async function navigateToChapter(cid, pushHash = true, sectionId = null) {
     const ch = chapterMap.get(cid);
     if (!ch) return;
-    stopTracerPlay();
-    hideGlossaryPopover();
+    leaveCurrentView();
     activeView = { type: "chapter", id: cid };
     document.title = `${ch.label} · ${BASE_TITLE}`;
     closeMobileSidebar();
@@ -1272,6 +1280,13 @@
     clone.style.width = "";
     clone.style.height = "";
     clone.style.backgroundColor = getComputedStyle($("#lightbox-canvas")).backgroundColor;
+    // The exported SVG no longer inherits theme variables from the reader.
+    const theme = getComputedStyle(svg);
+    const variables = new Set(Array.from(svg.outerHTML.matchAll(/var\((--[\w-]+)/g), m => m[1]));
+    for (const name of variables) {
+      const value = theme.getPropertyValue(name);
+      if (value) clone.style.setProperty(name, value);
+    }
     const blob = new Blob([new XMLSerializer().serializeToString(clone)], { type: "image/svg+xml;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -1494,8 +1509,7 @@
 
   // ---------- 6 Interactive AI Infra Labs ----------
   function openLab(labId, pushHash = true, initialStepId = null) {
-    stopTracerPlay();
-    hideGlossaryPopover();
+    leaveCurrentView();
     activeView = { type: "lab", id: labId };
     document.title = `${LAB_TITLES[labId] || labId} · ${BASE_TITLE}`;
     closeMobileSidebar();
@@ -1513,82 +1527,13 @@
     $("#right-rail").style.visibility = "hidden";
     $("#main-pane").scrollTop = 0;
 
-    if (labId === "layers") renderLabLayers(lv);
+    if (labId === "layers") disposeLayerLab = window.mountLayerLab(lv, DATA);
     else if (labId === "kvcalc") renderLabKvCalc(lv);
     else if (labId === "roofline") renderLabRoofline(lv);
     else if (labId === "envptx") renderLabEnvPtx(lv);
     else if (labId === "tracer") renderLabTracer(lv, initialStepId);
     else if (labId === "whatif") renderLabWhatIf(lv);
     updateScrollState();
-  }
-
-  function renderLabLayers(root) {
-    const layers = DATA.layers;
-    const totalGlobalB = layers.reduce((s, l) => s + l.global_kv_bytes_per_tok, 0);
-    root.innerHTML = `
-      <div class="lab-header">
-        <h1>Lab 1 · DeepSeek-V4.1-Flash 40+3 层交互式解剖器</h1>
-        <p>数据严格源自 <code>sources/hf_v41_flash/config.json</code>（<code>num_hidden_layers=40</code> + <code>num_nextn_predict_layers=3</code>）。点击任意层查看其 CSA2 模式、KV 源与 Index 源连线、Engram 注入及 Mega-mHC 资格。</p>
-      </div>
-      <div class="lab-grid-4" style="margin-bottom:16px">
-        <div class="kpi-card"><div class="kpi-label">Global KV 总计</div><div class="kpi-value">${totalGlobalB.toFixed(0)} B/tok</div><div class="kpi-sub">2.5 slots × (288B + 68B)</div></div>
-        <div class="kpi-card"><div class="kpi-label">Full / Reindex / Reuse</div><div class="kpi-value">4 / 4 / 32</div><div class="kpi-sub">另 3 层 DSpark 纯 SWA</div></div>
-        <div class="kpi-card"><div class="kpi-label">Engram 注入层</div><div class="kpi-value">L1, L14</div><div class="kpi-sub">196.61B 表 + 0.31B 投影</div></div>
-        <div class="kpi-card"><div class="kpi-label">Mega-mHC 资格层</div><div class="kpi-value">${layers.filter(l => l.mega_mhc).length} / 40</div><div class="kpi-sub">L1/L14 因干预绕过</div></div>
-      </div>
-      <div class="lab-card">
-        <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;margin-bottom:10px;color:var(--text-muted)">
-          <span>🟩 左绿条: Full (产 KV+Index)</span>
-          <span>🟦 左蓝条: Reindex (复用 KV)</span>
-          <span>⬜ 左灰条: Reuse (双复用)</span>
-          <span>🟪 左紫条: DSpark SWA-Only</span>
-          <span>🟢 绿框: 当前层 KV 源</span>
-          <span>🟡 黄框: 当前层 Index 源</span>
-        </div>
-        <div class="layer-grid" id="layer-grid"></div>
-      </div>
-      <div class="lab-card" id="layer-detail"></div>
-    `;
-    const grid = $("#layer-grid");
-    const detail = $("#layer-detail");
-
-    function selectLayer(id) {
-      const l = layers[id];
-      grid.querySelectorAll(".layer-cell").forEach((c) => {
-        const cid = Number(c.dataset.id);
-        c.classList.toggle("selected", cid === id);
-        c.classList.toggle("rel-kv", cid === l.kv_source && cid !== id);
-        c.classList.toggle("rel-idx", l.index_source !== null && cid === l.index_source && cid !== id);
-      });
-      detail.innerHTML = `
-        <h3 style="margin-top:0">Layer L${l.id} · ${l.stage} <span class="meta-pill" style="margin-left:8px">${l.csa_mode}</span></h3>
-        <div class="table-scroll">
-          <table>
-            <tbody>
-              <tr><th>所属阶段</th><td>${l.stage}</td><th>compress_ratio</th><td><code>${l.compress_ratio}</code></td></tr>
-              <tr><th>KV 来源层</th><td><code>L${l.kv_source}</code> ${l.is_kv_source ? "（本层生成并落盘）" : "（跨层复用）"}</td><th>Indexer 来源层</th><td>${l.index_source !== null ? `<code>L${l.index_source}</code>` : "无（纯 SWA）"} ${l.uses_candidate_pool ? " · 受限 L20 候选池 (2048×8)" : ""}</td></tr>
-              <tr><th>Global KV 增量</th><td><code>${l.global_kv_bytes_per_tok.toFixed(0)} B/tok</code></td><th>SWA 窗口</th><td><code>${l.swa_window} tok</code>（FP8 528 B/tok/layer）</td></tr>
-              <tr><th>MoE 专家</th><td>${l.experts} 路由 + ${l.shared_experts} 共享，Top-${l.topk}</td><th>Engram / Mega-mHC</th><td>${l.engram ? "✦ Engram 注入（绕过 Mega-mHC）" : "无 Engram"} · Mega-mHC: ${l.mega_mhc ? "✓ 启用" : "✗ 绕过"}</td></tr>
-              <tr><th>DSpark 特征抓取</th><td>${l.dspark_target ? "✓ target_layer_id（拼入 Draft 输入）" : "否"}</td><th>相关精读章节</th><td><a href="#ch:02_CED与Attention" id="go-l-ch02">02 CED 与 Attention</a> · <a href="#ch:04_Engram与mHC" id="go-l-ch04">04 Engram 与 mHC</a></td></tr>
-            </tbody>
-          </table>
-        </div>
-      `;
-      $("#go-l-ch02")?.addEventListener("click", (e) => { e.preventDefault(); navigateToChapter("02_CED与Attention"); });
-      $("#go-l-ch04")?.addEventListener("click", (e) => { e.preventDefault(); navigateToChapter("04_Engram与mHC"); });
-    }
-
-    layers.forEach((l) => {
-      const cell = document.createElement("div");
-      const modeCls = l.csa_mode.startsWith("Full") ? "Full" : l.csa_mode.startsWith("Reindex") ? "Reindex" : l.csa_mode.startsWith("Reuse") ? "Reuse" : "SWA";
-      cell.className = `layer-cell mode-${modeCls}`;
-      cell.dataset.id = l.id;
-      const badges = [l.engram ? "E" : "", l.is_candidate_source ? "C" : "", l.dspark_target ? "T" : ""].filter(Boolean).join("");
-      cell.innerHTML = `<strong>L${l.id}</strong><div class="layer-tags">r=${l.compress_ratio} ${badges}</div>`;
-      cell.addEventListener("click", () => selectLayer(l.id));
-      grid.appendChild(cell);
-    });
-    selectLayer(20);
   }
 
   function renderLabKvCalc(root) {
