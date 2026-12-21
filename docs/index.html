@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="DeepSeek-V4.1-Flash 全栈架构与底层推理系统源码导读在线电子书：从 CED/CSA2/MoE/Engram/mHC/DSpark 到 FlashMLA/DeepGEMM/DeepEP/DeepSelect/DeepInfer/3FS 与 SM100 PTX，含 4 大交互式 AI Infra 工程实验室。" />
+  <meta property="og:title" content="DeepSeek-V4.1-Flash · AI Infra 全栈源码导读在线电子书" />
+  <meta property="og:description" content="19 章一手源码导读、33 张交互式架构图、KaTeX 公式、证据分级高亮与 4 大 AI Infra 工程实验室。" />
+  <meta property="og:type" content="website" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%232563eb'/%3E%3Cstop offset='100%25' stop-color='%237c3aed'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='url(%23g)'/%3E%3Ctext x='50%25' y='54%25' text-anchor='middle' dominant-baseline='middle' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='28' font-weight='800' fill='%23ffffff'%3EDS%3C/text%3E%3C/svg%3E" />
+  <title>DeepSeek-V4.1-Flash · AI Infra 全栈源码导读在线电子书</title>
+  <link rel="stylesheet" href="./vendor/katex/katex.min.css" />
+  <link id="hljs-theme" rel="stylesheet" href="./vendor/hljs/styles/github-dark.min.css" />
+  <link rel="stylesheet" href="./app.css" />
+</head>
+<body>
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="btn-sidebar-toggle" class="icon-btn" title="折叠/展开目录 ( [ )">☰</button>
+      <div class="brand" id="brand-home" title="回到总览">
+        <span class="brand-badge">DS-V4.1</span>
+        <span class="brand-title">DeepSeek-V4.1-Flash <span class="brand-sub">AI Infra 源码导读</span></span>
+      </div>
+    </div>
+    <div class="topbar-center">
+      <button id="btn-search-open" class="search-trigger" title="全栈搜索 (Cmd/Ctrl + K 或 /)">
+        <span class="search-placeholder"><span class="search-ico-sm">⌕ </span><span class="search-text-long">搜索章节、源码、PTX、DEEPINFER_*、术语…</span><span class="search-text-short">搜索…</span></span>
+        <kbd>⌘K</kbd>
+      </button>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill" id="reading-progress" title="已读章节进度">0 / 19</div>
+      <a class="icon-btn gh-link" href="https://github.com/yuancaoyaoHW/deepseek-v41-flash-book" target="_blank" rel="noopener noreferrer" title="GitHub 仓库" aria-label="GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="17" height="17" fill="currentColor" aria-hidden="true">
+          <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+        </svg>
+      </a>
+      <button id="btn-theme-toggle" class="icon-btn" title="切换暗色/亮色主题">◐</button>
+    </div>
+    <div id="scroll-progress" class="scroll-progress" aria-hidden="true"></div>
+  </header>
+
+  <div id="sidebar-backdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
+
+  <!-- Main 3-column Workspace -->
+  <div class="workspace" id="workspace">
+    <!-- Left Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">交互式工程实验室</div>
+        <button class="nav-lab-btn" data-lab="layers">
+          <span class="lab-ico">▤</span>
+          <span>40+3 层架构解剖器</span>
+        </button>
+        <button class="nav-lab-btn" data-lab="kvcalc">
+          <span class="lab-ico">⛁</span>
+          <span>KV / 显存预算计算器</span>
+        </button>
+        <button class="nav-lab-btn" data-lab="roofline">
+          <span class="lab-ico">⟠</span>
+          <span>Roofline &amp; P:D 配比</span>
+        </button>
+        <button class="nav-lab-btn" data-lab="envptx">
+          <span class="lab-ico">⌘</span>
+          <span>环境变量 &amp; PTX 速查</span>
+        </button>
+      </div>
+      <div class="sidebar-divider"></div>
+      <div id="nav-tree" class="nav-tree"></div>
+    </aside>
+
+    <!-- Center Reading / Lab Area -->
+    <main class="main-pane" id="main-pane">
+      <div id="chapter-view" class="content-wrap">
+        <div id="chapter-meta" class="chapter-meta"></div>
+        <article id="markdown-body" class="markdown-body"></article>
+        <nav id="chapter-pager" class="chapter-pager"></nav>
+      </div>
+      <div id="lab-view" class="lab-wrap hidden"></div>
+    </main>
+
+    <!-- Right TOC & Evidence Panel -->
+    <aside class="right-rail" id="right-rail">
+      <div class="rail-box">
+        <div class="rail-title">证据分级高亮</div>
+        <div class="ev-filters" id="ev-filters">
+          <button class="ev-chip ev-A active" data-ev="A" title="官方源码直接证实">[A] 源码</button>
+          <button class="ev-chip ev-B active" data-ev="B" title="官方论文/报告/README">[B] 报告</button>
+          <button class="ev-chip ev-C active" data-ev="C" title="第三方实测/分析">[C] 第三方</button>
+          <button class="ev-chip ev-D active" data-ev="D" title="工程推断">[D] 推断</button>
+          <button class="ev-chip ev-U active" data-ev="U" title="待验证/未公开">[U] 未公开</button>
+        </div>
+        <div class="ev-mode-row">
+          <label class="ev-toggle">
+            <input type="checkbox" id="chk-focus-evidence" />
+            <span>弱化非选中证据段落</span>
+          </label>
+        </div>
+      </div>
+      <div class="rail-box toc-box">
+        <div class="rail-title">本章目录</div>
+        <div id="toc-list" class="toc-list"></div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Cmd+K Search Modal -->
+  <div id="search-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="search-backdrop"></div>
+    <div class="modal-panel search-panel">
+      <div class="search-input-row">
+        <span class="search-ico">⌕</span>
+        <input id="search-input" type="text" placeholder="输入章节、函数、PTX（如 tcgen05/dp4a）、DEEPINFER_* 或术语…" autocomplete="off" />
+        <button id="btn-search-close" class="icon-btn">✕</button>
+      </div>
+      <div id="search-stats" class="search-stats"></div>
+      <div id="search-results" class="search-results"></div>
+    </div>
+  </div>
+
+  <!-- Mermaid Zoom/Pan Lightbox -->
+  <div id="lightbox-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="lightbox-backdrop"></div>
+    <div class="lightbox-panel">
+      <div class="lightbox-toolbar">
+        <span id="lightbox-title" class="lightbox-title">架构图查看器</span>
+        <div class="lightbox-actions">
+          <button class="btn-sm" id="lb-zoom-in">＋ 放大</button>
+          <button class="btn-sm" id="lb-zoom-out">－ 缩小</button>
+          <button class="btn-sm" id="lb-reset">⟲ 复位</button>
+          <button class="btn-sm" id="lb-export">↓ 导出 SVG</button>
+          <button class="btn-sm btn-close" id="lb-close">✕ 关闭</button>
+        </div>
+      </div>
+      <div id="lightbox-canvas" class="lightbox-canvas">
+        <div id="lightbox-stage" class="lightbox-stage"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Back-to-Top & Toast -->
+  <button id="btn-back-top" class="back-top-btn hidden" title="回到顶部" aria-label="回到顶部">↑</button>
+  <div id="copy-toast" class="copy-toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- Offline Data & Libraries (zero external CDN, zero CORS) -->
+  <script src="./data/book_data.js"></script>
+  <script src="./vendor/marked.min.js"></script>
+  <script src="./vendor/katex/katex.min.js"></script>
+  <script src="./vendor/katex/auto-render.min.js"></script>
+  <script src="./vendor/hljs/highlight.min.js"></script>
+  <script src="./vendor/hljs/languages/cpp.min.js"></script>
+  <script src="./vendor/hljs/languages/c.min.js"></script>
+  <script src="./vendor/hljs/languages/python.min.js"></script>
+  <script src="./vendor/hljs/languages/bash.min.js"></script>
+  <script src="./vendor/hljs/languages/json.min.js"></script>
+  <script src="./vendor/hljs/languages/yaml.min.js"></script>
+  <script src="./vendor/hljs/languages/cmake.min.js"></script>
+  <script src="./vendor/hljs/languages/makefile.min.js"></script>
+  <script src="./vendor/hljs/languages/markdown.min.js"></script>
+  <script src="./vendor/mermaid.min.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

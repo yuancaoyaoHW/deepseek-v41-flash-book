@@ -1,0 +1,146 @@
+{
+  "3FS": {
+    "repo": "3FS",
+    "org": "deepseek-ai",
+    "branch": "vnext",
+    "commit": "1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03",
+    "remote_url": "https://github.com/deepseek-ai/3FS",
+    "blob_base": "https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03"
+  },
+  "DeepEP": {
+    "repo": "DeepEP",
+    "org": "deepseek-ai",
+    "branch": "main",
+    "commit": "009ee50ae7f076c2e73a15318a4429a442971c5f",
+    "remote_url": "https://github.com/deepseek-ai/DeepEP",
+    "blob_base": "https://github.com/deepseek-ai/DeepEP/blob/009ee50ae7f076c2e73a15318a4429a442971c5f"
+  },
+  "DeepEP-Ascend": {
+    "repo": "DeepEP-Ascend",
+    "org": "deepseek-ai",
+    "branch": "main",
+    "commit": "f5ea3045ba7f5c181b10f804f1eabd572db7b431",
+    "remote_url": "https://github.com/deepseek-ai/DeepEP-Ascend",
+    "blob_base": "https://github.com/deepseek-ai/DeepEP-Ascend/blob/f5ea3045ba7f5c181b10f804f1eabd572db7b431"
+  },
+  "DeepGEMM": {
+    "repo": "DeepGEMM",
+    "org": "deepseek-ai",
+    "branch": "main",
+    "commit": "09e7d8e7edfb12b84042526bff814844b2c1dbbf",
+    "remote_url": "https://github.com/deepseek-ai/DeepGEMM",
+    "blob_base": "https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf"
+  },
+  "DeepGEMM-Ascend": {
+    "repo": "DeepGEMM-Ascend",
+    "org": "deepseek-ai",
+    "branch": "main",
+    "commit": "fd5d22d85e17d6b47bab5587a53cde4a7c3c7cf7",
+    "remote_url": "https://github.com/deepseek-ai/DeepGEMM-Ascend",
+    "blob_base": "https://github.com/deepseek-ai/DeepGEMM-Ascend/blob/fd5d22d85e17d6b47bab5587a53cde4a7c3c7cf7"
+  },
+  "DeepInfer": {
+    "repo": "DeepInfer",
+    "org": "deepseek-ai",
+    "branch": "main",
+    "commit": "cdd32f0ce5827ccdb817745d961d27c5353ec61e",
+    "remote_url": "https://github.com/deepseek-ai/DeepInfer",
+    "blob_base": "https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e"
+  },
+  "DeepJIT": {
+    "repo": "DeepJIT",
+    "org": "deepseek-ai",
+    "branch": "main",
+    "commit": "735b46b40a03af9acc0f778214d56df3e47256e5",
+    "remote_url": "https://github.com/deepseek-ai/DeepJIT",
+    "blob_base": "https://github.com/deepseek-ai/DeepJIT/blob/735b46b40a03af9acc0f778214d56df3e47256e5"
+  },
+  "DeepSeek-V3": {
+    "repo": "DeepSeek-V3",
+    "org": "deepseek-ai",
+    "branch": "main",
+    "commit": "9b4e9788e4a3a731f7567338ed15d3ec549ce03b",
+    "remote_url": "https://github.com/deepseek-ai/DeepSeek-V3",
+    "blob_base": "https://github.com/deepseek-ai/DeepSeek-V3/blob/9b4e9788e4a3a731f7567338ed15d3ec549ce03b"
+  },
+  "DeepSeek-V3.2-Exp": {
+    "repo": "DeepSeek-V3.2-Exp",
+    "org": "deepseek-ai",
+    "branch": "main",
+    "commit": "87e509a2e5a100d221c97df52c6e8be7835f0057",
+    "remote_url": "https://github.com/deepseek-ai/DeepSeek-V3.2-Exp",
+    "blob_base": "https://github.com/deepseek-ai/DeepSeek-V3.2-Exp/blob/87e509a2e5a100d221c97df52c6e8be7835f0057"
+  },
+  "DeepSelect": {
+    "repo": "DeepSelect",
+    "org": "deepseek-ai",
+    "branch": "main",
+    "commit": "e90f113014a2b8ad49082ecc4829c4511b1e9c13",
+    "remote_url": "https://github.com/deepseek-ai/DeepSelect",
+    "blob_base": "https://github.com/deepseek-ai/DeepSelect/blob/e90f113014a2b8ad49082ecc4829c4511b1e9c13"
+  },
+  "DeepSpec": {
+    "repo": "DeepSpec",
+    "org": "deepseek-ai",
+    "branch": "main",
+    "commit": "005e03b81cec38b7da6399833d609ee89a2587f2",
+    "remote_url": "https://github.com/deepseek-ai/DeepSpec",
+    "blob_base": "https://github.com/deepseek-ai/DeepSpec/blob/005e03b81cec38b7da6399833d609ee89a2587f2"
+  },
+  "EPLB": {
+    "repo": "EPLB",
+    "org": "deepseek-ai",
+    "branch": "main",
+    "commit": "d52c72d5b2f2fb4c41afbf8eb21366820239913d",
+    "remote_url": "https://github.com/deepseek-ai/EPLB",
+    "blob_base": "https://github.com/deepseek-ai/EPLB/blob/d52c72d5b2f2fb4c41afbf8eb21366820239913d"
+  },
+  "Engram": {
+    "repo": "Engram",
+    "org": "deepseek-ai",
+    "branch": "main",
+    "commit": "fb7f84a21f91223715394a33a1dc24bbfb7f788e",
+    "remote_url": "https://github.com/deepseek-ai/Engram",
+    "blob_base": "https://github.com/deepseek-ai/Engram/blob/fb7f84a21f91223715394a33a1dc24bbfb7f788e"
+  },
+  "FlashMLA": {
+    "repo": "FlashMLA",
+    "org": "deepseek-ai",
+    "branch": "main",
+    "commit": "98cea9223f942d0dac14e19a7151da860207d169",
+    "remote_url": "https://github.com/deepseek-ai/FlashMLA",
+    "blob_base": "https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169"
+  },
+  "LPLB": {
+    "repo": "LPLB",
+    "org": "deepseek-ai",
+    "branch": "main",
+    "commit": "0490f79452f7ef277e814449600b1b1dd4c663b3",
+    "remote_url": "https://github.com/deepseek-ai/LPLB",
+    "blob_base": "https://github.com/deepseek-ai/LPLB/blob/0490f79452f7ef277e814449600b1b1dd4c663b3"
+  },
+  "TileKernels": {
+    "repo": "TileKernels",
+    "org": "deepseek-ai",
+    "branch": "main",
+    "commit": "370fc7fcc09a6f7ea04679ee65c9a9f3b50f4a18",
+    "remote_url": "https://github.com/deepseek-ai/TileKernels",
+    "blob_base": "https://github.com/deepseek-ai/TileKernels/blob/370fc7fcc09a6f7ea04679ee65c9a9f3b50f4a18"
+  },
+  "tilelang": {
+    "repo": "tilelang",
+    "org": "tile-ai",
+    "branch": "main",
+    "commit": "66134e0e2dd8b3b03f62b454f4d98403036c3dcf",
+    "remote_url": "https://github.com/tile-ai/tilelang",
+    "blob_base": "https://github.com/tile-ai/tilelang/blob/66134e0e2dd8b3b03f62b454f4d98403036c3dcf"
+  },
+  "HF:DeepSeek-V4.1-Flash": {
+    "repo": "DeepSeek-V4.1-Flash",
+    "org": "deepseek-ai",
+    "branch": "main",
+    "commit": "314113f8a7dadb388215396ba5fbee2c610a04d6",
+    "remote_url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash",
+    "blob_base": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6"
+  }
+}

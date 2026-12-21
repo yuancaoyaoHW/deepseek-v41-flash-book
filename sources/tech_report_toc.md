@@ -1,0 +1,113 @@
+# DeepSeek_V41_Tech_Report.pdf 目录与结构索引
+
+- 总页数：51
+
+## PDF 书签目录
+- Introduction (Page 4)
+- Architecture (Page 7)
+  - Overview (Page 7)
+    - Multimodal Architecture (Page 8)
+  - Causal Encoder-Decoder (CED) (Page 8)
+  - Compressed Sparse Attention 2 (CSA2) (Page 9)
+    - Cross-Layer KV and Index Reuse (Page 10)
+    - Hierarchical Sparse Indexer (Page 11)
+  - Efficient Architectural Extensions (Page 12)
+    - Single-Pass mHC (Page 12)
+    - Engram (Page 13)
+    - DSpark (Page 13)
+    - FP4 Main KV Cache (Page 14)
+  - Optimization (Page 14)
+- General Infrastructures (Page 16)
+  - Training Infrastructure (Page 16)
+    - Multimodal Training Infrastructure (Page 16)
+    - Attention Sharing Training for CSA2 (Page 17)
+    - Engram (Page 18)
+  - Inference System (Page 18)
+    - Persistent KV Cache Management (Page 19)
+    - SWA Bounded Replay (Page 19)
+- Pre-Training (Page 20)
+  - Data Construction (Page 20)
+  - Pre-Training Setups (Page 21)
+    - Model Setups (Page 21)
+    - Training Setups (Page 22)
+  - Evaluations (Page 23)
+    - Evaluation Benchmarks (Page 23)
+    - Evaluation Results (Page 23)
+- Post-Training (Page 24)
+  - Post-Training Pipeline (Page 25)
+    - Large-Scale Agent Task Synthesis (Page 25)
+    - RL in Synthesized Tasks  (Page 26)
+    - Running Agents at Massive Scale: DSec (Page 27)
+    - Controllable Reasoning Effort in RL (Page 29)
+  - Asynchronous Post-training Infrastructure (Page 30)
+    - Overall Workflow (Page 30)
+    - Mitigating Length Bias and Off-Policy Effects (Page 31)
+    - Performance Optimization (Page 31)
+    - Large-Scale On-Policy Distillation (Page 31)
+  - Evaluation (Page 32)
+    - Evaluation Setup (Page 32)
+    - Evaluation Results (Page 33)
+    - Performance across reasoning efforts (Page 34)
+    - Performance across agent scaffolds (Page 34)
+    - Multi-Agent (Page 35)
+- Conclusion, Limitations, and Future Directions (Page 36)
+- Author List (Page 46)
+- Evaluation Details (Page 47)
+  - Scaffold Configurations (Page 47)
+  - Reasoning Efforts across Scaffolds (Page 48)
+  - Detailed Results of Reasoning Benchmarks across Reasoning Efforts (Page 48)
+- Exponential Token Penalty in Reasoning Effort Control (Page 49)
+
+## 正文标题/图表扫描
+- [Page 1] Abstract
+- [Page 2] Introduction
+- [Page 4] 1. Introduction
+- [Page 7] 2. Architecture
+- [Page 7] 2.1. Overview
+- [Page 8] 2.1.1. Multimodal Architecture
+- [Page 9] 2.2. Causal Encoder-Decoder (CED)
+- [Page 9] 2.3. Compressed Sparse Attention 2 (CSA2)
+- [Page 10] 2.3.1. Cross-Layer KV and Index Reuse
+- [Page 11] 2.3.2. Hierarchical Sparse Indexer
+- [Page 12] 2.4. Efficient Architectural Extensions
+- [Page 12] 2.4.1. Single-Pass mHC
+- [Page 13] 2.4.2. Engram
+- [Page 13] 2.4.3. DSpark
+- [Page 14] 2.4.4. FP4 Main KV Cache
+- [Page 14] 512. RoPE preserves this norm, so the maximum absolute value across
+- [Page 14] 2.5. Optimization
+- [Page 16] 3. General Infrastructures
+- [Page 16] 3.1. Training Infrastructure
+- [Page 16] 3.1.1. Multimodal Training Infrastructure
+- [Page 17] 3.1.2. Attention Sharing Training for CSA2
+- [Page 18] 3.1.3. Engram
+- [Page 18] 3.2. Inference System
+- [Page 19] 3.2.1. Persistent KV Cache Management
+- [Page 20] 3.2.2. SWA Bounded Replay
+- [Page 20] 4. Pre-Training
+- [Page 20] 4.1. Data Construction
+- [Page 21] 4.2. Pre-Training Setups
+- [Page 21] 4.2.1. Model Setups
+- [Page 22] 4.2.2. Training Setups
+- [Page 23] 4.3. Evaluations
+- [Page 23] 4.3.1. Evaluation Benchmarks
+- [Page 23] 4.3.2. Evaluation Results
+- [Page 25] 5. Post-Training
+- [Page 25] 5.1. Post-Training Pipeline
+- [Page 25] 5.1.1. Large-Scale Agent Task Synthesis
+- [Page 26] 5.1.2. RL in Synthesized Tasks
+- [Page 27] 5.1.3. Running Agents at Massive Scale: DSec
+- [Page 29] 5.1.4. Controllable Reasoning Effort in RL
+- [Page 30] 5.2. Asynchronous Post-training Infrastructure
+- [Page 30] 5.2.1. Overall Workflow
+- [Page 31] 5.2.2. Mitigating Length Bias and Off-Policy Effects
+- [Page 31] 5.2.3. Performance Optimization
+- [Page 31] 5.2.4. Large-Scale On-Policy Distillation
+- [Page 32] 5.3. Evaluation
+- [Page 32] 5.3.1. Evaluation Setup
+- [Page 33] 5.3.2. Evaluation Results
+- [Page 34] 5.3.3. Performance across reasoning efforts
+- [Page 34] 5.3.4. Performance across agent scaffolds
+- [Page 35] 5.3.5. Multi-Agent
+- [Page 37] 6. Conclusion, Limitations, and Future Directions
+- [Page 46] Appendix

@@ -1,0 +1,26 @@
+# Default deny: prevent unrelated local folders (e.g. m300_arch_book, XPU-Architecture-Explorer) and cloned repos from ever being committed
+/*
+
+!.gitignore
+!README.md
+!CHANGELOG.md
+!open_reader.sh
+!docs/
+!textbook/
+!scripts/
+!reports/
+!sources/
+sources/*
+!sources/commits.json
+!sources/commits.md
+!sources/repo_inventory.md
+!sources/tech_report_toc.md
+!sources/audit_textbook.py
+!sources/deepinfer_environ.json
+!sources/hf_v41_flash/
+sources/hf_v41_flash/*
+!sources/hf_v41_flash/config.json
+
+.DS_Store
+__pycache__/
+*.pyc
