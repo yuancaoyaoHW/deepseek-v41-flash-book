@@ -62,6 +62,7 @@ PART_DEFS = [
     ]),
     ("part5", "第五篇 · 协议层、多模态与训练栈", [
         "18_协议层多模态与约束解码全链路.md",
+        "19_训练架构与异步后训练基础设施.md",
     ]),
     ("appendix", "附录 · 工程实战手册", [
         "附录_AI_Infra工程实战手册.md",
@@ -257,14 +258,23 @@ CHAPTER_SYSTEM_META = {
         "traceSteps": ["S1", "S3", "S16"],
         "ripple": "XGrammar 无上限缓存将触发 DoS OOM（CVE-2025-32381）；缺失共享内存池会导致多图 IPC 拖爆 TTFT。",
     },
+    "19_训练架构与异步后训练基础设施": {
+        "layerId": "L4",
+        "role": "三优化器(Muon/Sinkhorn/AdamW)、45T+64K→1M 预训练、DSec 百万沙箱、1–100 指数惩罚与异步 RL/OPD",
+        "upstream": ["00B_全栈因果地图与单请求解剖标本", "01_DeepSeek模型架构", "04_Engram与mHC", "14_分布式推理与通信", "18_协议层多模态与约束解码全链路"],
+        "downstream": ["09_TileLang与TileKernels", "11_DeepInfer推理引擎", "12_KVCache与存储系统", "15_性能分析与Benchmark", "附录_AI_Infra工程实战手册"],
+        "causalChains": ["C3", "C8", "C9"],
+        "traceSteps": ["S4", "S14", "S16"],
+        "ripple": "Engram 强上 AdamW 多占 ~732 GiB 二阶矩；异步 RL 关闭 BATCH_INVARIANT 将放大 off-policy 概率漂移。",
+    },
     "附录_AI_Infra工程实战手册": {
         "layerId": "L0",
-        "role": "三大角色 7/30 天精读路线、62/62 环境变量表、12 道推演题与 10 项上线红线",
-        "upstream": ["15_性能分析与Benchmark", "17_源码索引与参考资料"],
+        "role": "三大角色 7/30 天精读路线、62/62 环境变量表、18 道推演题与 12 项上线红线",
+        "upstream": ["15_性能分析与Benchmark", "17_源码索引与参考资料", "18_协议层多模态与约束解码全链路", "19_训练架构与异步后训练基础设施"],
         "downstream": [],
         "causalChains": ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10"],
         "traceSteps": [],
-        "ripple": "跳过上线前红线检查表极易误触 `BATCH_INVARIANT` / `FORCE_GPU_STORAGE` 等线上雷区。",
+        "ripple": "跳过上线前红线检查表极易误触 `BATCH_INVARIANT` / `FORCE_GPU_STORAGE` / XGrammar DoS 等线上雷区。",
     },
 }
 
@@ -970,7 +980,7 @@ def main() -> int:
 
     payload = {
         "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "version": "v5.0-p2",
+        "version": "v5.0",
         "stats": {
             "chapterCount": len(chapters),
             "totalLines": sum(c["lines"] for c in chapters),
@@ -1007,7 +1017,7 @@ def main() -> int:
     print(f"Built {out_file} ({out_file.stat().st_size / 1024 / 1024:.2f} MiB)")
     if SITE_DIR.exists():
         (SITE_DIR / "data").mkdir(parents=True, exist_ok=True)
-        for rel in ("index.html", "app.css", "app.js", "widgets.js", "layer-lab.css", "layer-lab.js"):
+        for rel in ("index.html", "app.css", "app.js", "arch_diagrams.js", "widgets.js", "layer-lab.css", "layer-lab.js"):
             src = DOCS_DIR / rel
             if src.exists():
                 shutil.copy2(src, SITE_DIR / rel)

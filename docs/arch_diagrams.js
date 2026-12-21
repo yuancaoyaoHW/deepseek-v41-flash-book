@@ -1224,7 +1224,178 @@
   }
 
   // =========================================================================
-  // Registry of all 10 Precision Interactive Blueprints
+  // 11. Ch 19 · 图 18 — 异步后训练闭环、DSec 百万沙箱与 1–100 指数惩罚
+  // =========================================================================
+  function renderCh19Training(id, mode) {
+    const H = 468;
+    const isDsec = mode === "dsec";
+    let s = svgOpen(id, 920, H, "异步后训练闭环、DSec 百万沙箱与可控推理强度指数惩罚");
+
+    if (!isDsec) {
+      s += txt(24, 30, "图 18 · Colocated 异步后训练、Token 级零重 Prefill 抢占与 >40 教师全词表 OPD", { size: 13.4, weight: 700 });
+      s += txt(24, 49, "Rollout 与 Trainer 时分复用同一 GPU 池 · Sample-level Dispatch 消除批级振荡与 GRPO 组尾长尾 · Engram 在 RL Rollout 期驻留 GPU HBM", { size: 10.6, fill: "var(--text-muted)" });
+
+      // Top lane: Colocated GPU Pool (y=68..264)
+      s += box(24, 68, 872, 196, { fill: "var(--bg-panel)", stroke: "var(--accent)", sw: 1.5, rx: 9 });
+      s += txt(42, 92, "① Colocated 时分复用 GPU 池（无静态 P/D 卡数切分）", { size: 11.3, weight: 700, fill: "var(--accent)" });
+      s += pill(694, 75, 184, 21, "Sample-level Dispatch", { fill: "var(--accent-bg)", stroke: "var(--accent)", color: "var(--accent)", size: 9.6, mono: false });
+
+      const topCards = [
+        { x: 42, w: 192, t: "GRPO 组队列", l1: "按 (x, b) 同努力度分组", l2: "凑满组尺寸立刻派发下一题", l3: "告别 Batch 振荡 / Prompt 长尾", c: "var(--ev-b)", bg: "var(--ev-b-bg)" },
+        { x: 258, w: 204, t: "异步 Rollout (ckptₜ)", l1: "任意 Token 边界可中断", l2: "Engram 表驻留 GPU HBM", l3: "防 Host DRAM 碎片 OOM", c: "var(--ev-a)", bg: "var(--ev-a-bg)" },
+        { x: 486, w: 192, t: "Token 级持久化缓冲", l1: "存 KV[0..k] + routeₜ", l2: "抢占/切 ckpt 零重 Prefill", l3: "样本完成即 Sample-GC", c: "var(--ev-c)", bg: "var(--ev-c-bg)" },
+        { x: 702, w: 176, t: "异步 Trainer", l1: "Concatenated Routing-", l2: "Replay（不重算专家路由）", l3: "更新后无停顿切换 ckptₜ₊₁", c: "var(--ev-d)", bg: "var(--ev-d-bg)" },
+      ];
+      topCards.forEach((b, i) => {
+        s += box(b.x, 108, b.w, 106, { fill: b.bg, stroke: b.c, sw: 1.4, rx: 7 });
+        s += txt(b.x + b.w / 2, 132, b.t, { size: 10.6, weight: 700, anchor: "middle", fill: b.c });
+        s += txt(b.x + b.w / 2, 155, b.l1, { size: 9.4, anchor: "middle", mono: i >= 2 });
+        s += txt(b.x + b.w / 2, 174, b.l2, { size: 9.4, anchor: "middle", fill: "var(--text-muted)" });
+        s += txt(b.x + b.w / 2, 195, b.l3, { size: 9.0, anchor: "middle", fill: "var(--text-dim)" });
+        if (i < 3) s += line(b.x + b.w, 161, topCards[i + 1].x - 2, 161, { stroke: "var(--text-muted)", sw: 1.5, arrow: `${id}-arr-n` });
+      });
+
+      // Return feedback dashed arrow under cards
+      s += path("M 790 214 L 790 238 L 360 238 L 360 217", { stroke: "var(--ev-d)", sw: 1.4, dash: "5 4", arrow: `${id}-arr-d` });
+      s += box(468, 227, 212, 20, { fill: "var(--bg-panel)", stroke: "var(--ev-d)", rx: 10, sw: 0.9 });
+      s += txt(574, 241, "权重更新 ckptₜ → ckptₜ₊₁ 无缝续跑", { size: 9.1, weight: 700, anchor: "middle", fill: "var(--ev-d)" });
+
+      // Bottom left: Length Bias + Off-Policy Staleness + Batch Invariant (x=24..450, y=284..444)
+      s += box(24, 284, 426, 160, { fill: "var(--bg-panel)", stroke: "var(--danger)", sw: 1.4, rx: 9 });
+      s += txt(42, 309, "② 分布偏移治理 & 推理批不变性护栏", { size: 11.2, weight: 700, fill: "var(--danger)" });
+
+      s += box(42, 323, 186, 56, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
+      s += txt(54, 342, "Length Bias 治理", { size: 9.9, weight: 700 });
+      s += txt(54, 358, "• 分数据集并发上限限流", { size: 9.0, fill: "var(--text-muted)" });
+      s += txt(54, 371, "• Warmup 丢弃早退短样本", { size: 9.0, fill: "var(--text-muted)" });
+
+      s += box(244, 323, 188, 56, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
+      s += txt(256, 342, "Off-Policy Staleness", { size: 9.9, weight: 700 });
+      s += txt(256, 358, "• 限最大 off-policy 比例", { size: 9.0, fill: "var(--text-muted)" });
+      s += txt(256, 371, "• Token-level Staleness Mask", { size: 9.0, fill: "var(--text-muted)" });
+
+      s += box(42, 389, 390, 42, { fill: "rgba(248,81,73,0.12)", stroke: "var(--danger)", rx: 6 });
+      s += txt(237, 407, "DEEPINFER_BATCH_INVARIANT=1  +  MTP_VARLEN=0", { size: 9.6, weight: 700, anchor: "middle", mono: true, fill: "var(--danger)" });
+      s += txt(237, 423, "5 处确定性门禁协同（runtime_config / attn / projections×2 / userbuffer）", { size: 8.9, anchor: "middle", fill: "var(--text-muted)" });
+
+      // Bottom right: >40 Teacher Full-Vocab OPD (x=470..896, y=284..444)
+      s += box(470, 284, 426, 160, { fill: "var(--bg-panel)", stroke: "var(--ev-b)", sw: 1.4, rx: 9 });
+      s += txt(488, 309, "③ >40 异构教师全词表 OPD（§5.2.4）", { size: 11.2, weight: 700, fill: "var(--ev-b)" });
+
+      const tPills = [
+        { x: 488, y: 325, w: 88, t: "Math/Code" },
+        { x: 586, y: 325, w: 94, t: "SWE Agent" },
+        { x: 690, y: 325, w: 88, t: "Multimodal" },
+        { x: 788, y: 325, w: 90, t: "37+ 教师..." },
+      ];
+      tPills.forEach((p) => {
+        s += box(p.x, p.y, p.w, 28, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", rx: 5 });
+        s += txt(p.x + p.w / 2, p.y + 18, p.t, { size: 9.2, weight: 700, anchor: "middle", fill: "var(--ev-b)" });
+      });
+
+      s += box(488, 365, 390, 66, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
+      s += txt(502, 386, "异步全词表 logits 生成 · 近零成本热切教师模型", { size: 9.6, weight: 700 });
+      s += txt(502, 404, "一致动态配方热更新：数据配比 / 并发上限 / 激活教师集合", { size: 9.1, fill: "var(--text-muted)" });
+      s += txt(502, 420, "允许不同历史配置产生的在途样本安全共存，无需停机排空", { size: 9.1, fill: "var(--text-muted)" });
+
+      // Connect bottom panels to Trainer
+      s += line(237, 284, 237, 266, { stroke: "var(--danger)", sw: 1.4, arrow: `${id}-arr-r` });
+      s += line(790, 284, 790, 266, { stroke: "var(--ev-b)", sw: 1.4, arrow: `${id}-arr-b` });
+    } else {
+      s += txt(24, 30, "图 18 · DSec 百万级沙箱三层隔离 & 1–100 可控推理强度指数惩罚曲线", { size: 13.4, weight: 700 });
+      s += txt(24, 49, "Sub-NUMA 分区把单机并发密度从 ~1,000 提至 >2,500 · 指数衰减惩罚 k(b) 在局部边际收益假设下导出仿射最优长度 l*(b)", { size: 10.6, fill: "var(--text-muted)" });
+
+      // Left half: DSec 3-tier isolation (x=24..468, y=68..444)
+      s += box(24, 68, 444, 376, { fill: "var(--bg-panel)", stroke: "var(--ev-a)", sw: 1.5, rx: 9 });
+      s += txt(42, 93, "DSec 百万弹性沙箱（独立于可抢占 GPU 池）", { size: 11.4, weight: 700, fill: "var(--ev-a)" });
+
+      const dsecTiers = [
+        {
+          y: 110, h: 92, c: "var(--ev-b)", bg: "var(--ev-b-bg)",
+          title: "Layer 1 · 水平扩展（取代 Kubernetes）",
+          l1: "• Scale Units 分片，严格隔离故障爆炸半径",
+          l2: "• 自研松弛最终一致性 Placement：多无协调副本预测",
+          l3: "• 节点本地硬准入拒绝阈值守底线（消中心锁瓶颈）",
+        },
+        {
+          y: 218, h: 102, c: "var(--ev-a)", bg: "var(--ev-a-bg)",
+          title: "Layer 2 · 高密度 & 延迟敏感（LS）隔离",
+          l1: "• 硬件 Sub-NUMA 分区：单 Worker VM 绑单 NUMA 域",
+          l2: "• 单机退化前容器密度：~1,000  →  >2,500 (+2.5×+)",
+          l3: "• 非 LS 任务挂 SCHED_IDLE + Linux Core Scheduling",
+        },
+        {
+          y: 336, h: 92, c: "var(--danger)", bg: "rgba(248,81,73,0.12)",
+          title: "Layer 3 · 对抗 Reward Hacking & 沙箱逃逸",
+          l1: "• 实测案例：XFS 权限 / AppArmor / 镜像泄密 / 删盘",
+          l2: "• 防线：per-sandbox AppArmor + 细粒度 eBPF 策略",
+          l3: "• 崩溃或越界统一返回 \"repercussion\" 失败惩罚信号",
+        },
+      ];
+      dsecTiers.forEach((tr, i) => {
+        s += box(42, tr.y, 408, tr.h, { fill: tr.bg, stroke: tr.c, sw: 1.3, rx: 7 });
+        s += txt(56, tr.y + 22, tr.title, { size: 10.2, weight: 700, fill: tr.c });
+        s += txt(56, tr.y + 42, tr.l1, { size: 9.2, fill: "var(--text)" });
+        s += txt(56, tr.y + 60, tr.l2, { size: 9.2, fill: "var(--text-muted)" });
+        s += txt(56, tr.y + 78, tr.l3, { size: 9.2, fill: "var(--text-muted)" });
+        if (i < 2) s += line(246, tr.y + tr.h, 246, dsecTiers[i + 1].y - 2, { stroke: "var(--text-muted)", sw: 1.4, arrow: `${id}-arr-n` });
+      });
+
+      // Right half: 1-100 Exponential Token Penalty curve (x=488..896, y=68..444)
+      s += box(488, 68, 408, 376, { fill: "var(--bg-panel)", stroke: "var(--ev-c)", sw: 1.5, rx: 9 });
+      s += txt(506, 93, "1–100 可控推理强度 · 指数惩罚 k(b)", { size: 11.4, weight: 700, fill: "var(--ev-c)" });
+      s += txt(506, 111, "k(b) = k₀ · exp(−(b − 1) / τ),   rₗₑₙ = −min(Cₘₐₓ, k(b)·ℓ/Lₙₒᵣₘ)", { size: 9.2, mono: true, fill: "var(--text-muted)" });
+
+      // Plot frame (x=540..868, y=132..328)
+      const px0 = 540, py0 = 132, pw = 328, ph = 186;
+      const px1 = px0 + pw, py1 = py0 + ph;
+      // Sweet spot band b in [60, 80]
+      const bx = (b) => px0 + ((b - 1) / 99) * pw;
+      const by = (val) => py1 - val * (ph - 16);
+      s += box(bx(60), py0 + 4, bx(80) - bx(60), ph - 4, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 0.9, dash: "3 3", rx: 3 });
+      s += txt((bx(60) + bx(80)) / 2, py0 + 18, "60–80", { size: 8.8, weight: 700, anchor: "middle", fill: "var(--ev-a)" });
+      s += txt((bx(60) + bx(80)) / 2, py0 + 30, "甜点带", { size: 8.4, anchor: "middle", fill: "var(--ev-a)" });
+
+      // Axes
+      s += line(px0, py0, px0, py1, { stroke: "var(--border)", sw: 1.4 });
+      s += line(px0, py1, px1, py1, { stroke: "var(--border)", sw: 1.4 });
+      s += txt(px0 - 8, by(1.0) + 4, "k₀", { size: 9.2, anchor: "end", mono: true, fill: "var(--text-muted)" });
+      s += txt(px0 - 8, by(0.37) + 4, "0.37k₀", { size: 8.6, anchor: "end", mono: true, fill: "var(--text-muted)" });
+      s += txt(px0 - 8, py1 + 2, "0", { size: 8.8, anchor: "end", mono: true, fill: "var(--text-muted)" });
+
+      // Exponential penalty curve (tau = 33, normalized)
+      const kPts = [];
+      for (let b = 1; b <= 100; b += 3) {
+        const kv = Math.exp(-(b - 1) / 36);
+        kPts.push(`${bx(b).toFixed(1)},${by(kv).toFixed(1)}`);
+      }
+      s += path("M " + kPts.join(" L "), { stroke: "var(--ev-c)", sw: 2.4 });
+      // Affine optimal length l*(b) (scaled 0.12 -> 0.92)
+      s += line(bx(1), by(0.12), bx(100), by(0.92), { stroke: "var(--ev-b)", sw: 2.0, dash: "6 4" });
+
+      // Preset markers: low=50, high=75, max=100
+      [{ b: 50, lbl: "low=50" }, { b: 75, lbl: "high=75" }, { b: 100, lbl: "max=100" }].forEach(({ b, lbl }) => {
+        const kv = Math.exp(-(b - 1) / 36);
+        s += line(bx(b), py1, bx(b), by(kv), { stroke: "var(--text-dim)", sw: 0.9, dash: "2 3" });
+        s += `<circle cx="${bx(b).toFixed(1)}" cy="${by(kv).toFixed(1)}" r="4" fill="var(--ev-c)" stroke="var(--bg-panel)" stroke-width="1.2"/>`;
+        s += txt(bx(b), py1 + 15, lbl, { size: 8.6, weight: 700, anchor: b === 100 ? "end" : "middle", mono: true, fill: "var(--text-muted)" });
+      });
+
+      // Legend & derivation summary
+      s += box(506, 348, 372, 78, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
+      s += line(520, 366, 544, 366, { stroke: "var(--ev-c)", sw: 2.4 });
+      s += txt(552, 370, "惩罚系数 k(b)（指数衰减，高 effort 放松长度惩罚）", { size: 9.2 });
+      s += line(520, 388, 544, 388, { stroke: "var(--ev-b)", sw: 2.0, dash: "5 3" });
+      s += txt(552, 392, "最优长度 ℓ*(b) ≈ Cₓ − sₓlog k₀ + (sₓ/τ)(b − 1)", { size: 9.2, mono: true, fill: "var(--ev-b)" });
+      s += txt(520, 413, "局部一阶条件 p'ₓ(ℓ*) = k(b)/Lₙₒᵣₘ  ⇒  难题 sₓ 大，伸缩幅度更大", { size: 9.0, fill: "var(--text-muted)" });
+    }
+
+    s += "</svg>";
+    return s;
+  }
+
+  // =========================================================================
+  // Registry of all 11 Precision Interactive Blueprints
   // =========================================================================
   const BLUEPRINTS = {
     "ch02-ced-yoco": {
@@ -1381,6 +1552,13 @@
       tabs: [
         { id: "proto", label: "① 协议 + 多模态零拷贝 E 端", render: (id) => renderCh18Protocol(id, "proto"), takeaway: "<b>一眼看懂：</b><code>deepseek-recipe</code> 隔离三类 API 差异，<code>SharedTorchMemoryPool (8 GiB)</code> 零拷贝送裸 RGB 上卡，末尾经 <code>&lt;｜DSML｜&gt;</code> 状态机流式回译 SSE。" },
         { id: "xgrammar", label: "② XGrammar 与 SM100/Ascend 掩码核", render: (id) => renderCh18Protocol(id, "xgrammar"), takeaway: "<b>双端本质：</b>Bitmask 仅 <code>16,160 B/row</code>（logits 的 3.125%）；CUDA 靠 <code>if bit==0</code> 稀疏写省带宽，Ascend 靠 7-stage UB + <code>T.SimdVF</code> 无分支满跑 Vector Core。" },
+      ],
+    },
+    "ch19-async-rl-dsec-opd": {
+      title: "图 18 · 异步后训练 / >40 教师 OPD · DSec 百万沙箱 · 1–100 指数惩罚",
+      tabs: [
+        { id: "async", label: "① 异步后训练与 OPD 闭环", render: (id) => renderCh19Training(id, "async"), takeaway: "<b>一眼看懂：</b>Colocated 时分复用 + <code>Sample-level Dispatch</code> 消掉组尾长尾；任意 Token 边界中断持久化 KV/路由实现<b>零重 Prefill</b>；<code>DEEPINFER_BATCH_INVARIANT=1</code> 锁住训推一致。" },
+        { id: "dsec", label: "② DSec 百万沙箱 & 指数惩罚曲线", render: (id) => renderCh19Training(id, "dsec"), takeaway: "<b>一眼看懂：</b>Sub-NUMA 分区把单机并发容器从 <code>~1,000</code> 推至 <code>&gt;2,500</code>；指数衰减惩罚 <code>k(b)</code> 与题目边际收益衰减抵消，产生可预测的仿射长度控制 <code>ℓ*(b)</code>。" },
       ],
     },
   };
