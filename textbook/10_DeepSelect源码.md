@@ -48,53 +48,21 @@
 `DeepSelect` 对外暴露极简的 Python 接口 `deep_select.topk`，在导入期探测 `/dev/davinci_manager` 自动切换 CUDA 后端（`deep_select_cuda`）或昇腾 NPU 后端（`deep_select_npu`），随后经 `csrc/api.cpp` 根据 `dtype`、`batch_size`、`vocab_size`、`topk`、`num_waves` 分发至预生成的模板实例化核函数 `[A]`。
 
 ```mermaid
-flowchart TD
-    subgraph Callers["DeepInfer 调用方"]
-        IA_CAND["index_attn.py: _topk_candidate_block<br/>(bf16, return_value=False, sorted_index=True)"]
-        IA_TOK["index_attn.py: _topk_prefill / _topk_decode<br/>(bf16, return_value=False, sorted_index=True)"]
-        SU["sampler_utils.py: process_sampling /<br/>prepare_top_info / _compute_prompt_logprobs_chunk<br/>(fp32, force_topk / max_top_logprobs)"]
-        DF["dflash.py: sample_drafts<br/>(fp32, force_topk, output_idx 预分配)"]
-    end
+flowchart TB
+    IA["index_attn.py<br/>候选块 / Token Top-K · bf16"]:::model --> PY
+    SU["sampler_utils.py<br/>采样 Top-K · fp32"]:::model --> PY
+    DF["dflash.py<br/>草稿采样 · fp32"]:::model --> PY
+    PY["deep_select.topk()<br/>interface.py · 32B 对齐分配输出"] --> CHK["api.cpp<br/>Shape / Stride / 对齐校验"] --> PLAT{"平台与精度"}
 
-    subgraph PyLayer["Python 封装层 (deep_select/interface.py)"]
-        API_PY["topk(...)<br/>1. 探测 _IS_ASCEND<br/>2. 32B 对齐分配 output_val / output_idx<br/>3. 校验 begin is None & hint is None"]
-    end
+    PLAT -->|"bf16 · batch ≤ 6<br/>vocab ≥ 512K · topk ≤ 1024"| K1["v3_cluster<br/>16 个 CTA 协作"]:::key
+    PLAT -->|"其他 bf16"| K2["v3 Normal<br/>按 wave 数与 topk 选配置"]:::kernel
+    PLAT -->|"fp32"| K3["v3_fp32<br/>按 topk 分 3 档"]:::kernel
+    PLAT -->|"Ascend"| K4["AscendC SIMD<br/>vocab < 2M"]:::muted
 
-    subgraph CppDispatch["C++ 分发层 (csrc/api.cpp)"]
-        CHECK["参数/设备/Shape/Stride 对齐校验<br/>CUDA 输入行对齐 1024B / 输出 32B<br/>Ascend 输入输出均对齐 32B"]
-        SW_PLAT{"平台分支"}
-        SW_BF16{"CUDA bf16 路由<br/>batch<=6 & vocab>=512K<br/>& topk<=1024 ?"}
-        SW_WAVE{"num_waves == 1 ?"}
-        SW_FP32{"CUDA fp32 topk 分档"}
-    end
-
-    subgraph Kernels["CUDA / Ascend Kernel 层"]
-        K_CLUS["v3_cluster::TopkSelectKernelBF16Cluster<br/>(CLUSTER_SIZE=16, 256t, occ1, B=4096, TMA=16)"]
-        K_NORM1["v3::TopkSelectKernelBF16Normal<br/>(512t, occ1, B=8192, B2=4096, TMA=5)"]
-        K_NORM2["v3::TopkSelectKernelBF16Normal<br/>(256t, occ2, B=4096, B2=4096, TMA=4/3)"]
-        K_NORM4K["v3::TopkSelectKernelBF16Normal<br/>(max_topk=4096, 512t, occ1, B=8192, TMA=3)"]
-        K_FP32S["v3_fp32::TopkSelectKernelFP32<br/>(topk<=128: max=256, 256t, occ2, B=4096)"]
-        K_FP32M["v3_fp32::TopkSelectKernelFP32<br/>(topk<=1024: 512t, occ1, B=8192, RT=4096, TMA=3)"]
-        K_FP32L["v3_fp32::TopkSelectKernelFP32<br/>(topk>1024: max=4096, 256t, occ1, B=4096, TMA=3)"]
-        K_ASC["ascend_kernels/{bf16,fp32}<br/>(AscendC SIMD, vocab < 2M)"]
-    end
-
-    IA_CAND --> API_PY
-    IA_TOK --> API_PY
-    SU --> API_PY
-    DF --> API_PY
-    API_PY --> CHECK --> SW_PLAT
-    SW_PLAT -->|"CUDA bf16"| SW_BF16
-    SW_PLAT -->|"CUDA fp32"| SW_FP32
-    SW_PLAT -->|"Ascend"| K_ASC
-    SW_BF16 -->|"Yes"| K_CLUS
-    SW_BF16 -->|"No"| SW_WAVE
-    SW_WAVE -->|"num_waves==1 (topk<=1024)"| K_NORM1
-    SW_WAVE -->|"num_waves>1 (topk<=1024)"| K_NORM2
-    SW_WAVE -->|"topk in (1024,4096]"| K_NORM4K
-    SW_FP32 -->|"<=128"| K_FP32S
-    SW_FP32 -->|"129..1024"| K_FP32M
-    SW_FP32 -->|"1025..4096"| K_FP32L
+    classDef model fill:#3b82f622,stroke:#3b82f6
+    classDef kernel fill:#a855f722,stroke:#a855f7
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
+    classDef muted fill:#64748b14,stroke:#64748b,stroke-dasharray:4 3
 ```
 
 **解读要点**：
@@ -104,35 +72,28 @@ flowchart TD
 ### 2.2 `v3_cluster` 16-CTA 跨 SM 归约架构
 
 ```mermaid
-flowchart LR
-    subgraph Row["单条超长 BF16 序列 (vocab >= 512K)"]
-        TAIL["Tail 尾部 (<=4096 elems)<br/>按原序访问"]
-        P0["Perm 切片 0"]
-        P1["Perm 切片 1"]
-        PN["Perm 切片 15"]
+flowchart TB
+    subgraph ROW["① 一行超长 BF16 序列（vocab ≥ 512K）切成 16 片"]
+        direction LR
+        TAIL["尾部<br/>≤ 4096 个元素"]:::muted ~~~ P0["切片 0"] ~~~ P1["切片 1"] ~~~ PD["…"] ~~~ P15["切片 15"]
     end
 
-    subgraph Cluster["Threadblock Cluster (dim3(16, 1, 1))"]
-        CTA0["CTA 0 (Leader)<br/>执行 scan_segs (Tail + Perm 切片 0)"]
-        CTA1["CTA 1<br/>执行 scan_segs (Perm 切片 1)"]
-        CTAN["CTA 15<br/>执行 scan_segs (Perm 切片 15)"]
-        BAR["cluster_barrier (acquire/release)"]
-        VAL["1) 先通过 st.async 写入 values + nan_seen<br/>-> CTA0.incoming_topk_pairs (触发 gather_val_bar)"]
-        PAIR["2) 再写入 (val, idx) 64b pairs<br/>-> CTA0.tma_load_buf (触发 gather_bar)"]
-        PIVOT["CTA0 在等待 gather_bar 期间<br/>提前基于 values 构建直方图并计算 pivot"]
-        EPI["CTA0 筛选 Top-K 并执行 Epilogue<br/>(可选 sorted_index 窗口重排)"]
+    subgraph CL["② 16 个 CTA 组成 Cluster，各扫一片"]
+        direction LR
+        C0["CTA 0 · Leader<br/>尾部 + 切片 0"]:::key ~~~ C1["CTA 1"]:::kernel ~~~ CD["…"] ~~~ C15["CTA 15"]:::kernel
     end
 
-    TAIL --> CTA0
-    P0 --> CTA0
-    P1 --> CTA1
-    PN --> CTAN
-    CTA0 --> BAR
-    CTA1 --> BAR
-    CTAN --> BAR
-    BAR --> VAL --> PIVOT
-    BAR --> PAIR --> EPI
-    PIVOT --> EPI
+    subgraph GA["③ 结果汇总到 CTA 0"]
+        direction LR
+        BAR["cluster_barrier"] --> VAL["先写 values<br/>st.async"] --> PIV["CTA 0 提前<br/>建直方图求 pivot"]:::key --> EPI["筛选 Top-K<br/>+ Epilogue"]
+        BAR --> PAIR["再写 (val, idx) 对"] --> EPI
+    end
+
+    ROW -->|"每片交给一个 CTA"| CL --> GA
+
+    classDef kernel fill:#a855f722,stroke:#a855f7
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
+    classDef muted fill:#64748b14,stroke:#64748b,stroke-dasharray:4 3
 ```
 
 **核心巧思**：CTA 0~15 先通过 `st.async.weak.shared::cluster.mbarrier::complete_tx::bytes` 发送**纯 16-bit 数值**与 NaN 标志（`gather_val_bar`），再发送完整的 64-bit `(value, index)` 对（`gather_bar`）。CTA0 一旦收到 `gather_val_bar`，立即开始 2-pass Radix Select 求 `pivot`，将 pivot 搜索延迟与跨 SM `(value, index)` 传输完全重叠 `[A]`（详见 `v3_cluster/topk_select.cuh#L159-L255`）。
@@ -142,95 +103,36 @@ flowchart LR
 下图贯通 DeepSeek-V4.1-Flash 推理引擎的五个抽象层级：**模型模块 → 数学运算 → 算子 API → Kernel 实现（仓库+文件）→ GPU/NPU 硬件执行单元**，涵盖 `FlashMLA`、`DeepGEMM`、`DeepEP`、`DeepSelect`、`TileKernels`、`DeepInfer/tilelang_ops` 与 `DeepJIT` 七大基础设施 `[A]`。
 
 ```mermaid
-flowchart LR
-    subgraph L1["第 1 层: 模型模块"]
-        M_HC["mHC 残差与层间规范化<br/>(hc.py)"]
-        M_QKV["Attention QKV LoRA 投影<br/>(attn.py / v41f_projections.py)"]
-        M_IDX["Lightning Indexer<br/>(index_attn.py)"]
-        M_MLA["Sparse MLA / CED Attention<br/>(attn.py / flash_mla)"]
-        M_WVO["Attention WV + O 投影<br/>(attn.py / v41f_projections.py)"]
-        M_MOE["MoE 路由 / 分发 / 专家 FFN<br/>(mlp.py)"]
-        M_ENG["Engram 查表与门控<br/>(engram)"]
-        M_SAMP["LM Head / Sampling / DSpark<br/>(sampler_utils.py / dflash.py)"]
-    end
+flowchart TB
+    R1["① 模型模块"]:::muted ~~~ R2["② 数学运算"]:::muted ~~~ R3["③ 算子 API"]:::muted ~~~ R4["④ Kernel 仓库"]:::muted ~~~ R5["⑤ 硬件单元"]:::muted
 
-    subgraph L2["第 2 层: 数学运算"]
-        OP_HC["Post 残差融合 + Sinkhorn-Knopp<br/>+ Pre Mix + RMSNorm (+FP8 Cast)"]
-        OP_QKV["FP8 QKV GEMM + RMSNorm + RoPE<br/>+ Q_B GEMM + KV 量化写入"]
-        OP_MQA["FP4/FP8 ReLU(Q@K)*W<br/>+ Block Max + Top-K 选择"]
-        OP_ATTN["Sparse Paged Attention<br/>(O = softmax(QK^T)V)"]
-        OP_WVO["Grouped WV GEMM (8x1024)<br/>+ FP8 Cast + O_proj GEMM"]
-        OP_GATE["BF16 Router GEMM + Sigmoid/Softmax<br/>+ Bias + Group Top-K + EPLB 映射"]
-        OP_MOE["EP Dispatch + Grouped FP8/FP4 FFN<br/>+ SwiGLU + EP Combine"]
-        OP_SAMP["Top-K Logits 筛选 + Temp/Top-P/Top-K<br/>+ Fixed-Point CDF / 拒绝采样"]
-    end
+    M1["Attention 四段<br/>QKV · Indexer · MLA · WV/O"]:::model --> O1["QKV GEMM · MQA 打分<br/>稀疏注意力"] --> A1["v41f_qkv_lora · mqa_logits<br/>flash_mla_* · topk"]:::kernel --> K1["DeepGEMM · FlashMLA<br/>DeepSelect"]:::kernel --> H1["Tensor Core + TMEM<br/>TMA · HBM"]:::mem
+    M2["MoE<br/>路由 · 分发 · 专家 FFN"]:::model --> O2["Router GEMM + Top-K<br/>Dispatch · FFN · Combine"] --> A2["bf16_mega_gate<br/>fp8_fp4_mega_moe"]:::kernel --> K2["DeepGEMM · DeepEP<br/>TileKernels"]:::kernel --> H2["Tensor Core + TMEM<br/>NVLink · RDMA"]:::comm
+    M3["mHC 残差<br/>Engram 记忆"]:::model --> O3["Sinkhorn + RMSNorm<br/>哈希查表 + 门控"] --> A3["mega_mhc<br/>tile_kernels.engram"]:::kernel --> K3["DeepGEMM · DeepEP<br/>TileKernels"]:::kernel --> H3["Tensor Core · CUDA Core<br/>RDMA · HBM"]:::mem
+    M4["LM Head · 采样<br/>DSpark"]:::model --> O4["Top-K 筛选<br/>温度 / Top-P / 拒绝采样"] --> A4["topk<br/>fused_sample"]:::kernel --> K4["DeepSelect<br/>DeepInfer tilelang_ops"]:::kernel --> H4["CUDA Core · SMEM<br/>HBM"]:::mem
 
-    subgraph L3["第 3 层: 算子 API"]
-        A_MHC["deep_gemm.mega_mhc"]
-        A_QKV["deep_gemm.experimental.v41f_qkv_lora<br/>tilelang_ops.fused_norm_rope_cast_store_kvcache"]
-        A_MQA["deep_gemm.fp8_fp4_[paged_][sparse_]mqa_logits<br/>tilelang_ops.candidate_block_max"]
-        A_DS["deep_select.interface.topk"]
-        A_MLA["flash_mla_sparse_fwd /<br/>flash_mla_with_kvcache"]
-        A_WVO["deep_gemm.experimental.v41f_wv_o_proj"]
-        A_GATE["deep_gemm.bf16_mega_gate"]
-        A_MMOE["deep_gemm.fp8_fp4_mega_moe /<br/>deep_ep.Buffer (dispatch/combine)"]
-        A_ENG["tile_kernels.engram /<br/>deep_ep engram comm"]
-        A_SAMP["tilelang_ops.fused_sample /<br/>random_sampling"]
-        A_JIT["deep_jit::Runtime (编译/缓存/加载)"]
-    end
-
-    subgraph L4["第 4 层: Kernel 实现 (仓库 + 文件)"]
-        K_MHC["DeepGEMM: sm100_mega_mhc_inference.cuh<br/>DeepGEMM-Ascend: mega_mhc.hpp"]
-        K_QKV["DeepGEMM: experimental/sm100_v41f_qkv_lora.cuh<br/>DeepGEMM-Ascend: experimental/v41f_qkv_lora.hpp<br/>DeepInfer: tilelang_ops/{cuda/quant,asc/kv_quant}.py"]
-        K_MQA["DeepGEMM: sm100_[sparse_]mqa_logits.cuh<br/>DeepInfer: tilelang_ops/candidate_blocks.py"]
-        K_DS["DeepSelect: csrc/cuda_kernels/v3{,_cluster,_fp32}<br/>& csrc/ascend_kernels/{bf16,fp32}"]
-        K_MLA["FlashMLA: csrc/cuda_kernels/sm100/<br/>{prefill,decode}/sparse/.../kernel.cuh"]
-        K_WVO["DeepGEMM: experimental/sm100_v41f_wv_o_proj.cuh<br/>DeepGEMM-Ascend: experimental/v41f_wv_o_proj.hpp"]
-        K_GATE["DeepGEMM: sm100_bf16_mega_gate.cuh<br/>DeepGEMM-Ascend: mega_gate.hpp"]
-        K_MMOE["DeepGEMM: sm100_fp8_fp4_mega_moe_inference.cuh<br/>DeepEP: csrc/kernels/ep/{dispatch,combine}.hpp<br/>TileKernels: tile_kernels/{moe,quant,mhc}/"]
-        K_ENG["DeepEP: csrc/kernels/engram/engram.hpp<br/>TileKernels: tile_kernels/engram/"]
-        K_SAMP["DeepInfer: tilelang_ops/{cuda,asc}/fused_sample.py"]
-        K_JIT["DeepJIT: include/deep_jit/...<br/>(NVCC CUBIN / Bisheng + ld.lld)"]
-    end
-
-    subgraph L5["第 5 层: GPU (SM100) / NPU (Ascend) 硬件执行单元"]
-        H_TC["TC / Tensor Core (tcgen05 MMA)<br/>Ascend AICore Cube (MAD)"]
-        H_TMEM["TMEM (Tensor Memory) & TMA 3D<br/>Ascend L1 / L0C / UB / FixPipe"]
-        H_ALU["CUDA Core (FP/INT/SFU/PTX dp4a/prmt)<br/>Ascend AIV SIMD (asc_cumulative_histogram)"]
-        H_SMEM["SMEM / Cluster DSMEM / mbarrier<br/>(st.async::cluster, red.shared.add)"]
-        H_COMM["NVLink / NVSHMEM / IB RDMA<br/>(SymBuffer 零拷贝对称内存)"]
-        H_HBM["HBM3e / 显存带宽<br/>(LDG.256 / STG.256 / L2_256B)"]
-    end
-
-    M_HC --> OP_HC --> A_MHC --> K_MHC
-    M_QKV --> OP_QKV --> A_QKV --> K_QKV
-    M_IDX --> OP_MQA --> A_MQA --> K_MQA
-    M_IDX --> A_DS --> K_DS
-    M_MLA --> OP_ATTN --> A_MLA --> K_MLA
-    M_WVO --> OP_WVO --> A_WVO --> K_WVO
-    M_MOE --> OP_GATE --> A_GATE --> K_GATE
-    M_MOE --> OP_MOE --> A_MMOE --> K_MMOE
-    M_ENG --> A_ENG --> K_ENG
-    M_SAMP --> A_DS
-    M_SAMP --> OP_SAMP --> A_SAMP --> K_SAMP
-
-    K_MHC -.->|"JIT 编译"| A_JIT --> K_JIT
-    K_QKV -.-> A_JIT
-    K_WVO -.-> A_JIT
-    K_GATE -.-> A_JIT
-    K_MMOE -.-> A_JIT
-
-    K_MHC --> H_TC & H_TMEM & H_ALU
-    K_QKV --> H_TC & H_TMEM & H_HBM
-    K_MQA --> H_TC & H_TMEM
-    K_DS --> H_SMEM & H_ALU & H_HBM & H_TMEM
-    K_MLA --> H_TC & H_TMEM & H_HBM
-    K_WVO --> H_TC & H_TMEM & H_SMEM
-    K_GATE --> H_TC & H_TMEM & H_ALU
-    K_MMOE --> H_TC & H_COMM & H_TMEM
-    K_ENG --> H_COMM & H_HBM
-    K_SAMP --> H_ALU & H_SMEM & H_HBM
+    classDef model fill:#3b82f622,stroke:#3b82f6
+    classDef kernel fill:#a855f722,stroke:#a855f7
+    classDef comm fill:#f59e0b22,stroke:#f59e0b
+    classDef mem fill:#10b98122,stroke:#10b981
+    classDef muted fill:#64748b14,stroke:#64748b,stroke-dasharray:4 3
 ```
+
+上图按四条主链路归并展示；逐个模块的完整映射如下 `[A]`：
+
+| 模型模块 | 数学运算 | 算子 API | Kernel 实现（仓库与文件） | 主要硬件单元 |
+| :--- | :--- | :--- | :--- | :--- |
+| mHC 残差与层间规范化（`hc.py`） | Post 残差融合 + Sinkhorn-Knopp + Pre Mix + RMSNorm（可选 FP8 Cast） | `deep_gemm.mega_mhc` | DeepGEMM `sm100_mega_mhc_inference.cuh`；DeepGEMM-Ascend `mega_mhc.hpp` | Tensor Core、TMEM、CUDA Core |
+| Attention QKV LoRA 投影（`attn.py` / `v41f_projections.py`） | FP8 QKV GEMM + RMSNorm + RoPE + Q_B GEMM + KV 量化写入 | `deep_gemm.experimental.v41f_qkv_lora`；`tilelang_ops.fused_norm_rope_cast_store_kvcache` | DeepGEMM `experimental/sm100_v41f_qkv_lora.cuh`；DeepGEMM-Ascend `experimental/v41f_qkv_lora.hpp`；DeepInfer `tilelang_ops/{cuda/quant,asc/kv_quant}.py` | Tensor Core、TMEM、HBM |
+| Lightning Indexer（`index_attn.py`） | FP4/FP8 ReLU(Q·K)·W + Block Max + Top-K 选择 | `deep_gemm.fp8_fp4_[paged_][sparse_]mqa_logits`；`tilelang_ops.candidate_block_max`；`deep_select.interface.topk` | DeepGEMM `sm100_[sparse_]mqa_logits.cuh`；DeepInfer `tilelang_ops/candidate_blocks.py`；DeepSelect `csrc/cuda_kernels/v3{,_cluster,_fp32}` 与 `csrc/ascend_kernels/{bf16,fp32}` | Tensor Core、TMEM；Top-K 另用 SMEM、CUDA Core、HBM |
+| Sparse MLA / CED Attention（`attn.py`） | Sparse Paged Attention：O = softmax(QKᵀ)V | `flash_mla_sparse_fwd`；`flash_mla_with_kvcache` | FlashMLA `csrc/cuda_kernels/sm100/{prefill,decode}/sparse/.../kernel.cuh` | Tensor Core、TMEM、HBM |
+| Attention WV + O 投影（`attn.py` / `v41f_projections.py`） | Grouped WV GEMM（8×1024）+ FP8 Cast + O_proj GEMM | `deep_gemm.experimental.v41f_wv_o_proj` | DeepGEMM `experimental/sm100_v41f_wv_o_proj.cuh`；DeepGEMM-Ascend `experimental/v41f_wv_o_proj.hpp` | Tensor Core、TMEM、SMEM |
+| MoE 路由（`mlp.py`） | BF16 Router GEMM + Sigmoid/Softmax + Bias + Group Top-K + EPLB 映射 | `deep_gemm.bf16_mega_gate` | DeepGEMM `sm100_bf16_mega_gate.cuh`；DeepGEMM-Ascend `mega_gate.hpp` | Tensor Core、TMEM、CUDA Core |
+| MoE 分发与专家 FFN（`mlp.py`） | EP Dispatch + Grouped FP8/FP4 FFN + SwiGLU + EP Combine | `deep_gemm.fp8_fp4_mega_moe`；`deep_ep.Buffer`（dispatch / combine） | DeepGEMM `sm100_fp8_fp4_mega_moe_inference.cuh`；DeepEP `csrc/kernels/ep/{dispatch,combine}.hpp`；TileKernels `tile_kernels/{moe,quant,mhc}/` | Tensor Core、TMEM、NVLink / IB RDMA |
+| Engram 查表与门控（`engram`） | N-gram 哈希查表 + 门控注入 | `tile_kernels.engram`；DeepEP Engram 通信 | DeepEP `csrc/kernels/engram/engram.hpp`；TileKernels `tile_kernels/engram/` | NVLink / IB RDMA、HBM |
+| LM Head / 采样 / DSpark（`sampler_utils.py` / `dflash.py`） | Top-K Logits 筛选 + Temp / Top-P / Top-K + 定点 CDF / 拒绝采样 | `tilelang_ops.fused_sample` / `random_sampling`；`deep_select.interface.topk` | DeepInfer `tilelang_ops/{cuda,asc}/fused_sample.py`；DeepSelect（同上） | CUDA Core、SMEM、HBM |
+
+> DeepGEMM 的 `mega_mhc`、`v41f_qkv_lora`、`v41f_wv_o_proj`、`bf16_mega_gate`、`fp8_fp4_mega_moe` 均经 `deep_jit::Runtime` 运行时编译、缓存与加载（DeepJIT `include/deep_jit/...`，CUDA 走 NVCC CUBIN，Ascend 走 Bisheng + `ld.lld`）。硬件列对应到 Ascend 时：Tensor Core（`tcgen05` MMA）↔ AICore Cube（MAD），TMEM / TMA ↔ L1 / L0C / UB / FixPipe，CUDA Core ↔ AIV SIMD。
 
 ---
 

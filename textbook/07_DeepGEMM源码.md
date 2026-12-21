@@ -41,71 +41,41 @@
 
 ```mermaid
 flowchart TB
-    subgraph Host["Host / DeepJIT 运行时层"]
-        PY["Python API: fp8_fp4_gemm_nt / fp8_fp4_mega_moe_inference / bf16_mega_gate"]
-        HEUR["启发式选择器 (SM90ArchSpec / SM100ArchSpec / MegaMoEInferenceConfig)<br/>选择 block_m/n/k, cluster, swap_ab, num_stages, store_stages"]
-        JIT["DeepJIT Runtime (C++20 Header-Only)<br/>双状态 FNV-1a 哈希 -> MemCache / 原子目录 rename 磁盘缓存 -> nvcc --cubin"]
-        PY --> HEUR --> JIT
+    subgraph HOST["① Host / DeepJIT"]
+        direction LR
+        PY["Python API<br/>fp8_fp4_gemm_nt · mega_moe"]:::model --> HEUR["启发式选 Tile<br/>block_m/n/k · stages"] --> JIT["DeepJIT<br/>哈希缓存 → nvcc"]:::engine
     end
 
-    subgraph Global["Global Memory & NVLink 对称缓冲区 (SymBuffer)"]
-        GM_A["A / L1 Acts (FP8 / FP4 / BF16)<br/>+ 预打包 SFA (UE8M0 int32, MN-major)"]
-        GM_B["B / Routed Weights (FP8 / MXFP4)<br/>+ 预打包 SFB (UE8M0 int32, UTCCP 布局)"]
-        SYM["NVLink SymBuffer (Mega-MoE)<br/>input_token_buffer / l1_ring / l2_ring / combine_token_buffer"]
+    subgraph GLOBAL["② 全局内存"]
+        direction LR
+        GA["A / 激活<br/>FP8 · FP4 + SFA"]:::mem ~~~ GB["B / 权重<br/>FP8 · MXFP4 + SFB"]:::mem ~~~ SYM["NVLink SymBuffer<br/>仅 Mega-MoE"]:::comm
     end
 
-    subgraph Cluster["CTA / 2-CTA Cluster (Persistent Kernel, Warp Specialization)"]
-        direction TB
-        subgraph Prod["Producer Warps (低寄存器 32-48 regs)"]
-            DISP["Dispatch Warps (仅 Mega-MoE: 4 warps)<br/>统计 count -> 原子分配槽位 -> Min-Peeling 轮询 -> 1D TMA Pull/Store 写入 L1 Ring"]
-            TMA_LOAD["TMA Load Warp(s)<br/>等待 empty_barrier -> 异步 cp.async.bulk.tensor (可选 2-CTA Multicast)"]
-            UTCCP_T["UTCCP Transposer Warp (仅 SM100 常规 1D1D GEMM)<br/>SMEM 内 4x32 SF 重排 + fence_view_async_shared"]
-            SCHED["Scheduler Warp (仅 Mega-MoE leader CTA)<br/>动态派发 L1/L2/Shared 任务至双缓冲 task_infos"]
-        end
-
-        subgraph SMEM["Shared Memory 多级环形 Pipeline (232,448 B 上限)"]
-            S_AB["smem_a[s], smem_b[s]<br/>(64B/128B Swizzle)"]
-            S_SF["smem_sfa[s], smem_sfb[s]<br/>(SM90: FP32; SM100: packed UE8M0)"]
-            MBAR["ClusterTransactionBarrier<br/>full_barriers / empty_barriers / sf_full_barriers / tmem_*"]
-        end
-
-        subgraph Compute["Tensor Core 执行路径对比"]
-            SM90_TC["Hopper SM90 路径 (sm90_fp8_gemm_1d2d)<br/>2 Math WarpGroups (232-248 regs)<br/>wgmma 异步批处理 -> 寄存器 FP32 accum -> 逐 tile 乘 SFA*SFB 晋升到 final_accum"]
-            SM100_TC["Blackwell SM100 路径 (sm100_fp8_fp4_gemm_1d1d / Mega-MoE)<br/>单 Leader Warp 发射 UTCCP (SMEM->TMEM) + tcgen05.mma.cta_group::{1,2}<br/>硬件原生消费 block_scale UE8M0 -> 512 列片上 TMEM 双缓冲累加"]
-        end
-
-        subgraph Epi["Consumer / Epilogue Warpgroups (高寄存器 160-208 regs)"]
-            TMEM_LD["常规 GEMM: TMEM Load -> 寄存器缩放/Bias/FP8 Cast -> STSM -> TMA Store 2D/3D"]
-            L1_EPI["Mega-MoE L1 Epilogue:<br/>TMEM Load -> 交错 gate/up SwiGLU + clamp + *topk_w -> per-32 amax -> UE8M0 + FP8 -> TMA Store L2 Ring"]
-            L2_EPI["Mega-MoE L2 Epilogue:<br/>TMEM Load -> BF16 STSM -> 直接经 NVLink 写入远端 combine_token_buffer"]
-            COMB["Mega-MoE Combine (复用 SMEM):<br/>等待 peer_ready -> 2-stage 1D TMA 预取 top-k+shared -> FP32 归约 -> 可选融合 RMSNorm -> st_evict_first"]
-        end
+    subgraph PROD["③ Producer Warps · 低寄存器"]
+        direction LR
+        DISPW["Dispatch Warps<br/>Mega-MoE 拉取 Token"]:::comm ~~~ TMA["TMA Load Warp<br/>异步搬运 Tile"]:::mem ~~~ UTCCP["UTCCP Warp<br/>SF 重排"] ~~~ SCHW["Scheduler Warp<br/>派发 L1 / L2 任务"]
     end
 
-    JIT -- "cuLaunchKernelEx (PDL / Cluster / Dynamic SMEM)" --> Cluster
-    GM_A --> TMA_LOAD
-    GM_B --> TMA_LOAD
-    SYM <--> DISP
-    DISP -- "l1_full_count" --> TMA_LOAD
-    SCHED -- "task_infos" --> TMA_LOAD
-    SCHED -- "task_infos" --> SM100_TC
-    SCHED -- "task_infos" --> L1_EPI
-    TMA_LOAD --> S_AB
-    TMA_LOAD --> S_SF
-    S_SF --> UTCCP_T
-    UTCCP_T -. "full_barrier arrive" .-> MBAR
-    TMA_LOAD -. "expect_tx / arrive" .-> MBAR
-    S_AB --> SM90_TC
-    S_SF --> SM90_TC
-    S_AB --> SM100_TC
-    S_SF --> SM100_TC
-    SM90_TC --> TMEM_LD
-    SM100_TC -- "tmem_full_barrier" --> TMEM_LD
-    SM100_TC -- "tmem_full_barrier" --> L1_EPI
-    SM100_TC -- "tmem_full_barrier" --> L2_EPI
-    L1_EPI -- "l2_full_mask (bitmask 唤醒)" --> TMA_LOAD
-    L2_EPI -- "NVLink 直接写出" --> SYM
-    SYM -- "combine_ready_count" --> COMB
+    subgraph CORE["④ SMEM 环形缓冲 → Tensor Core"]
+        direction LR
+        SAB["smem_a / smem_b / SF<br/>多级环 + mbarrier"]:::mem --> TC100["SM100 tcgen05.mma<br/>累加到 TMEM"]:::key
+        SAB --> TC90["SM90 wgmma<br/>寄存器累加"]:::muted
+    end
+
+    subgraph EPI["⑤ Epilogue Warpgroups · 高寄存器"]
+        direction LR
+        E0["常规 GEMM<br/>缩放 → TMA Store"]:::kernel ~~~ E1["Mega-MoE L1<br/>SwiGLU + FP8 量化"]:::kernel ~~~ E2["Mega-MoE L2<br/>NVLink 写远端"]:::comm ~~~ E3["Combine<br/>FP32 归约"]:::kernel
+    end
+
+    HOST -->|"cuLaunchKernelEx 启动"| GLOBAL -->|"读取输入"| PROD -->|"写满一级环，mbarrier 通知"| CORE -->|"TMEM 累加完成"| EPI
+
+    classDef model fill:#3b82f622,stroke:#3b82f6
+    classDef kernel fill:#a855f722,stroke:#a855f7
+    classDef comm fill:#f59e0b22,stroke:#f59e0b
+    classDef mem fill:#10b98122,stroke:#10b981
+    classDef engine fill:#06b6d422,stroke:#06b6d4
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
+    classDef muted fill:#64748b14,stroke:#64748b,stroke-dasharray:4 3
 ```
 
 **图 6 解读要点**：

@@ -39,30 +39,29 @@ DeepSeek-V4.1-Flash 在 552B 主干参数（Prefill 激活 8B、Decode 激活 16
 ### 图 8：Engram 条件记忆数据读取与异步预取图
 
 ```mermaid
-flowchart TD
-    A["Input Token Sequence<br/>input_ids [B, L] + token_types (VL image_mask)"] --> B["Compressed Vocab Mapping<br/>129280 -> 99092 (NFKC/Lowercase/Strip)<br/>image tokens -> DEAD (-1)"]
-    B --> C{"Inference Mode"}
-    C -->|"Prefill / HF Ref"| D["NgramHashState / prepare_ngram_token_ids<br/>Sliding Window {2, 3, 4}-gram + pad_id"]
-    C -->|"Decode + Spec (ZOS)"| E["gather_engram_tokens_zos (TileLang)<br/>Dual-source: fresh CPU vs prev GPU lookup_table"]
-    D --> F["engram_hash_kernel_cuda (TileLang)<br/>XOR(tok_k * odd_mult_k) % prime_h + offset_h<br/>24 hash cols = 3 orders x 8 heads"]
-    E --> F
-
-    F --> G["Hash Indices [2, T, 24] (int32)<br/>Issued BEFORE Layer 0 in DeepInfer"]
-    G --> H["DeepEP EngramBuffer.fetch (NCCL GIN + GDAKI)"]
-
-    subgraph MEM["分层存储与跨节点/跨卡通信 (EP Sharded)"]
-        H --> I["Issue Warps (__ballot_sync + doorbell batching)<br/>RDMA GET FP8 Weights (256B/row)<br/>CPU Host DRAM (default) or GPU HBM"]
-        H --> J["SF Warps (LSA / NVLink Direct Read)<br/>UE8M0 Scale Factors (8B/row, 1/32 size)<br/>GPU HBM All-Gathered sf_shards"]
+flowchart TB
+    subgraph HASH["① 计算哈希索引（在 Layer 0 之前发起）"]
+        direction LR
+        IN["Token 序列"] --> VOC["压缩词表<br/>129,280 → 99,092"] --> NG["滑窗 2/3/4-gram"] --> HK["哈希 Kernel<br/>3 阶 × 8 头 = 24 列"]:::kernel
     end
 
-    I --> K["Async Overlap Window<br/>Layer 1 overlaps Layer 0 compute<br/>Layer 14 overlaps Layers 0..13 compute"]
-    J --> K
+    subgraph FETCH["② 跨卡 / 跨节点拉取（EP 分片）"]
+        direction LR
+        BUF["EngramBuffer.fetch"]:::comm --> ROW["FP8 表行 · RDMA GET<br/>默认放 Host DRAM"]:::mem
+        BUF --> SF["Scale Factor · NVLink 直读<br/>常驻 HBM"]:::mem
+    end
 
-    K --> L["Layer 1 / Layer 14: embed_hook()<br/>engram_fetch_wait_impl -> gin.wait()"]
-    L --> M["FP8 Embeddings [T, 24, 256] + TMA col-major SF<br/>Flatten -> [T, 6144]"]
-    M --> N["Fused KV Projection (wkv: FP8 GEMM)<br/>[6144] -> [25600] = Key[4,5120] + Value[1,5120]"]
-    N --> O["engram_gate_fwd_kernel_cuda (TileLang)<br/>RMS-normalized dot(h, w_qk * k) -> copysign(sqrt) -> sigmoid<br/>token_mask == False => gate = 0"]
-    O --> P["Residual Trunk Update (hc_post_intervention)<br/>h' = h + gate * value  [T, 4, 5120]"]
+    subgraph INJECT["③ 在 L1 / L14 注入"]
+        direction LR
+        WAIT["embed_hook<br/>等待拉取完成"] --> KV["Key / Value 投影<br/>6144 → 25,600"]:::kernel --> GATE["门控<br/>图像 token 置 0"] --> RES["写回残差主干"]:::key
+    end
+
+    HASH --> FETCH -->|"异步重叠：L1 与 L0 计算重叠，L14 与 L0–L13 重叠"| INJECT
+
+    classDef kernel fill:#a855f722,stroke:#a855f7
+    classDef comm fill:#f59e0b22,stroke:#f59e0b
+    classDef mem fill:#10b98122,stroke:#10b981
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
 ```
 
 **图 8 核心解读**：
@@ -79,25 +78,23 @@ flowchart TD
 ### 图 9：mHC / Single-Pass mHC 与 Mega-mHC 数据流对比图
 
 ```mermaid
-flowchart LR
-    subgraph V4["传统 mHC (DeepSeek-V4, 3+1 Kernels, 4n+4 = 20d 访存)"]
-        direction TB
-        V4_IN["(X_{l-1}, Y_{l-1})"] --> V4_K1["Kernel 1: Residual Post<br/>X_l = B_{l-1} X_{l-1} + C_{l-1} Y_{l-1}<br/>Read (n+1)d, Write nd"]
-        V4_K1 --> V4_K2["Kernel 2: Coeff Predictor H(X_l)<br/>Proj + RMSNorm + Sinkhorn<br/>Read nd"]
-        V4_K2 --> V4_K3["Kernel 3: Input Mix + PreNorm<br/>X_hat_l = RMSNorm(A_l X_l)<br/>Read nd, Write d"]
-        V4_K3 --> V4_F["Sublayer F_l (Attn / MoE)"]
+flowchart TB
+    subgraph V4["传统 mHC · DeepSeek-V4 · 3+1 个 Kernel · 访存 20d"]
+        direction LR
+        A0["X_l−1 , Y_l−1"] --> A1["Kernel 1<br/>残差 Post"] --> A2["Kernel 2<br/>系数预测 + Sinkhorn"] --> A3["Kernel 3<br/>输入混合 + PreNorm"] --> AF["子层 F_l"]
     end
 
-    subgraph SP["Single-Pass mHC + Mega-mHC (V4.1-Flash, 1 Kernel, 2n+2 = 10d 访存)"]
-        direction TB
-        SP_IN["Inputs:<br/>X_{l-1} [T,4,5120] BF16<br/>Y_{l-1} [T,5120] BF16<br/>(A_{l-2}, B_{l-1}, C_{l-1}) FP32"]
-        SP_IN --> T1["Single Tile Pass along H (BLOCK_K=64, Split-K=16)<br/>Step 1: X_l = B_{l-1} X_{l-1} + C_{l-1} Y_{l-1} (WG1-2 Post)<br/>Step 2: X_hat_l = A_{l-2} X_l (shifted, no wait!)<br/>Step 3: Accumulate X_l * W_fn & sum(X_l^2) (WG0 MMA)"]
-        T1 --> T2["In-Kernel Cross-Split Sync (gmem_split_barriers)"]
-        T2 --> T3["WG4 Mix: RMS div + affine<br/>Pre/Post sigmoid + 20-iter Sinkhorn<br/>(__shfl_xor_sync in 1 warp)<br/>-> (A_l, B_l, C_l)"]
-        T2 --> T4["WG5 Norm: RMSNorm(X_hat_l)<br/>+ Optional FP8 E4M3 & UE8M0 SF<br/>(GEMM / Routed / Shared layouts)"]
-        T3 --> SP_OUT1["HCLazyPostData for next sublayer"]
-        T4 --> SP_OUT2["Sublayer F_l (Attn / MoE)<br/>BF16 or FP8 direct feed"]
+    subgraph SP["Single-Pass mHC · V4.1-Flash · 1 个 Kernel · 访存 10d"]
+        direction LR
+        B0["X_l−1 , Y_l−1<br/>+ 上一层系数"] --> B1["单趟 Tile 遍历<br/>Post + 移位混合 + 累加"]:::key --> B2["Split 间同步"]
+        B2 --> B3["WG4 · Sinkhorn 20 轮<br/>→ 下一层系数"]:::kernel
+        B2 --> B4["WG5 · RMSNorm<br/>可选 FP8 输出"]:::kernel --> BF["子层 F_l"]
     end
+
+    V4 -->|"移位消除读写依赖，3 个 Kernel 融合为 1 个"| SP
+
+    classDef kernel fill:#a855f722,stroke:#a855f7
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
 ```
 
 **图 9 核心解读**：

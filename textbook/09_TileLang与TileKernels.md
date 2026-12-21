@@ -42,52 +42,38 @@
 ### 图 1：TileLang DSL → TVM TIR(`tirx`) → Pass 管线 → 多后端 Codegen 全景图
 
 ```mermaid
-flowchart TD
-    subgraph FRONT["1. Python DSL 前端 (tilelang/language/)"]
-        DSL["@T.prim_func + @tilelang.jit<br/>T.Kernel / T.alloc_shared / T.alloc_fragment<br/>T.copy / T.gemm / T.Pipelined / T.Parallel<br/>T.annotate_layout / T.use_swizzle"]
+flowchart TB
+    subgraph FRONT["① DSL 前端与降低入口 · engine/lower.py"]
+        direction LR
+        DSL["@T.prim_func<br/>T.copy · T.gemm · T.Pipelined"]:::model --> PRE["语义校验<br/>PreLowerSemanticCheck"] --> CTX["create_backend_context<br/>按 target 选管线"]:::engine
     end
 
-    subgraph ENGINE["2. 降低入口与语义校验 (tilelang/engine/lower.py)"]
-        PRE["PreLowerSemanticCheck(mod)<br/>validate_host_mapped_params"]
-        CTX["create_backend_context(target, target_host)<br/>context.lower(mod)"]
-    end
-
-    subgraph CUDA_PIPE["3A. CUDA Pass 管线 (tilelang/cuda/pipeline.py)"]
+    subgraph CUDA["② CUDA Pass 管线 · cuda/pipeline.py"]
         direction TB
-        C1["Prologue: BindTarget -> MaterializeKernelLaunch<br/>AnnotateDeviceBoundTmaCopies -> LegalizeNegativeIndex<br/>VerifyParallelLoop -> InjectAssumes -> VerifyBufferInit<br/>DisablePipelineForIrregularLoop"]
-        C2["Hopper/Blackwell 专职化 (布局推理前)<br/>AutoWarpSpecialization -> MaterializeWSSchedule<br/>ProducerConsumerWarpSpecialized<br/>LowerBlackwell2SM (2CTA TCGEN5MMA)"]
-        C3["流水线规划与软件流水<br/>IfStmtBinding -> UnrollLoop -> Simplify<br/>PipelinePlanning -> InjectSoftwarePipeline"]
-        C4["布局推理与 Tile Op 降低<br/>LayoutInference (layout_inference.cc)<br/>ReducerPlanAndMaterialize -> LayoutVisual<br/>LowerTileOp (copy_analysis.cc / cuda/op/gemm.cc)<br/>VerifyReducerConsumed"]
-        C5["内存合法化与底层化<br/>LowerL2Persistent -> DecoupleTypeCast<br/>LegalizeVectorizedLoop -> LegalizeSafeMemoryAccess<br/>LowerAccessPtr -> LowerSharedTmem -> LowerSharedBarrier<br/>FuseMBarrierArriveExpectTx"]
-        C6["缓冲展平与硬件内建指令<br/>FlattenBuffer -> ConfigIndexBitwidth -> VectorizeLoop<br/>StorageRewrite -> LowerThreadAllreduce<br/>LowerLDGSTG -> LowerHopperIntrin"]
-        C7["Host/Device 分离与同步屏障<br/>AnnotateDeviceRegions -> SplitHostDevice<br/>MarkCudaSyncCalls(PDL) -> MergeSharedMemoryAllocations<br/>InjectFenceProxy -> ThreadSync -> InjectTcgen05Fence<br/>AnnotateWarpGroupRegAlloc -> MakePackedAPI<br/>LowerDeviceKernelLaunch -> PersistThreadblock"]
-        C1 --> C2 --> C3 --> C4 --> C5 --> C6 --> C7
+        C1["Prologue<br/>绑定 target · 合法化"] --> C2["Warp 专职化<br/>含 Blackwell 2-CTA"]:::key --> C3["软件流水<br/>PipelinePlanning"] --> C4["布局推理<br/>+ Tile Op 降低"]:::key --> C5["内存合法化<br/>TMEM · mbarrier"] --> C6["展平 + 向量化<br/>硬件内建指令"] --> C7["Host / Device 分离<br/>插入同步与 fence"]
     end
 
-    subgraph ASC_PIPE["3B. Ascend / PTO Pass 管线 (tilelang/ascend/pipeline.py)"]
+    subgraph ASC["② Ascend / PTO Pass 管线 · ascend/pipeline.py"]
         direction TB
-        A1["MaterializeKernelLaunch (1D core grid, cthread)<br/>NormalizePTOAllocMarkers / LegalizePTOVMIMemoryAccess<br/>RewriteDualCopy -> LegalizeSimdMerging"]
-        A2["AscendLayoutInference -> NormalizeAscendFractalStorage<br/>InsertNd2Nz -> VFChecker -> AscendInsertOOBPadding"]
-        A3["AutoSchedule (可选)<br/>AssignCore -> EstimateLatency -> AutoSchedule<br/>PrepareMultiBuffer -> ResolveCore -> InsertSync<br/>MaterializeMultiBuffer -> LowerScheduledTIR"]
-        A4["Vector/Tile 降低与 UB 合并<br/>PTO: Verify/Legalize/VectorizeParallelToPTO<br/>AscendC: AscendSimdVFLowerParallel<br/>AscendLowerTileOp -> RewriteFp4ToFp4x2<br/>MergeUBAllocations -> RewriteFlagToBuf -> AscendThreadSync"]
-        A1 --> A2 --> A3 --> A4
+        A1["Kernel 启动物化<br/>1D core grid"] --> A2["Ascend 布局推理<br/>分形存储 · Nd2Nz"]:::key --> A3["AutoSchedule（可选）<br/>分核 · 多缓冲 · 插同步"] --> A4["Vector / Tile 降低<br/>UB 合并"]
     end
 
-    subgraph CODEGEN["4. 代码生成与运行时模板 (src/*/codegen/ & src/tl_templates/)"]
-        SPLIT["tirx.transform.Filter<br/>host_mod / device_mod"]
-        CG_CUDA["CodeGenTileLangCUDA<br/>target.build.tilelang_cuda<br/>PTX: TMA / WGMMA / TCGEN05 / cp.async<br/>模板: copy_sm90.h / copy_sm100.h / wgmma.h / tcgen05mma.h"]
-        CG_CUTE["CuTeDSL Backend<br/>target.build.tilelang_cutedsl"]
-        CG_ASC["AscendC / PTO Codegen<br/>target.build.tilelang_ascend<br/>target.build.tilelang_pto"]
+    subgraph CG["③ 代码生成"]
+        direction LR
+        SPLIT["拆分<br/>host_mod / device_mod"] --> CGC["CUDA C++<br/>TMA · WGMMA · TCGEN05"]:::kernel
+        SPLIT --> CGT["CuTeDSL 后端"]:::kernel
+        SPLIT --> CGA["AscendC / PTO"]:::kernel
     end
 
-    DSL --> PRE --> CTX
-    CTX -->|"target = cuda"| C1
-    CTX -->|"target = ascend / pto"| A1
-    C7 --> SPLIT
-    A4 --> SPLIT
-    SPLIT -->|"plain cuda"| CG_CUDA
-    SPLIT -->|"cuda + cutedsl"| CG_CUTE
-    SPLIT -->|"ascend / pto"| CG_ASC
+    FRONT -->|"target = cuda"| CUDA
+    FRONT -->|"target = ascend / pto"| ASC
+    CUDA --> CG
+    ASC --> CG
+
+    classDef model fill:#3b82f622,stroke:#3b82f6
+    classDef kernel fill:#a855f722,stroke:#a855f7
+    classDef engine fill:#06b6d422,stroke:#06b6d4
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
 ```
 
 **图 1 核心解读**：
@@ -107,35 +93,30 @@ flowchart TD
 ### 图 2：`TileKernels` 双后端三件套与 `DeepInfer/tilelang_ops` 调度架构
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph CALLERS["上层调用方"]
-        TRAIN["训练 / 验证框架"]
-        DI["DeepInfer 推理引擎"]
+        direction LR
+        TRAIN["训练 / 验证框架"]:::model ~~~ DI["DeepInfer 推理引擎"]:::model
     end
 
-    subgraph TK["TileKernels 通用算子库 (deepseek-ai/TileKernels)"]
-        TK_CFG["config.py<br/>is_ascend(): /dev/davinci_manager<br/>get_num_sms / get_pdl / get_token_alignment"]
-        TK_API["*_kernel.py (公共 Python API 与动态路由)<br/>如 per_block_cast_kernel.py"]
-        TK_CUDA["*_cuda.py (NVIDIA SM90/SM100)<br/>tilelang.language as T<br/>T.Fragment / T.shfl_xor / T.pdl_sync"]
-        TK_ASC["*_asc.py (Ascend 950 NPU)<br/>tilelang.ascend.language as T<br/>tilelang.ascend.language.simd as S"]
-        TK_MOD["子域: engram / mhc / moe / quant / rand / transform / modeling"]
-        TK_API --> TK_CFG
-        TK_CFG -->|"CUDA"| TK_CUDA
-        TK_CFG -->|"NPU"| TK_ASC
-        TK_MOD -.-> TK_API
+    subgraph TK["TileKernels 通用算子库<br/>engram · mhc · moe · quant · rand · transform"]
+        direction TB
+        TK_API["*_kernel.py<br/>公共 Python API"] --> TK_CFG{"config.py<br/>is_ascend()?"}
+        TK_CFG -->|"CUDA"| TK_CUDA["*_cuda.py<br/>SM90 / SM100"]:::kernel
+        TK_CFG -->|"NPU"| TK_ASC["*_asc.py<br/>Ascend 950"]:::kernel
     end
 
-    subgraph DI_OPS["DeepInfer 私有 TileLang 算子 (tilelang_ops/)"]
-        OPS["ops.py 动态加载<br/>PLATFORM.tilelang_ops_backend<br/>导出所有 *_tl 工厂函数"]
-        DI_CUDA["cuda/ (35 个模块)<br/>candidate_blocks / swa_index / fused_sample<br/>quant / store_kv_cache / prepare_decode_metadata ..."]
-        DI_ASC["asc/ (34 个模块)<br/>kv_quant / candidate_blocks / swa_index<br/>fused_sample / store_kv_cache ..."]
-        OPS -->|"cuda"| DI_CUDA
-        OPS -->|"asc"| DI_ASC
+    subgraph DIOPS["DeepInfer 私有算子 · tilelang_ops/"]
+        direction TB
+        OPS{"ops.py<br/>按平台动态加载"} -->|"cuda"| DI_CUDA["cuda/<br/>35 个模块"]:::kernel
+        OPS -->|"asc"| DI_ASC["asc/<br/>34 个模块"]:::kernel
     end
 
-    TRAIN --> TK_API
-    DI --> TK_API
-    DI --> OPS
+    CALLERS -->|"训练框架与 DeepInfer 都调用"| TK
+    CALLERS -->|"仅 DeepInfer 调用"| DIOPS
+
+    classDef model fill:#3b82f622,stroke:#3b82f6
+    classDef kernel fill:#a855f722,stroke:#a855f7
 ```
 
 **图 2 核心解读**：
@@ -522,31 +503,30 @@ can_early_trigger_pdl = total_pairs >= 1024                 # 大头数时写回
 
 ```mermaid
 sequenceDiagram
-    participant W0 as Warp 0 (tid 0..31)
-    participant SMEM as Shared Memory (mixes_shared / pre_mix_shared / xs[2])
-    participant W12 as Warp 1-2 (tid 32..95)
-    participant GMEM as Global Memory
+    participant W0 as Warp 0
+    participant S as SMEM
+    participant W12 as Warp 1–2
+    participant G as 全局内存
 
-    Note over W0,GMEM: 可选 T.pdl_sync()
-    W0->>GMEM: 读取 gemm_out_sqrsum[0..15, pid] 与 gemm_out_mul[0..15, pid, :]
-    W0->>W0: 计算 rsqrt 与 RMSNorm 归一化 mixes[0..mhc_mult3-1]
-    W0->>SMEM: 写入 mixes_shared
-    Note over W0,W12: CTA Barrier (保证 mixes_shared 对 Warp 1-2 可见)
-    par Warp 0 延迟敏感路径
-        W0->>SMEM: 读取 mixes_shared[n..]
-        W0->>GMEM: 写出 post_mix[pid, :]
-        W0->>W0: Sinkhorn-Knopp (softmax + repeat-1 轮交替行列归一)
-        W0->>GMEM: 写出 comb_mix[pid, :]
-    and Warp 1-2 带宽密集路径
-        W12->>SMEM: 读取 mixes_shared[0..n-1]，写 pre_mix_shared
-        loop i0_h in T.Pipelined(H / hidden_block, num_stages=2)
-            GMEM-->>SMEM: 异步加载 residual tile -> xs[stage]
-            SMEM->>W12: xs[stage] -> xl (fp32)
-            W12->>W12: ol += pre_mix_shared[m] * xl[m, :]
-            W12->>GMEM: 写出 layer_input[pid, i0_h*B_h:]
+    Note over W0,G: 可选 T.pdl_sync()
+    W0->>G: 读 GEMM 输出（平方和 + 乘积）
+    W0->>W0: RMSNorm 得到 mixes
+    W0->>S: 写 mixes_shared
+    Note over W0,W12: CTA Barrier：mixes 对 Warp 1–2 可见
+    par Warp 0：延迟敏感
+        W0->>G: 写 post_mix
+        W0->>W0: Sinkhorn-Knopp 归一化
+        W0->>G: 写 comb_mix
+    and Warp 1–2：带宽密集
+        W12->>S: 写 pre_mix_shared
+        loop 沿 hidden 维分块，2 级流水
+            G-->>S: 异步加载 residual tile
+            S->>W12: 读出并转 fp32
+            W12->>W12: 按 pre_mix 加权累加
+            W12->>G: 写 layer_input
         end
     end
-    Note over W0,GMEM: 可选 T.pdl_trigger()
+    Note over W0,G: 可选 T.pdl_trigger()
 ```
 
 ### 7.3 `per_block_cast_cuda`（`block_m=32, block_k=256`, BF16, SM90 `V=8`）映射验算 `[D]`

@@ -56,56 +56,40 @@
 ### 图 10：DSpark 端到端执行图 `[A][B]`
 
 ```mermaid
-flowchart TD
-    subgraph TARGET["目标模型 Target Model (40层主干, BF16/FP8+FP4 MoE)"]
-        T0["输入序列 / 上一轮已验证前缀"]
-        T1["Layers 0..36"]
-        T2["Target Layers 37, 38, 39\n(抽取注意力输入 h_pre, hc_mult=4 均值)"]
-        T3["主干前向验证单次 Forward\n(Q = sum(seqlens_q) 打包变长验证)"]
-        T0 --> T1 --> T2
+flowchart TB
+    subgraph TARGET["① 目标模型前向"]
+        direction LR
+        T0["已验证前缀"] --> T1["L0–L36"]:::model --> T2["L37–L39<br/>抽取注意力输入"]:::model
     end
 
-    subgraph FEAT["特征融合与 Main KV 写入 (主模型 CUDA Graph 内)"]
-        F1["dflash_input_store\nFP32顺序归约 4 流 -> BF16 拼接\n[N, 3*5120]"]
-        F2["main_proj (15360->5120) + RMSNorm\n-> main_x"]
-        F3["main_kv_proj (5120->3*512)\n一次 GEMM 写入 3 层 SWA main_kv 槽位"]
-        T2 --> F1 --> F2 --> F3
+    subgraph FEAT["② 特征融合（在主模型 CUDA Graph 内）"]
+        direction LR
+        F1["拼接 3 层特征<br/>3 × 5120"] --> F2["main_proj → 5120"] --> F3["一次写入 3 层<br/>草稿 SWA KV"]:::mem
     end
 
-    subgraph DRAFT["DSpark Draft 网络 (3层纯 SWA, W=128, 128专家 Top-3)"]
-        D0["构造草稿输入块 [req_cnt, 5]\nslot 0 = 锚点 golden_token\nslot 1..4 = noise_token_id (128799)"]
-        D1["3层 DSparkBlock 并行前向\n(读 128 窗口 main_kv + 块内 5 token 双向注意力)"]
-        D2["共享 lm_head 一次算出基准 logits\n[req_cnt, 5, 129280]"]
-        D0 --> D1 --> D2
-        F3 -. "SWA 窗口历史 KV" .-> D1
+    subgraph DRAFT["③ DSpark 草稿生成"]
+        direction LR
+        D0["草稿块 5 槽<br/>锚点 + 4 个噪声 token"] --> D1["3 层 DSparkBlock<br/>并行前向"]:::engine --> D2["共享 LM Head"] --> D3["Markov 头 + 置信度<br/>串行 5 微步"]:::engine
     end
 
-    subgraph HEAD["半自回归 Markov 头与置信度估计 (串行 5 微步)"]
-        M0["for i in 0..4:\nmarkov_w1(prev_tid) -> e_i [req_cnt, 256]\nlogits_i += markov_w2(e_i)"]
-        M1["confidence_head_fused (FP32):\nc_i = sigmoid(([h_i; e_i] · w) / T_i)"]
-        M2["fused_sample (Gumbel/RNG):\n采样 draft_token_{i+1}, 记录 logprobs & c_i"]
-        M3["store_mtp_info 写入 MTPInfoPool (GPU)\n& Mapped Host Memory (CPU 零同步)"]
-        D2 --> M0 --> M1 --> M2 --> M0
-        M2 --> M3
+    subgraph SCHED["④ 置信度调度"]
+        direction LR
+        S1["CPU：按历史接受率<br/>选最优总验证长度"]:::engine --> S2["GPU：全局排名<br/>分给每个请求"]:::kernel
     end
 
-    subgraph SCHED["Confidence-Scheduled Verification (变长 MTP 双层调度)"]
-        S1["CPU Scheduler (mtp_varlen.hpp)\n读上一轮 N-2 accept_rates + _decode_perf_curve\n最大化 E[tokens] / (baseline + slope*G + sampler)\n选出最优 total_q (best_bsz)"]
-        S2["GPU TileLang (schedule_mtp_varlen.py)\nremap 散射 -> cumprod 前缀存活概率\n全局 Top-(total_q - n_seq) 排名\n写 seqlens_q / cu_seqlens_q / seqlens_q_cpu"]
-        M3 -. "上一轮置信度" .-> S1
-        S1 --> S2
+    subgraph VERIFY["⑤ 验证与提交"]
+        direction LR
+        V1["主干一次前向<br/>打包变长验证"]:::model --> V2["拒绝采样<br/>u < p / q"]:::key --> V3["提交接受的草稿<br/>+ 1 个新 Token"]
     end
 
-    subgraph VERIFY["验证、拒绝采样与回滚"]
-        V1["prepare_verification_input\n展开每请求采样参数 / golden / is_verify"]
-        V2["fused_sample (do_reject_sampling=True)\n接受条件 u < min(1, p(x)/q(x))\n否则从 norm(max(0, p-q)) 残差重采样"]
-        V3["get_accept_result\n前缀存活掩码 alive & is_verify & accept\n定位首个拒绝位 is_final + 回写 predicted_accept_rates"]
-        V4["提交 accepted_draft_tokens + 1 个新 Token\n(EOS 时提前截断)\n被拒 draft 的 SWA 槽位下轮自然覆盖"]
-        S2 --> V1 --> T3 --> V2 --> V3 --> V4
-    end
+    TARGET --> FEAT --> DRAFT --> SCHED --> VERIFY
+    VERIFY -.->|"新锚点 token 进入下一轮"| DRAFT
 
-    V4 -- "新 golden_token & last_valid_offset\n进入下一轮迭代" --> D0
-    V4 -. "更新 N-1/N-2 accept_rates" .-> S1
+    classDef model fill:#3b82f622,stroke:#3b82f6
+    classDef kernel fill:#a855f722,stroke:#a855f7
+    classDef mem fill:#10b98122,stroke:#10b981
+    classDef engine fill:#06b6d422,stroke:#06b6d4
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
 ```
 
 ### 图 10 架构解读

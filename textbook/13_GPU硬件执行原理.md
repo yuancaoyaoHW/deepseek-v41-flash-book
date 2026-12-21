@@ -73,59 +73,44 @@
 ```mermaid
 sequenceDiagram
     autonumber
-    participant HBM as "HBM3e / L2 Cache"
-    participant IDX as "Index/Sched Warp\n(WG1 Warp7 / CLC)"
-    participant TMA as "TMA Producer Warp\n(WG1 Warp5 / Warp11)"
-    participant MB as "mbarrier 环与\nNamedBarrier"
-    participant SMEM as "SMEM (<=227 KiB)\nraw_quant / SW128 Tile"
-    participant DEQ as "Dequant WG\n(WG2, 208 Reg)"
-    participant MMA as "MMA Warp\n(WG1 Warp4, tcgen05)"
-    participant TMEM as "TMEM (512 列/SM)\nO | Q | P"
-    participant CONS as "Consumer WG\n(WG0, 224 Reg)"
-    participant OUT as "HBM / NVLink /\nPDL 后继核"
+    participant HBM as HBM
+    participant TMA as TMA Warp
+    participant SMEM as SMEM
+    participant DEQ as WG2 反量化
+    participant MMA as MMA Warp
+    participant TMEM as TMEM
+    participant CONS as WG0 Softmax
 
-    Note over HBM,OUT: "阶段 0：初始化与前驱核重叠 (PDL)"
-    MMA->>TMEM: "Allocator1Sm().allocate(512)"
-    TMA->>MB: "bar_q_tma.expect_tx(MMA_M*D_Q*2)"
-    HBM-->>SMEM: "tma_Q_SW128 异步搬运 (EVICT_FIRST)"
-    SMEM-->>MB: "硬件完成字节计数 -> bar_q_tma 翻转"
-    MMA->>MB: "wait(bar_q_tma) + tcgen05_after_thread_sync()"
-    SMEM->>TMEM: "UTCCP 128dp256bit (Q -> TMEM[256..384])"
-    MMA->>MB: "umma_arrive_noelect(bar_q_utccp)"
-
-    Note over HBM,OUT: "阶段 1..k：稳态多级软件流水线 (NUM_BUFS=2, NUM_RAW_BARS=2)"
-    par "索引与 TMA 预取 (第 k+1 块)"
-        IDX->>MB: "int2 LDG + 除余页坐标 -> bar_valid_coord_ready[i]"
-        TMA->>MB: "wait(bar_raw_free[b]) / wait(bar_wg1_past_raw)"
-        HBM-->>SMEM: "tma_gather4 抓取 576B FP8 / 288B FP4 交错行"
-        SMEM-->>MB: "complete_tx::bytes -> bar_raw_ready[b]"
-    and "反量化流水 (第 k 块, 无 Bank Conflict)"
-        DEQ->>MB: "wait(bar_raw_ready[b]) & wait(bar_sv_done[b], phase^1)"
-        SMEM->>DEQ: "LDS.64(FP8) / LDS.32(FP4) + PRMT 取 scale"
-        DEQ->>SMEM: "cvt.rn.bf16x2 -> st.weak.shared.b128 (SW128)"
-        DEQ->>MB: "fence_view_async_shared + arrive(bar_quant_part_dequant_ready[b], bar_raw_free[b])"
-    and "Tensor Core 异步发射 (第 k 块, 单线程 elect)"
-        MMA->>MB: "wait(bar_quant_part_dequant_ready[b]) + tcgen05_after_thread_sync()"
-        TMEM->>MMA: "utcmma_ts: QK^T Dual-GEMM (A=TMEM[Q], B=SMEM[K])"
-        MMA-->>TMEM: "累加结果写入 TMEM[400..464] (P)"
-        MMA->>MB: "tcgen05.commit -> bar_qk_done[b]"
-    and "Softmax & Rescale & SV 发射 (第 k-1/k 块)"
-        CONS->>MB: "wait(bar_valid_coord_ready[i]) & wait(bar_qk_done[b])"
-        TMEM->>CONS: "tmem_ld 读 P -> mask + rowwise_max_buf"
-        CONS->>SMEM: "online softmax -> S (bf16x2) 写 s_p.s"
-        CONS->>MB: "arrive(bar_so_ready[b], bar_valid_coord_free[i])"
-        MMA->>MB: "wait(bar_so_ready[b])"
-        SMEM->>MMA: "utcmma_ss: SV (A=SMEM[S], B=SMEM[V]) -> TMEM[0..256] (O)"
-        MMA->>MB: "tcgen05.commit -> bar_sv_done[b]"
+    critical 阶段 0 · 初始化（PDL 重叠前驱核）
+        MMA->>TMEM: 分配 512 列
+        HBM-->>SMEM: TMA 搬运 Q
+        SMEM->>TMEM: UTCCP 写入 Q
     end
 
-    Note over HBM,OUT: "阶段 E：Epilogue 与 PDL 尾部重叠"
-    CONS->>MB: "wait(bar_sv_done[last]) + tcgen05_after_thread_sync()"
-    CONS->>OUT: "cudaTriggerProgrammaticLaunchCompletion() (提前拉起 Combine/后继核)"
-    TMEM->>CONS: "tmem_ld_32dp32bNx 读 O -> /li -> BF16/FP32"
-    CONS->>SMEM: "ST.128 写入 SW128 sO / stride=520 o_accum_buf"
-    SMEM-->>OUT: "tma_store (SM90_BULK_COPY_S2G / TMA) 异步落盘"
-    OUT->>OUT: "后继核执行 cudaGridDependencySynchronize() 后读取 (禁 __ldg)"
+    loop 阶段 1…k · 逐块稳态流水（2 级缓冲，mbarrier 握手）
+        par 预取第 k+1 块
+            TMA->>TMA: 换算页坐标
+            HBM-->>SMEM: gather4 抓 KV
+        and 反量化第 k 块
+            SMEM->>DEQ: 读 FP8 / FP4
+            DEQ->>SMEM: 写 BF16 Tile
+        and 第 k 块 QKᵀ
+            DEQ-->>MMA: 反量化完成
+            MMA->>TMEM: QKᵀ → P
+        and Softmax 与 SV
+            TMEM->>CONS: 读 P
+            CONS->>SMEM: 写 S
+            CONS-->>MMA: S 就绪
+            MMA->>TMEM: SV 累加到 O
+        end
+    end
+
+    critical 阶段 E · Epilogue（PDL 重叠后继核）
+        CONS->>HBM: 提前触发后继核
+        TMEM->>CONS: 读 O
+        CONS->>SMEM: 写输出 Tile
+        SMEM-->>HBM: TMA Store 写回
+    end
 ```
 
 ### 2.2 文字解读：为何 SM100 呈现“五流并发”？

@@ -39,101 +39,66 @@
 ### 2.1 图 1：DeepSeek-V4.1-Flash 整体架构图
 
 ```mermaid
-flowchart TD
-    subgraph IN["1. 多模态输入与预处理"]
-        TXT["文本 Token IDs: [B, S] (vocab=129280)"]
-        IMG["原始图像 RGB (min 544x544, max_image_tokens=1024)"]
+flowchart TB
+    subgraph IN["① 输入与嵌入"]
+        direction LR
+        TXT["文本 Token IDs"] --> TOK["ParallelEmbedding<br/>129,280 × 5120"]:::model --> MERGE["合并图像嵌入"] --> HC["扩展为 4 路残差流"]
+        IMGE["图像嵌入<br/>（见下图）"]:::muted --> MERGE
+        TXT --> NG["N-gram 哈希<br/>供 Engram 查表"]:::mem
     end
 
-    subgraph VIS["2. DeepSeek-ViT 与模态对齐 (独立于 LLM 主干)"]
-        PATCH["PatchEmbed 线性投影 (patch=14, 3x14x14 -> 1024)"]
-        VIT["32 层 DeepSeek-ViT (hidden=1024, heads=16, inter=2816, 2D-RoPE, RMSNorm, SwiGLU)"]
-        V_NORM["Final RMSNorm (1024)"]
-        UNSHUF["3x3 Pixel-Unshuffle / Unfold (1024x9 -> 9216)"]
-        ALIGN["2-Layer MLP Projector (9216 -> GELU -> 5120 -> 5120)"]
-        DELIM["特殊边界嵌入 (IMAGE_START / IMAGE_NEW_LINE / IMAGE_END)"]
+    subgraph ENC["② Causal Encoder · L0–L19 · Prefill 激活约 8B"]
+        direction LR
+        L01["L0–L1<br/>纯 SWA"]:::model --> G1["L2–L7<br/>CSA2 · m=2"]:::model --> G2["L8–L13<br/>CSA2 · m=2"]:::model --> G3["L14–L19<br/>CSA2 · m=2"]:::model
+        E0["Engram #0"]:::mem -.-> L01
+        E1["Engram #1"]:::mem -.-> G3
     end
 
-    subgraph EMB["3. 输入嵌入与条件记忆哈希"]
-        TOK_EMB["ParallelEmbedding (129280 x 5120, untied)"]
-        MERGE["merge_image_embeddings (按 token_types 覆写图像槽位)"]
-        NG_HASH["NgramHashState (2/3/4-gram x 8 heads = 24 cols, 忽略图像跨度)"]
-        HC_EXP["扩展至 4 路残差流: [B, S, hc_mult=4, dim=5120]"]
+    subgraph BRIDGE["③ CED 桥接"]
+        direction LR
+        H20["Encoder 输出 H_20"] --> DKV["L20 Global KV<br/>FP4 Main KV + Indexer K"]:::key --> CAND["候选池<br/>2048 块 × 8 = 16,384"]:::mem
+        H20 --> REP["Prefill：只重放<br/>最近 128 tok"]:::key
     end
 
-    subgraph ENC["4. Causal Encoder (L0..L19, 20 层, Prefill 激活 ~8B)"]
-        L01["L0..L1: 纯 SWA (window=128) + MoE(384+1, top-6)"]
-        ENG1["Engram 模块 #0 (插于 L1 前, 98.31B FP8 表, gate 屏蔽图像 token)"]
-        ENC_G1["L2..L7: CSA2(ratio=2) — L2 Full (KV+Idx 源) + L3..L7 Reuse"]
-        ENC_G2["L8..L13: CSA2(ratio=2) — L8 Full (KV+Idx 源) + L9..L13 Reuse"]
-        ENG14["Engram 模块 #1 (插于 L14 前, 98.31B FP8 表, gate 屏蔽图像 token)"]
-        ENC_G3["L14..L19: CSA2(ratio=2) — L14 Full (KV+Idx 源) + L15..L19 Reuse"]
+    subgraph DEC["④ Decoder · L20–L39 · Decode 激活约 16B"]
+        direction LR
+        D0["L20–L23<br/>Full + Reuse"]:::model --> D1["L24–L39<br/>4 组 Reindex + Reuse"]:::model
+        CP["在候选池内<br/>重选 Top-512"]:::muted -.-> D1
     end
 
-    subgraph BRIDGE["5. CED 桥接边界 (H_20 = Encoder 末层输出)"]
-        H20["Encoder 最终隐状态 H_20 (经 Single-Pass mHC 混合)"]
-        DEC_KV["投影 Decoder 全局 KV Cache (L20 Full, ratio=1, FP4 Main KV + Indexer K)"]
-        CAND_POOL["Hierarchical Sparse Indexer 候选池 (2048 blocks x 8 = 16384 位置)"]
-        BND_REP["Prefill: Decoder SWA Bounded Replay (仅最近 n_win=128 tokens)"]
+    subgraph OUT["⑤ 输出头"]
+        direction LR
+        COL["折叠 4 路残差流"] --> NORM["Final RMSNorm"] --> HEAD["LM Head<br/>5120 → 129,280"]:::model --> SAMP["采样"]
     end
 
-    subgraph DEC["6. Decoder (L20..L39, 20 层, Decode 累计激活 ~16B)"]
-        DEC_G0["L20..L23: CSA2(ratio=1) — L20 Full (KV+Idx+Candidate 源) + L21..L23 Reuse"]
-        DEC_G1["L24..L27: CSA2(ratio=1) — L24 Reindex (复用 L20 KV, 候选池内重选) + L25..L27 Reuse"]
-        DEC_G2["L28..L31: CSA2(ratio=1) — L28 Reindex + L29..L31 Reuse"]
-        DEC_G3["L32..L35: CSA2(ratio=1) — L32 Reindex + L33..L35 Reuse"]
-        DEC_G4["L36..L39: CSA2(ratio=1) — L36 Reindex + L37..L39 Reuse"]
+    IN --> ENC --> BRIDGE --> DEC --> OUT
+
+    classDef model fill:#3b82f622,stroke:#3b82f6
+    classDef mem fill:#10b98122,stroke:#10b981
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
+    classDef muted fill:#64748b14,stroke:#64748b,stroke-dasharray:4 3
+```
+
+视觉分支与 DSpark 草稿头（上图之外的两条旁路）：
+
+```mermaid
+
+flowchart TB
+    subgraph VIS["视觉分支 · DeepSeek-ViT（独立于 LLM 主干）"]
+        direction LR
+        IMG["图像 RGB"] --> PATCH["PatchEmbed<br/>patch = 14"] --> VIT["32 层 ViT<br/>hidden = 1024"]:::model --> UNSHUF["3×3 Pixel-Unshuffle"] --> PROJ["2 层 MLP<br/>→ 5120"]:::model
     end
 
-    subgraph MHC["横向贯穿: Single-Pass mHC (每层 2 次)"]
-        MHC_NOTE["hc_mult=4, Sinkhorn-Knopp 20 iters; A_{l-1} 移位消除读写依赖, 访存降至 (2n+2)d"]
+    subgraph DSP["DSpark 草稿头 · L40–L42"]
+        direction LR
+        TGT["取 L37–L39<br/>注意力输入"] --> DPROJ["main_proj<br/>15,360 → 5120"] --> DBLK["3 层 DSparkBlock<br/>纯 SWA + MoE Top-3"]:::engine --> DHEAD["Markov 头<br/>+ 置信度头"]:::engine --> DOUT["5 个草稿 Token<br/>交主模型验证"]:::key
     end
 
-    subgraph OUT["7. 主干输出头"]
-        HC_COL["末层 hc_pre 折叠 4 路残差流: [B, S, 4, 5120] -> [B, S, 5120]"]
-        F_NORM["Final RMSNorm (eps=1e-20)"]
-        LM_HEAD["ParallelHead / LM Head (5120 -> 129280, untied, fp32 logits)"]
-        SAMP["Gumbel-max Sampling -> output_ids"]
-    end
+    VIS ~~~ DSP
 
-    subgraph DSP["8. DSpark 投机解码草稿头 (L40..L42, 3 层, mtp.* 命名空间)"]
-        TGT["收集 Target 隐状态: L37, L38, L39 注意力输入均值 [B, S, 3x5120]"]
-        DPROJ["main_proj (15360 -> 5120) + main_norm + 共享 Token Embed (block_size=5)"]
-        DBLK["3 层 DSparkBlock (SWA-only, window=128, MoE: 128 routed + 1 shared, top-3)"]
-        DMKV["共享 LM Head + DSparkMarkovHead (rank=256) + DSparkConfidenceHead (5376 -> 1)"]
-        DVER["并行生成 5 个 draft tokens + 逐位接受概率 -> 主模型验证"]
-    end
-
-    TXT --> TOK_EMB
-    TXT --> NG_HASH
-    IMG --> PATCH --> VIT --> V_NORM --> UNSHUF --> ALIGN
-    ALIGN --> MERGE
-    DELIM --> MERGE
-    TOK_EMB --> MERGE --> HC_EXP
-
-    HC_EXP --> L01
-    NG_HASH --> ENG1
-    NG_HASH --> ENG14
-    L01 --> ENG1 --> ENC_G1 --> ENC_G2 --> ENG14 --> ENC_G3 --> H20
-
-    H20 --> DEC_KV
-    H20 --> BND_REP
-    DEC_KV --> CAND_POOL
-    DEC_KV --> DEC_G0
-    BND_REP --> DEC_G0
-    CAND_POOL -.->|"16384 候选位置掩码"| DEC_G1
-    CAND_POOL -.->|"16384 候选位置掩码"| DEC_G2
-    CAND_POOL -.->|"16384 候选位置掩码"| DEC_G3
-    CAND_POOL -.->|"16384 候选位置掩码"| DEC_G4
-    DEC_G0 --> DEC_G1 --> DEC_G2 --> DEC_G3 --> DEC_G4
-
-    DEC_G4 --> HC_COL --> F_NORM --> LM_HEAD --> SAMP
-    DEC_G4 -.->|"提取 L37/38/39 attn 输入"| TGT
-    SAMP -.-> DPROJ
-    TGT --> DPROJ --> DBLK --> DMKV --> DVER
-
-    MHC -.-> ENC
-    MHC -.-> DEC
+    classDef model fill:#3b82f622,stroke:#3b82f6
+    classDef engine fill:#06b6d422,stroke:#06b6d4
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
 ```
 
 ### 2.2 逐层拓扑展开与文字解读

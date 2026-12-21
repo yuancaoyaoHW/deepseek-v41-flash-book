@@ -25,7 +25,8 @@
   let activeView = { type: "chapter", id: DATA.chapters[0]?.id };
   let activeEv = new Set(["A", "B", "C", "D", "U"]);
   let dimUnmatchedEv = false;
-  let lbState = { scale: 1, tx: 0, ty: 0, dragging: false, sx: 0, sy: 0, svgText: "" };
+  let lbState = { scale: 1, tx: 0, ty: 0, w: 0, h: 0, svgText: "" };
+  let renderSeq = 0;
   let toastTimer = null;
   let scrollRafPending = false;
 
@@ -58,6 +59,7 @@
       $("#sidebar-backdrop")?.classList.toggle("hidden", !opening);
     } else {
       ws.classList.toggle("sidebar-collapsed");
+      setTimeout(refitAllMermaid, 250);
     }
   }
 
@@ -113,21 +115,88 @@
     if (window.mermaid) {
       mermaid.initialize({
         startOnLoad: false,
-        theme: theme === "light" ? "default" : "dark",
+        theme: "base",
         securityLevel: "loose",
-        flowchart: { htmlLabels: true, curve: "basis" },
-        sequence: { useMaxWidth: true },
-        themeVariables: theme === "light" ? {} : {
-          primaryColor: "#1f2b3d",
-          primaryTextColor: "#e6edf3",
-          primaryBorderColor: "#58a6ff",
-          lineColor: "#7d8fa8",
-          secondaryColor: "#182230",
-          tertiaryColor: "#131922",
-        },
+        flowchart: { htmlLabels: true, curve: "basis", nodeSpacing: 36, rankSpacing: 48, padding: 12, useMaxWidth: false },
+        sequence: { useMaxWidth: false, mirrorActors: false, width: 112, actorMargin: 28, boxMargin: 8, messageMargin: 32, noteMargin: 10 },
+        xyChart: { useMaxWidth: false },
+        themeVariables: MERMAID_THEME_VARS[theme === "light" ? "light" : "dark"],
       });
     }
   }
+
+  // Mermaid measures label text with this font list, so it must be literal (no CSS var()).
+  const MERMAID_FONT = '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif';
+  const MERMAID_THEME_VARS = {
+    dark: {
+      darkMode: true,
+      fontFamily: MERMAID_FONT,
+      fontSize: "14px",
+      background: "#131922",
+      primaryColor: "#1b2636",
+      primaryBorderColor: "#3d5a80",
+      primaryTextColor: "#e6edf3",
+      secondaryColor: "#1a2230",
+      tertiaryColor: "#161d27",
+      textColor: "#c9d4e2",
+      nodeTextColor: "#e6edf3",
+      lineColor: "#6e819b",
+      clusterBkg: "#161e2a",
+      clusterBorder: "#2c3b50",
+      titleColor: "#9fb3cc",
+      edgeLabelBackground: "#131922",
+      actorBkg: "#1b2636",
+      actorBorder: "#3d5a80",
+      actorTextColor: "#e6edf3",
+      actorLineColor: "#3a4a60",
+      signalColor: "#9fb3cc",
+      signalTextColor: "#e6edf3",
+      labelBoxBkgColor: "#1b2636",
+      labelBoxBorderColor: "#3d5a80",
+      labelTextColor: "#e6edf3",
+      loopTextColor: "#c9d4e2",
+      noteBkgColor: "#2a2616",
+      noteBorderColor: "#7a6a2f",
+      noteTextColor: "#e6dcb8",
+      activationBkgColor: "#22324a",
+      activationBorderColor: "#58a6ff",
+      xyChart: { backgroundColor: "#131922", titleColor: "#e6edf3", xAxisLabelColor: "#c9d4e2", yAxisLabelColor: "#c9d4e2", xAxisTitleColor: "#c9d4e2", yAxisTitleColor: "#c9d4e2", xAxisLineColor: "#3a4a60", yAxisLineColor: "#3a4a60", xAxisTickColor: "#3a4a60", yAxisTickColor: "#3a4a60", plotColorPalette: "#58a6ff, #f0883e, #3fb950, #d2a8ff" },
+    },
+    light: {
+      darkMode: false,
+      fontFamily: MERMAID_FONT,
+      fontSize: "14px",
+      background: "#ffffff",
+      primaryColor: "#eef4fb",
+      primaryBorderColor: "#8aa6c8",
+      primaryTextColor: "#1f2328",
+      secondaryColor: "#f3f6f9",
+      tertiaryColor: "#ffffff",
+      textColor: "#1f2328",
+      nodeTextColor: "#1f2328",
+      lineColor: "#8c959f",
+      clusterBkg: "#f6f8fa",
+      clusterBorder: "#d0d7de",
+      titleColor: "#57606a",
+      edgeLabelBackground: "#ffffff",
+      actorBkg: "#eef4fb",
+      actorBorder: "#8aa6c8",
+      actorTextColor: "#1f2328",
+      actorLineColor: "#c4ccd5",
+      signalColor: "#57606a",
+      signalTextColor: "#1f2328",
+      labelBoxBkgColor: "#eef4fb",
+      labelBoxBorderColor: "#8aa6c8",
+      labelTextColor: "#1f2328",
+      loopTextColor: "#57606a",
+      noteBkgColor: "#fff8c5",
+      noteBorderColor: "#d4a72c",
+      noteTextColor: "#3b2e00",
+      activationBkgColor: "#ddeaf8",
+      activationBorderColor: "#0969da",
+      xyChart: { backgroundColor: "#ffffff", plotColorPalette: "#0969da, #bc4c00, #1a7f37, #8250df" },
+    },
+  };
 
   // ---------- Markdown + Safe Math Protection ----------
   function protectMathAndRenderMarkdown(md) {
@@ -195,10 +264,14 @@
         mermaidSources.push({ id: mid, src: text });
         return `<div class="mermaid-card" data-mid="${mid}">
           <div class="mermaid-toolbar">
-            <span>Mermaid 架构图 #${mermaidCounter}（点击放大 / 拖拽缩放 / 导出 SVG）</span>
-            <button class="code-btn" data-open-lb="${mid}">⤢ 全屏查看</button>
+            <span>架构图 #${mermaidCounter}<span class="mermaid-hint"></span></span>
+            <div class="code-actions">
+              <button class="code-btn" data-mermaid-fold="${mid}" hidden>展开全图</button>
+              <button class="code-btn" data-open-lb="${mid}">⤢ 全屏查看</button>
+            </div>
           </div>
-          <div class="mermaid-container" id="${mid}" data-open-lb="${mid}"></div>
+          <div class="mermaid-container" id="${mid}"></div>
+          <button class="mermaid-expand" data-mermaid-fold="${mid}" hidden>展开全图 ↓</button>
         </div>`;
       }
       const isAsciiBox = /[┌└│├┼═]/.test(text) || /\+-{3,}\+/.test(text);
@@ -387,14 +460,18 @@
 
     // Render Mermaid diagrams
     if (window.mermaid && mermaidSources.length > 0) {
+      const seq = renderSeq;
       for (const item of mermaidSources) {
+        if (seq !== renderSeq) return;
         const el = document.getElementById(item.id);
         if (!el) continue;
         try {
           const renderId = `svg-${item.id}-${Date.now()}`;
           const { svg } = await mermaid.render(renderId, item.src);
+          if (seq !== renderSeq) return;
           el.innerHTML = svg;
           el.dataset.svg = svg;
+          fitMermaid(el);
         } catch (err) {
           el.innerHTML = `<div class="mermaid-error">Mermaid 渲染失败:\n${escapeHtml(String(err))}\n\n${escapeHtml(item.src)}</div>`;
         }
@@ -407,7 +484,54 @@
           }
         });
       });
+      container.querySelectorAll("[data-mermaid-fold]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const card = btn.closest(".mermaid-card");
+          const collapsed = card.classList.toggle("collapsed");
+          card.querySelectorAll("[data-mermaid-fold]").forEach((b) => {
+            b.textContent = collapsed ? (b.classList.contains("mermaid-expand") ? "展开全图 ↓" : "展开全图") : "收起";
+          });
+          card.querySelector(".mermaid-expand").hidden = !collapsed;
+          if (collapsed) card.scrollIntoView({ block: "nearest" });
+        });
+      });
     }
+  }
+
+  // Keep diagram text legible: never shrink below MERMAID_MIN_SCALE (scroll horizontally instead),
+  // and fold diagrams taller than MERMAID_FOLD_HEIGHT behind an expand button.
+  const MERMAID_MIN_SCALE = 0.85;
+  const MERMAID_FOLD_HEIGHT = 1500;
+
+  function fitMermaid(el) {
+    const svg = el.querySelector("svg");
+    const vb = svg?.viewBox?.baseVal;
+    if (!vb || !vb.width) return;
+    const style = getComputedStyle(el);
+    const avail = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    if (avail <= 0) return;
+    const scale = Math.min(1, Math.max(MERMAID_MIN_SCALE, avail / vb.width));
+    svg.removeAttribute("width");
+    svg.removeAttribute("height");
+    svg.style.maxWidth = "none";
+    svg.style.width = `${Math.round(vb.width * scale)}px`;
+    svg.style.height = `${Math.round(vb.height * scale)}px`;
+    const wide = vb.width * scale > avail + 1;
+    el.classList.toggle("is-wide", wide);
+
+    const card = el.closest(".mermaid-card");
+    const hint = card.querySelector(".mermaid-hint");
+    if (hint) hint.textContent = wide ? " · 可左右滑动" : "";
+    if (!card.dataset.foldInit) {
+      card.dataset.foldInit = "1";
+      const tall = vb.height * scale > MERMAID_FOLD_HEIGHT;
+      card.classList.toggle("collapsed", tall);
+      card.querySelectorAll("[data-mermaid-fold]").forEach((b) => { b.hidden = !tall; });
+    }
+  }
+
+  function refitAllMermaid() {
+    $$("#markdown-body .mermaid-container").forEach(fitMermaid);
   }
 
   function applyEvidenceFilter() {
@@ -521,6 +645,7 @@
       setChapterRead(cid, !readSet.has(cid));
     });
 
+    renderSeq++;
     const { html, mermaidSources } = protectMathAndRenderMarkdown(ch.markdown);
     const body = $("#markdown-body");
     body.innerHTML = html;
@@ -546,50 +671,126 @@
   }
 
   // ---------- Lightbox ----------
+  const LB_MIN_SCALE = 0.1;
+  const LB_MAX_SCALE = 6;
+
   function openLightbox(svgText, title) {
-    lbState = { scale: 1, tx: 0, ty: 0, dragging: false, sx: 0, sy: 0, svgText };
     $("#lightbox-title").textContent = title;
     const stage = $("#lightbox-stage");
     stage.innerHTML = svgText;
     const svg = stage.querySelector("svg");
+    const vb = svg?.viewBox?.baseVal;
+    lbState = { scale: 1, tx: 0, ty: 0, w: vb?.width || 800, h: vb?.height || 600, svgText };
     if (svg) {
+      svg.removeAttribute("width");
+      svg.removeAttribute("height");
       svg.style.maxWidth = "none";
       svg.style.maxHeight = "none";
+      svg.style.width = `${lbState.w}px`;
+      svg.style.height = `${lbState.h}px`;
     }
-    updateLbTransform();
     $("#lightbox-modal").classList.remove("hidden");
+    fitLightbox();
   }
+
+  // Fit the whole diagram when that keeps text readable; otherwise fit width and start from the top.
+  function fitLightbox() {
+    const canvas = $("#lightbox-canvas");
+    const cw = canvas.clientWidth, ch = canvas.clientHeight, pad = 24;
+    const fitAll = Math.min((cw - pad * 2) / lbState.w, (ch - pad * 2) / lbState.h);
+    const fitWidth = Math.min(1.5, (cw - pad * 2) / lbState.w);
+    const s = fitAll >= 0.6 ? Math.min(1.5, fitAll) : fitWidth;
+    lbState.scale = Math.max(LB_MIN_SCALE, s);
+    lbState.tx = (cw - lbState.w * lbState.scale) / 2;
+    const contentH = lbState.h * lbState.scale;
+    lbState.ty = contentH <= ch - pad * 2 ? (ch - contentH) / 2 : pad;
+    updateLbTransform();
+  }
+
   function updateLbTransform() {
     $("#lightbox-stage").style.transform = `translate(${lbState.tx}px, ${lbState.ty}px) scale(${lbState.scale})`;
   }
+
+  function zoomLightboxAt(factor, cx, cy) {
+    const next = Math.max(LB_MIN_SCALE, Math.min(LB_MAX_SCALE, lbState.scale * factor));
+    const k = next / lbState.scale;
+    lbState.tx = cx - (cx - lbState.tx) * k;
+    lbState.ty = cy - (cy - lbState.ty) * k;
+    lbState.scale = next;
+    updateLbTransform();
+  }
+
+  function zoomLightboxCenter(factor) {
+    const canvas = $("#lightbox-canvas");
+    zoomLightboxAt(factor, canvas.clientWidth / 2, canvas.clientHeight / 2);
+  }
+
+  function exportLightboxSvg() {
+    const svg = $("#lightbox-stage svg");
+    if (!svg) return;
+    const clone = svg.cloneNode(true);
+    clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    clone.setAttribute("width", String(Math.ceil(lbState.w)));
+    clone.setAttribute("height", String(Math.ceil(lbState.h)));
+    clone.style.width = "";
+    clone.style.height = "";
+    clone.style.backgroundColor = getComputedStyle($("#lightbox-canvas")).backgroundColor;
+    const blob = new Blob([new XMLSerializer().serializeToString(clone)], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "deepseek-v41-diagram.svg"; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   function wireLightbox() {
     const canvas = $("#lightbox-canvas");
-    $("#lb-close").addEventListener("click", () => $("#lightbox-modal").classList.add("hidden"));
-    $("#lightbox-backdrop").addEventListener("click", () => $("#lightbox-modal").classList.add("hidden"));
-    $("#lb-zoom-in").addEventListener("click", () => { lbState.scale = Math.min(6, lbState.scale * 1.25); updateLbTransform(); });
-    $("#lb-zoom-out").addEventListener("click", () => { lbState.scale = Math.max(0.2, lbState.scale / 1.25); updateLbTransform(); });
-    $("#lb-reset").addEventListener("click", () => { lbState.scale = 1; lbState.tx = 0; lbState.ty = 0; updateLbTransform(); });
-    $("#lb-export").addEventListener("click", () => {
-      const blob = new Blob([lbState.svgText], { type: "image/svg+xml;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url; a.download = "deepseek-v41-diagram.svg"; a.click();
-      URL.revokeObjectURL(url);
-    });
+    const close = () => $("#lightbox-modal").classList.add("hidden");
+    $("#lb-close").addEventListener("click", close);
+    $("#lightbox-backdrop").addEventListener("click", close);
+    $("#lb-zoom-in").addEventListener("click", () => zoomLightboxCenter(1.25));
+    $("#lb-zoom-out").addEventListener("click", () => zoomLightboxCenter(1 / 1.25));
+    $("#lb-reset").addEventListener("click", fitLightbox);
+    $("#lb-export").addEventListener("click", exportLightboxSvg);
     canvas.addEventListener("wheel", (e) => {
       e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      lbState.scale = Math.max(0.2, Math.min(6, lbState.scale * factor));
-      updateLbTransform();
+      const r = canvas.getBoundingClientRect();
+      zoomLightboxAt(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top);
     }, { passive: false });
-    canvas.addEventListener("mousedown", (e) => { lbState.dragging = true; lbState.sx = e.clientX - lbState.tx; lbState.sy = e.clientY - lbState.ty; });
-    window.addEventListener("mousemove", (e) => {
-      if (!lbState.dragging) return;
-      lbState.tx = e.clientX - lbState.sx;
-      lbState.ty = e.clientY - lbState.sy;
-      updateLbTransform();
+
+    // Pointer events cover mouse drag, one-finger pan and two-finger pinch.
+    const pointers = new Map();
+    let pinchDist = 0;
+    canvas.addEventListener("pointerdown", (e) => {
+      canvas.setPointerCapture(e.pointerId);
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size === 2) {
+        const [a, b] = [...pointers.values()];
+        pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+      }
     });
-    window.addEventListener("mouseup", () => { lbState.dragging = false; });
+    canvas.addEventListener("pointermove", (e) => {
+      const prev = pointers.get(e.pointerId);
+      if (!prev) return;
+      const cur = { x: e.clientX, y: e.clientY };
+      pointers.set(e.pointerId, cur);
+      if (pointers.size === 1) {
+        lbState.tx += cur.x - prev.x;
+        lbState.ty += cur.y - prev.y;
+        updateLbTransform();
+      } else if (pointers.size === 2) {
+        const [a, b] = [...pointers.values()];
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        const r = canvas.getBoundingClientRect();
+        if (pinchDist > 0) zoomLightboxAt(dist / pinchDist, (a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top);
+        pinchDist = dist;
+      }
+    });
+    const release = (e) => {
+      pointers.delete(e.pointerId);
+      if (pointers.size < 2) pinchDist = 0;
+    };
+    canvas.addEventListener("pointerup", release);
+    canvas.addEventListener("pointercancel", release);
   }
 
   // ---------- Search Modal ----------
@@ -1045,8 +1246,11 @@
     });
 
     window.addEventListener("hashchange", handleRouteFromHash);
+    let refitTimer = null;
     window.addEventListener("resize", () => {
       if (!isMobileViewport()) closeMobileSidebar();
+      clearTimeout(refitTimer);
+      refitTimer = setTimeout(refitAllMermaid, 150);
     });
 
     handleRouteFromHash();

@@ -82,37 +82,33 @@
 DeepSeek-V4.1-Flash 主干共 `num_hidden_layers = 40` 层 `[A]`（[`config.json#L27`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/config.json#L27)），划分为前 20 层 **Causal Encoder（L00–L19）** 与后 20 层 **Decoder（L20–L39）** `[B]`（Sec. 4.2.1, p.21–22）。
 
 ```mermaid
-flowchart TD
-    IN["Prompt Tokens x[0..N-1]"] --> EMB["Embedding + Engram (L01, L14) + mHC (hc_mult=4)"]
-    EMB --> ENC_SWA["Encoder Pure SWA: L00-L01 (compress_ratio=0, W=128)"]
-    ENC_SWA --> ENC_G1["Encoder Group 1: L02(Full) + L03-L07(Reuse) (m=2)"]
-    ENC_G1 --> ENC_G2["Encoder Group 2: L08(Full) + L09-L13(Reuse) (m=2)"]
-    ENC_G2 --> ENC_G3["Encoder Group 3: L14(Full) + L15-L19(Reuse) (m=2)"]
-
-    ENC_G1 -. "写入 Global KV (m=2, FP4 E2M1+E4M3/16)" .-> GKV["Global KV Cache (HBM + 3FS, 890 B/tok)"]
-    ENC_G2 -. "写入 Global KV (m=2)" .-> GKV
-    ENC_G3 -. "写入 Global KV (m=2)" .-> GKV
-    ENC_SWA -. "SWA State (528 B/tok, DRAM 短期池)" .-> ESWA["Encoder SWA Cache (L00-L19, 134 tok/seq)"]
-    ENC_G3 -. "SWA State (仅 L00-L19 落盘 DRAM)" .-> ESWA
-
-    ENC_G3 --> HL2["Encoder 末层隐藏状态 H_{L/2} (Layer 19 输出)"]
-
-    subgraph DEC_PATH["Decoder 阶段 (L20-L39, m=1, 激活 8B)"]
-        direction TB
-        FULL_KV["Full 分支 (所有 Prompt Tokens 0..N-1): _store_yoco_full_kv()"]
-        HL2 --> FULL_KV
-        FULL_KV --> L20_KV["L20 投影 Global KV (m=1) & Indexer K (MXFP4)"]
-        L20_KV -. "写入 Global KV (m=1, 356 B/tok)" .-> GKV
-
-        TRUNC["YoCo 边界截断 (compact 模式, keep_tokens=140)"]
-        HL2 --> TRUNC
-        TRUNC --> SKIP["前 N - 140 个 Prompt Tokens 直接跳过完整 Decoder 层!"]
-        TRUNC --> REPLAY["末尾 140 Tokens (覆盖 W=128 + 回退余量) 进入 SWA Bounded Replay"]
-        REPLAY --> DEC_G1["Decoder Group 1: L20(Full, CandSrc) + L21-L23(Reuse)"]
-        DEC_G1 --> DEC_G2["Decoder Group 2-5: L24/28/32/36(Reindex, UsesCand) + 各3 Reuse"]
-        DEC_G2 --> DSWA["Decoder SWA Cache (仅 Decode 用, 不入持久化存储)"]
-        DEC_G2 --> HEAD["Norm + LM Head (采样首 Token)"]
+flowchart TB
+    subgraph ENC["Encoder · L0–L19 · m=2"]
+        direction LR
+        IN["Prompt Tokens<br/>0 … N−1"] --> EMB["Embedding<br/>+ Engram + mHC"] --> SWA["L0–L1<br/>纯 SWA"]:::model --> EG["L2–L19<br/>3 组 Full + Reuse"]:::model --> H["Encoder 末层<br/>隐状态 H"]
     end
+
+    subgraph DECP["Decoder · L20–L39 · m=1 · 激活约 8B"]
+        direction LR
+        FULL["Full 分支<br/>全部 Prompt Token"] --> L20["L20 投影<br/>Global KV + Indexer K"]:::mem
+        TRUNC["YoCo 截断<br/>keep_tokens = 140"] --> SKIP["前 N−140 个 Token<br/>直接跳过 Decoder"]:::muted
+        TRUNC --> REP["末尾 140 Token<br/>SWA Bounded Replay"]:::key --> DG["L20–L39<br/>Full / Reindex / Reuse"]:::model --> HEAD["Norm + LM Head<br/>采样首 Token"]
+    end
+
+    subgraph CACHE["缓存去向"]
+        direction LR
+        GKV["Global KV Cache<br/>890 B/tok · HBM + 3FS"]:::mem
+        ESWA["Encoder SWA 状态<br/>134 tok/seq · DRAM"]:::mem
+        DSWA["Decoder SWA<br/>仅 Decode 用，不持久化"]:::muted
+    end
+
+    ENC -->|"H 同时送入两条分支"| DECP
+    DECP -.->|"Encoder 写入 m=2 KV 与 SWA 状态，L20 写入 m=1 KV"| CACHE
+
+    classDef model fill:#3b82f622,stroke:#3b82f6
+    classDef mem fill:#10b98122,stroke:#10b981
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
+    classDef muted fill:#64748b14,stroke:#64748b,stroke-dasharray:4 3
 ```
 
 **文字解读**：
@@ -132,56 +128,31 @@ flowchart TD
 CSA2 将 **KV 共享（`kv_source_layer_ids=[2, 8, 14, 20]`）** 与 **Top-K 索引复用（`index_source_layer_ids=[2, 8, 14, 20, 24, 28, 32, 36]`）** 解耦，静态赋予每一层 **Full / Reindex / Reuse** 三种模式之一 `[B]`（Fig. 4, p.10; Sec. 2.3.1, p.10–11）、`[A]`（[`config.json#L106-L127`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/config.json#L106-L127)）。
 
 ```mermaid
-flowchart LR
-    subgraph FULL["Full Mode (L02, L08, L14, L20)"]
-        direction TB
-        F_X["输入 hidden x (L20 取自 H_{L/2})"] --> F_COMP["Compressor (L02/08/14: m=2 门控池化; L20: m=1 线性投影) + RMSNorm(512)"]
-        F_COMP --> F_PRE["Pre-RoPE Latent (512维)"]
-        F_PRE --> F_IK["wk(512->128) + k_norm + RoPE(64) + MXFP4量化 (68 B/entry)"]
-        F_PRE --> F_ROPE["RoPE(64) + FP4 E2M1/E4M3-16 量化 (288 B/entry)"]
-        F_X --> F_Q["wq_a(5120->1280) + q_norm + wq_b(1280->64x512) + RoPE(64)"]
-        F_Q -. "qr(1280)" .-> F_IQ["Indexer wq_b(1280->32x128) + RoPE(64) + MXFP4"]
-        F_X --> F_IW["weights_proj(5120->32)"]
-        F_IQ --> F_IDX["Lightning Indexer (全范围 ReLU加权打分) -> Top-512 Indices"]
-        F_IK --> F_IDX
-        F_IW --> F_IDX
-        F_IDX --> F_CAND["仅 L20: 块内 max 聚合 (block_size=8), Top-2048 块 = 16,384 候选位置"]
-        F_X --> F_SWA["wkv(5120->512) + kv_norm + RoPE(64) + MXFP8 (528 B/tok, W=128)"]
-        F_SWA --> F_ATTN["Core Sparse Attn (64 heads, d=512, W=128 + Top-512, attn_sink)"]
-        F_ROPE --> F_ATTN
-        F_IDX --> F_ATTN
-        F_Q --> F_ATTN
-        F_ATTN --> F_OUT["逆 RoPE(64) + 分组 wo_a (8 groups: 4096->1024) + wo_b (8192->5120)"]
+flowchart TB
+    subgraph FULL["Full 模式 · L2 / L8 / L14 / L20 · 自建 KV 与索引"]
+        direction LR
+        FCOMP["Compressor<br/>512 维 latent"] --> FKV["Main KV（FP4）<br/>+ Indexer K"]:::mem --> FIDX["Lightning Indexer<br/>全范围选 Top-512"]:::key --> FATT["Sparse Attention<br/>SWA 128 + Top-512"]
+        FQ["Q 投影 + RoPE"] --> FIDX
+        FIDX -.-> FCAND["仅 L20：候选池<br/>16,384 个位置"]:::mem
     end
 
-    subgraph REINDEX["Reindex Mode (L24, L28, L32, L36)"]
-        direction TB
-        R_X["当前层 hidden x"] --> R_Q["自算 Main Q (64x512) & SWA KV (W=128, MXFP8)"]
-        R_X --> R_IQ["自算 Indexer Q (32x128, MXFP4) & weights_proj (32)"]
-        R_SRC_IK["复用 L20 的 Indexer K (MXFP4)"] --> R_IDX["仅在 L20 候选池 (<=16,384 位置) 内打分 -> 新 Top-512 Indices"]
-        R_CAND["复用 L20 候选块索引 (2048 x 8)"] --> R_IDX
-        R_IQ --> R_IDX
-        R_SRC_MKV["复用 L20 的 Main KV (FP4)"] --> R_ATTN["Core Sparse Attn (W=128 + 新 Top-512)"]
-        R_Q --> R_ATTN
-        R_IDX --> R_ATTN
-        R_ATTN --> R_OUT["逆 RoPE + 分组 wo_a / wo_b"]
+    subgraph REINDEX["Reindex 模式 · L24 / L28 / L32 / L36 · 复用 L20 KV，重选索引"]
+        direction LR
+        RQ["自算 Q<br/>与 SWA KV"] --> RIDX["在候选池内<br/>重选 Top-512"]:::key --> RATT["Sparse Attention"]
+        RSRC["复用 L20：Main KV<br/>Indexer K · 候选池"]:::muted --> RIDX
     end
 
-    subgraph REUSE["Reuse Mode (其余 30 个 CSA2 层)"]
-        direction TB
-        U_X["当前层 hidden x"] --> U_Q["自算 Main Q (64x512) & SWA KV (W=128, MXFP8)"]
-        U_SRC_MKV["复用最近 Full 层 Main KV (FP4)"] --> U_ATTN["Core Sparse Attn (W=128 + 复用 Top-512)"]
-        U_SRC_IDX["复用最近 Full/Reindex 层 Top-512 Indices"] --> U_ATTN
-        U_Q --> U_ATTN
-        U_ATTN --> U_OUT["逆 RoPE + 分组 wo_a / wo_b (Prefill 15 / Decode 11 Kernels)"]
+    subgraph REUSE["Reuse 模式 · 其余 30 层 · KV 与索引都复用"]
+        direction LR
+        UQ["自算 Q<br/>与 SWA KV"] --> UATT["Sparse Attention"]
+        USRC["复用最近 Full 层 KV<br/>+ 最近一次 Top-512"]:::muted --> UATT
     end
 
-    F_ROPE -. "shared_attn.compress_kv" .-> R_SRC_MKV
-    F_ROPE -. "shared_attn.compress_kv" .-> U_SRC_MKV
-    F_IK -. "shared_attn.index_k" .-> R_SRC_IK
-    F_CAND -. "shared_attn.candidates" .-> R_CAND
-    F_IDX -. "shared_attn.topk_idxs" .-> U_SRC_IDX
-    R_IDX -. "shared_attn.topk_idxs" .-> U_SRC_IDX
+    FULL -.->|"shared_attn：KV / Indexer K / 候选池"| REINDEX -.->|"shared_attn：Top-512"| REUSE
+
+    classDef mem fill:#10b98122,stroke:#10b981
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
+    classDef muted fill:#64748b14,stroke:#64748b,stroke-dasharray:4 3
 ```
 
 **关键参数核对（全部来自 `config.json` `[A]`）**：

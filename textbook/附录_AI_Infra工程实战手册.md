@@ -21,43 +21,34 @@
 ### 1.2 全角色学习路径总图（Mermaid）
 
 ```mermaid
-flowchart TD
-    START["第 00 章: 总览与参数账本 (./00_总览与技术地图.md)"]
-    MODEL["模型底座速通: CED/CSA2 · MoE · Engram/mHC · DSpark (01-05)"]
+flowchart TB
+    START["第 00 章<br/>总览与参数账本"]:::key --> MODEL["模型底座速通 · 01–05<br/>CED / CSA2 · MoE · Engram / mHC · DSpark"]:::model
 
-    subgraph RA["角色 A: 推理引擎与调度工程师"]
-        A1["7d: llm_engine.py + scheduler.hpp + zos.cpp"]
-        A2["7d: cuda_graph_runner 三段图 + block_manager.hpp"]
-        A3["30d: prepare_sample.cpp + mtp_varlen.hpp + yoco.py"]
+    subgraph RA["A · 推理引擎与调度"]
+        direction TB
+        A1["7 天<br/>llm_engine.py · scheduler.hpp · zos.cpp"] --> A2["7 天<br/>三段 CUDA Graph · block_manager.hpp"] --> A3["30 天<br/>prepare_sample.cpp · mtp_varlen.hpp · yoco.py"]
     end
 
-    subgraph RB["角色 B: GPU Kernel 与 PTX 工程师"]
-        B1["7d: FlashMLA head64/kernel.cuh + dequant_utils.cuh"]
-        B2["7d: DeepGEMM sm100_fp8_fp4_mega_moe + tcgen05.cuh"]
-        B3["30d: DeepSelect common_parts.cuh + TileKernels/tilelang + DeepJIT"]
+    subgraph RB["B · GPU Kernel 与 PTX"]
+        direction TB
+        B1["7 天<br/>FlashMLA head64 · dequant_utils.cuh"] --> B2["7 天<br/>DeepGEMM Mega-MoE · tcgen05.cuh"] --> B3["30 天<br/>DeepSelect · TileKernels · DeepJIT"]
     end
 
-    subgraph RC["角色 C: 分布式通信与存储架构师"]
-        C1["7d: DeepEP V2.6 dispatch/combine + hybrid_dispatch.cuh"]
-        C2["7d: engram_fetch.cuh + DeepEP-Ascend + EPLB/LPLB"]
-        C3["30d: deep_cluster + 3FS vnext ChunkEngine/gc_worker"]
+    subgraph RC["C · 分布式通信与存储"]
+        direction TB
+        C1["7 天<br/>DeepEP V2.6 dispatch / combine"] --> C2["7 天<br/>engram_fetch.cuh · EPLB / LPLB"] --> C3["30 天<br/>deep_cluster · 3FS ChunkEngine"]
     end
 
-    ENV["§3 全量 62 个 DEEPINFER_* 环境变量速查"]
-    QUIZ["§4 12 道硬核 AI Infra 推演题 (含源码锚点+数学推导)"]
-    CAP["全栈打通: 15 Benchmark · 16 演进对比 · 17 源码索引"]
+    MODEL --> RA
+    MODEL --> RB
+    MODEL --> RC
+    RA --> ENV["§3 · 62 个 DEEPINFER_* 环境变量"]
+    RB --> ENV
+    RC --> ENV
+    ENV --> QUIZ["§4 · 12 道 AI Infra 推演题"] --> CAP["全栈打通<br/>15 Benchmark · 16 演进 · 17 源码索引"]:::key
 
-    START --> MODEL
-    MODEL --> A1
-    MODEL --> B1
-    MODEL --> C1
-    A1 --> A2 --> A3
-    B1 --> B2 --> B3
-    C1 --> C2 --> C3
-    A3 --> ENV
-    B3 --> ENV
-    C3 --> ENV
-    ENV --> QUIZ --> CAP
+    classDef model fill:#3b82f622,stroke:#3b82f6
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
 ```
 
 ### 1.3 全书 00–17 章跨章速查索引

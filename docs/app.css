@@ -494,6 +494,7 @@ a:hover { text-decoration: underline; }
 
 /* Mermaid Cards */
 .mermaid-card {
+  position: relative;
   margin: 18px 0;
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -510,13 +511,29 @@ a:hover { text-decoration: underline; }
   color: var(--text-muted);
 }
 .mermaid-container {
-  padding: 16px;
+  padding: 20px 16px;
   overflow-x: auto;
-  text-align: center;
-  cursor: zoom-in;
+  overflow-y: hidden;
   background: var(--bg-elev);
 }
-.mermaid-container svg { max-width: 100%; height: auto; }
+.mermaid-container svg { display: block; margin: 0 auto; }
+.mermaid-container.is-wide svg { margin: 0; }
+.mermaid-hint { color: var(--text-dim); }
+.mermaid-card.collapsed .mermaid-container { max-height: 960px; }
+.mermaid-expand {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 84px;
+  padding-top: 44px;
+  border: 0;
+  background: linear-gradient(to bottom, transparent, var(--bg-elev) 65%);
+  color: var(--accent);
+  font-size: 13px;
+  cursor: pointer;
+}
+.mermaid-expand:hover { text-decoration: underline; }
 .mermaid-error {
   text-align: left;
   color: var(--danger);
@@ -663,9 +680,9 @@ a:hover { text-decoration: underline; }
 }
 .btn-sm:hover { background: var(--bg-hover); border-color: var(--accent); }
 .btn-close { border-color: var(--danger); color: var(--danger); }
-.lightbox-canvas { flex: 1; overflow: hidden; cursor: grab; position: relative; background: var(--bg); display: flex; align-items: center; justify-content: center; }
+.lightbox-canvas { flex: 1; overflow: hidden; cursor: grab; position: relative; background: var(--bg); touch-action: none; }
 .lightbox-canvas:active { cursor: grabbing; }
-.lightbox-stage { transform-origin: center center; transition: transform 0.05s linear; }
+.lightbox-stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 
 /* Interactive Labs */
 .lab-header { margin-bottom: 18px; }
@@ -793,5 +810,7 @@ a:hover { text-decoration: underline; }
   .content-wrap, .lab-wrap { max-width: none !important; }
   .code-card.collapsed .code-body { max-height: none !important; overflow: visible !important; }
   .code-card.collapsed .code-body::after { display: none !important; }
+  .mermaid-card.collapsed .mermaid-container { max-height: none !important; }
+  .mermaid-expand { display: none !important; }
   .mermaid-card, .code-card, table { break-inside: avoid; }
 }

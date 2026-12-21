@@ -63,35 +63,28 @@ DEEPINFER_OVERRIDE_NUM_EXTRA_EXPERTS=64 bash examples/sweep/run_sweep.sh decode 
 在正式进入公式前，先理清生产架构（左）与离线 `benchmark.py` 解耦测压（右）的对应关系。`DeepInfer` 官方部署 Q&A 明确指出：在线服务采用 **VE（视觉编码器）/ Prefill / Decode 分离 + 3FS 持久 KV Cache 存储集群**；离线基准则在同一进程批次内通过 `fork_request_batch` 与 `max_tokens=1` 的“仅预填充请求”实现 P/D 吞吐的独立稳态采样 `[A]`/`[B]`。
 
 ```mermaid
-flowchart TD
-    subgraph Online["生产级 EPD 分离集群 (DeepInfer Q&A)"]
-        REQ["用户请求 / DeepSeek Recipe (Rust)"]
-        MATCH["Entrypoint: Hash-chain 前缀匹配 (CHECK)"]
-        VE["VE Pool (单卡实例, 按 patch 数路由)"]
-        PLB["Prefill LB (4档分桶: &lt;16K / 16-64K / 64-256K / &ge;256K)"]
-        P_ENG["Prefill Engine (EP2-8 / DP2-8, CED 20L + Replay 140)"]
-        KVS["3FS 持久存储 (10+2 EC, ~100 PiB SSD, 890 B/tok Global KV)"]
-        SWA["本地 DRAM SWA Pool (400G VLAN 跨机拉取, 1.415 MB/req)"]
-        DLB["Decode LB (DualPath: 并发数 + 总 KV 长度双维均衡)"]
-        D_ENG["Decode Engine (Wide-EP64-128 / DP64-128, 40L + DSpark)"]
-        REQ --> MATCH --> PLB --> P_ENG
-        REQ --> VE --> P_ENG
-        KVS -. "GDR/RDMA Swap-in" .-> P_ENG
-        SWA -. "400G VLAN" .-> P_ENG
-        P_ENG -- "Block KV + SWA State" --> D_ENG
-        P_ENG --> DLB --> D_ENG
-        D_ENG -. "异步 Write-back" .-> KVS
+flowchart LR
+    subgraph ON["生产 EPD 分离集群 · DeepInfer Q&A"]
+        direction TB
+        REQ["用户请求<br/>Recipe 分词"] --> MATCH["Entrypoint<br/>前缀哈希匹配"] --> PLB["Prefill LB<br/>按长度 4 档分桶"] --> PE["Prefill 引擎<br/>EP2–8 · Replay 140"]:::engine
+        REQ --> VE["VE 池<br/>按 patch 数路由"]:::model --> PE
+        KVS["3FS · 890 B/tok<br/>10+2 EC · 约 100 PiB"]:::mem -.->|"GDR 换入"| PE
+        SWA["本机 DRAM SWA 池<br/>1.415 MB/req"]:::mem -.->|"400G VLAN"| PE
+        PE -->|"经 Decode LB 分配<br/>传 Block KV + SWA 状态"| DE["Decode 引擎<br/>Wide-EP 64–128 + DSpark"]:::engine
+        DE -.->|"异步写回"| KVS
     end
 
-    subgraph Bench["离线 benchmark.py 解耦测压流水线"]
-        SRC["单源请求预填充 (context - non_cached)"]
-        FORK["fork_request_batch: max(N, K) 请求共享前缀"]
-        PF_RUN["Prefill 段: 5 warmup + 2×(10+1) 测量 + 2 profile"]
-        EVICT["index >= K 请求设 max_tokens=1, 完成后踢出 running"]
-        DEC_RUN["Decode 段: 50 warmup + 2×(60+1) 测量 + (3+2) profile"]
-        OUT["稳态 JSONL: prefill_tok/s/GPU, avg_SPS, max_step_ms"]
-        SRC --> FORK --> PF_RUN --> EVICT --> DEC_RUN --> OUT
+    subgraph BENCH["离线 benchmark.py 测压流水线"]
+        direction TB
+        SRC["单源请求预填充"] --> FORK["fork_request_batch<br/>max(N, K) 个请求共享前缀"] --> PF["Prefill 段<br/>5 预热 + 2×(10+1) 测量"]:::key --> EV["index ≥ K 的请求<br/>max_tokens=1 后踢出"] --> DR["Decode 段<br/>50 预热 + 2×(60+1) 测量"]:::key --> OUT["稳态 JSONL<br/>tok/s/GPU · SPS · step ms"]
     end
+
+    ON ~~~ BENCH
+
+    classDef model fill:#3b82f622,stroke:#3b82f6
+    classDef mem fill:#10b98122,stroke:#10b981
+    classDef engine fill:#06b6d422,stroke:#06b6d4
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
 ```
 
 **核心读图要点**：
@@ -104,11 +97,10 @@ DeepSeek-V4.1-Flash 通过 **CED + CSA2 + FP4 主 KV + MXFP4 Indexer K**，将 G
 
 ```mermaid
 xychart-beta
-    title "Single-Request KV Cache Footprint (890 B/tok Global + 1.35 MiB SWA State) [D]"
-    x-axis ["4K", "32K", "128K", "256K", "1M"]
-    y-axis "Memory Footprint (MiB)" 0 --> 950
+    title "单请求 KV Cache 占用（Global 890 B/tok + SWA 状态 1.35 MiB）[D]"
+    x-axis "上下文长度" ["4K", "32K", "128K", "256K", "1M"]
+    y-axis "占用（MiB）" 0 --> 950
     bar [4.83, 29.16, 112.60, 223.85, 891.35]
-    line [4.83, 29.16, 112.60, 223.85, 891.35]
 ```
 
 - 在 **1M（1,048,576）上下文**下，单请求 Global KV 仅占 **`890.00 MiB`（`0.869 GiB`）**，加上固定 **`1.35 MiB`** 的 SWA 持久状态，总计 **`891.35 MiB`** `[D]`。作为对比，如果单卡在 Decode EP64 模式下仅需承担 12.52 GB 静态权重读压，B200（180–192 GB HBM3e）或 Ascend 950DT（144 GB HiZQ 2.0）均具备充裕容量容纳数十至上百个长上下文并发请求——这正是部署 Q&A 明确指出 **"Decode is not bound by cache capacity"** 的物理依据 `[B]`。
@@ -119,9 +111,9 @@ xychart-beta
 
 ```mermaid
 xychart-beta
-    title "Decode Output Throughput vs Batch Size per Rank (EP64, C=131K, tau=3.25) [B]"
-    x-axis ["B=8", "B=16", "B=32", "B=64", "B=128", "B=256"]
-    y-axis "Output Throughput (tokens/s/device)" 0 --> 30000
+    title "Decode 输出吞吐 vs 每卡 Batch（EP64，C=131K，τ=3.25）[B]"
+    x-axis "每卡 Batch" ["8", "16", "32", "64", "128", "256"]
+    y-axis "吞吐（tokens/s/卡）" 0 --> 30000
     line [2802, 5383, 10421, 18003, 23833, 27621]
     line [2649, 4718, 6795, 8383, 9132, 9933]
 ```

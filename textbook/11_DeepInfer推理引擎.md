@@ -46,104 +46,50 @@
 
 ```mermaid
 flowchart TB
-    subgraph Entry["1. 入口程序与离线/服务接口"]
-        API["LLM (entrypoints/llm.py)\ngenerate() / _add_request() / _run_engine()"]
-        TOKEN["Tokenizer / deepseek-recipe\n(外部组件, 官方 Q&A 提及)"]
+    subgraph ENTRY["① 入口 · entrypoints/"]
+        direction LR
+        LLM["LLM.generate()<br/>llm.py"]:::model ~~~ TOK["Tokenizer<br/>deepseek-recipe"]
     end
 
-    subgraph Engine["2. 引擎编排层 (deepinfer/engine/)"]
-        LLME["LLMEngine (llm_engine.py)\nstep() / add_request() / post_process()\npre_sampler_sync() / flush_inflight_reqs()"]
-        DEFER["DeferredRelease\n延后一轮释放 metadata/output/clone_unpin"]
-        STATS["StatsLogger / ProfileManager"]
-        SO["SOMatcherBuilder\n(structured output 异步编译)"]
+    subgraph ENGINE["② 引擎编排 · deepinfer/engine/"]
+        direction LR
+        LLME["LLMEngine<br/>step · add_request"]:::engine ~~~ DEFER["DeferredRelease<br/>延后一轮释放"] ~~~ STATS["StatsLogger<br/>ProfileManager"] ~~~ SO["结构化输出<br/>异步编译"]
     end
 
-    subgraph CppEngine["3. C++ 调度与元数据内核 (csrc/engine/)"]
-        SCHED["Scheduler (scheduler.hpp)\nwaiting / prompted / running / _prefill_inflight\nNORMAL ALL/ANY 投票 / _schedule_zos_prologue()"]
-        BM["BlockManager (block_manager.hpp)\nKV Block Pool (freelist/buddy) & State Slot Pool"]
-        ZOS["ZOS 元数据构建 (zos.cpp)\nprepare_zos_inputs() / prepare_decode_zos_inputs()\nupdate_metadata_for_sampling_zos()"]
-        MTPV["MTPVarlen (mtp_varlen.hpp)\nForward/Sampler RuntimeEstimator\nDP 同步 (disable/simple/complex)"]
-        PREPS["prepare_sample.cpp\nprepare_sampler_inputs() / prepare_so_rows()"]
-        PREPV4["prepare_tensor_input_v4.cpp\nprepare_prompt_v4() / yoco_swa_visibility()"]
+    subgraph CPP["③ C++ 调度与元数据 · csrc/engine/"]
+        direction LR
+        SCHED["Scheduler<br/>队列与投票"]:::key ~~~ BM["BlockManager<br/>KV 块池"]:::mem ~~~ ZOS["ZOS 元数据<br/>零气泡调度"]:::key ~~~ MTPV["MTPVarlen<br/>变长验证预算"] ~~~ PREP["输入准备<br/>prepare_*.cpp"]
     end
 
-    subgraph WorkerRT["4. Worker 与 Graph 执行层 (deepinfer/worker/)"]
-        WORKER["Worker / WorkerBase (worker.py, base.py)\nexecute_model_step() / _correct_seqlens_qk()\n_post_process_step() / profile_num_available_blocks()"]
-        CACHE["CacheEngine & StateBlock (cache_engine.py)\nPaged KV (ca/ica) + State Ring (stored SWA | dropped SWA | compress state)"]
-        MR["ModelRunner (model_runner.py)\nexecute_main_model() / execute_sample()\n_prepare_input_driver() / follower"]
-        CG1["CudaGraphRunner\n主模型 Decode Graph"]
-        CG2["TargetSamplingCudaGraphRunner\nNorm/LMHead/SO Mask/Verify Graph"]
-        CG3["DFlashCudaGraphRunner\nDraft Forward & Sample Graph"]
+    subgraph WORKER["④ Worker 与 CUDA Graph · deepinfer/worker/"]
+        direction LR
+        WK["Worker<br/>execute_model_step"]:::engine ~~~ CACHE["CacheEngine<br/>Paged KV + State Ring"]:::mem ~~~ MR["ModelRunner"]:::engine ~~~ CG["3 段 CUDA Graph<br/>主模型 · 采样 · 草稿"]:::key
     end
 
-    subgraph ModelExec["5. Model Executor 与 V4 Modules (deepinfer/model_executor/)"]
-        DS["DeepseekForCausalLM / DeepseekModel\n(models/deepseek.py)"]
-        V4M["V4 Modules (models/v4_modules/)\nattn.py / mlp.py / yoco.py / hc.py\nengram.py / v41f_projections.py"]
-        META["InputMetadataV4 & ZOS/YoCo Mixin\nprepare_tensor_input_zos.py / input_metadata/yoco.py"]
-        DFLASH["DFlash Module (models/mtp/dflash.py)\nupdate_main_cache() / run_drafts() / ConfidenceHead"]
-        SAMP["Sampler & TargetSampling\n(layers/sampler.py, target_sampling.py, sampler_utils.py)"]
-        EPLB["EPLB 子系统\neplb/{__init__,policy,shuffle,shuffle_ops}.py\ncsrc/eplb/asc/udma_copy.cpp"]
+    subgraph EXEC["⑤ 模型执行 · model_executor/"]
+        direction LR
+        DS["DeepseekModel"]:::model ~~~ V4M["V4 Modules<br/>attn · mlp · yoco · hc · engram"]:::model ~~~ DFL["DFlash 草稿模块"]:::model ~~~ SAMP["Sampler<br/>TargetSampling"] ~~~ EPLB["EPLB"]
     end
 
-    subgraph Ops["6. 底层算子与通信层"]
-        FLASH["FlashMLA\ndecode_mla_mqa_sparse\nfused_norm_rope_attn_rope_cast"]
-        GEMM["DeepGEMM\nm_grouped_fp8_fp4_gemm\nfp8_fp4_mega_moe / bf16_mega_gate"]
-        DEP["DeepEP & UserBuffer\nEPBuffer.dispatch/combine\nCP all_gather / broadcast"]
-        DSEL["DeepSelect\ntopk()"]
-        TL["TileLang / TileKernels\nfused_sample / compute_seqlens_k_zos\nschedule_mtp_varlen / prepare_v4_decode_metadata"]
+    subgraph OPS["⑥ 算子与通信"]
+        direction LR
+        FLA["FlashMLA"]:::kernel ~~~ DG["DeepGEMM"]:::kernel ~~~ DEP["DeepEP<br/>UserBuffer"]:::comm ~~~ DSEL["DeepSelect"]:::kernel ~~~ TL["TileLang<br/>TileKernels"]:::kernel
     end
 
-    subgraph Infra["7. 配置、权重与硬件拓扑"]
-        CFG["Config & Env (config.py, environ.py)\nModelConfig / CacheConfig / ParallelConfig / SchedulerConfig"]
-        HF["HF 加载与校验 (hugging_face/)\nconfig.py / names.py / loading.py / weights.py"]
-        DC["deep_cluster\nhardware/{device,nvidia,ascend}.py\ntopology/{bind,cpu}.py (NUMA 绑定)"]
+    subgraph INFRA["⑦ 配置、权重与硬件拓扑（供各层使用）"]
+        direction LR
+        CFG["Config / Env"] ~~~ HF["HF 权重加载与校验"] ~~~ DC["deep_cluster<br/>NUMA 绑定"]
     end
 
-    API --> TOKEN
-    TOKEN --> API
-    API --> LLME
-    LLME --> DEFER
-    LLME --> STATS
-    LLME --> SO
-    LLME --> SCHED
-    SCHED --> BM
-    SCHED --> MTPV
-    SCHED --> ZOS
-    LLME --> WORKER
-    WORKER --> CACHE
-    WORKER --> MR
-    WORKER --> ZOS
-    MR --> PREPS
-    MR --> PREPV4
-    MR --> META
-    MR --> CG1
-    MR --> CG2
-    MR --> CG3
-    CG1 --> DS
-    CG2 --> SAMP
-    CG3 --> DFLASH
-    MR --> DS
-    MR --> SAMP
-    DS --> V4M
-    DS --> DFLASH
-    DS --> EPLB
-    SAMP --> DFLASH
-    V4M --> FLASH
-    V4M --> GEMM
-    V4M --> DEP
-    V4M --> TL
-    SAMP --> DSEL
-    SAMP --> TL
-    DFLASH --> FLASH
-    DFLASH --> DSEL
-    DFLASH --> TL
-    EPLB --> DEP
-    EPLB --> TL
-    HF --> DS
-    CFG --> LLME
-    CFG --> WORKER
-    DC --> WORKER
-    DC --> LLME
+    ENTRY --> ENGINE --> CPP --> WORKER --> EXEC --> OPS
+    OPS ~~~ INFRA
+
+    classDef model fill:#3b82f622,stroke:#3b82f6
+    classDef kernel fill:#a855f722,stroke:#a855f7
+    classDef comm fill:#f59e0b22,stroke:#f59e0b
+    classDef mem fill:#10b98122,stroke:#10b981
+    classDef engine fill:#06b6d422,stroke:#06b6d4
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
 ```
 
 **图 11 文字解读**：
@@ -160,77 +106,70 @@ flowchart TB
 
 下图追踪一个请求（含 Prefill 与开启 ZOS + DSpark 推测解码的连续 Decode 步）在 DeepInfer 中的完整生命周期 `[A]`。
 
+阶段 A：Prefill 步。Encoder 20 层算全量 Prompt，Decoder 20 层只对末尾 Token 做 SWA Bounded Replay：
+
 ```mermaid
+
 sequenceDiagram
     autonumber
-    participant Client as Caller / API
-    participant LLM as LLM entrypoints/llm.py
-    participant Engine as LLMEngine llm_engine.py
-    participant Sched as C++ Scheduler and ZOS
-    participant Worker as Worker worker.py
-    participant MR as ModelRunner and Graphs
-    participant Model as DeepseekModel Enc20+Dec20
-    participant Attn as Attention FlashMLA/CSA2
-    participant MoE as MoE Mega-MoE/DeepEP
-    participant Samp as TargetSampling / DFlash
+    participant LLM as LLM 入口
+    participant Eng as LLMEngine
+    participant Sch as C++ 调度器
+    participant Wk as Worker
+    participant Mdl as 模型
+    participant Smp as 采样 / 草稿
 
-    Client->>LLM: generate prompts, sampling_params
-    LLM->>LLM: tokenizer.encode prompt -> np.int32
-    LLM->>Engine: add_request req_id, sp, prompt_token_ids
-    Engine->>Engine: CompressedTokenizer.encode / SO 异步提交
-    Engine->>Sched: add_sequence seq -> waiting 队列
+    LLM->>Eng: add_request
+    Eng->>Sch: 进入 waiting 队列
+    LLM->>Eng: step()
+    Eng->>Sch: 调度 Prefill
+    Sch-->>Eng: 本步序列
+    Eng->>Wk: 执行（Prefill）
+    Wk->>Wk: 构建 YoCo 索引
+    Wk->>Mdl: forward
+    loop Encoder 20 层
+        Mdl->>Mdl: 全量 Q 注意力 + MoE
+    end
+    Note over Mdl: YoCo 边界：切到 compact 视图
+    loop Decoder 20 层
+        Mdl->>Mdl: 只重放末尾 140 tok
+    end
+    Mdl->>Smp: 写草稿特征 KV
+    Wk->>Smp: Top-K + 采样
+    Note over Wk,Eng: ZOS：后处理推迟到下一步
+    Wk-->>Eng: 上一步的输出
+```
 
-    Note over Engine,Samp: 阶段 A - Prefill 步, Enc20 全量 + Dec20 SWA Bounded Replay
-    LLM->>Engine: step
-    Engine->>Sched: schedule pool -> _schedule_prefill
-    Sched-->>Engine: seq_metadata_list, scheduler_outputs
-    Engine->>Worker: execute_model_step is_prompt=True
-    Worker->>MR: execute_main_model seq_metadata_list, gpu_cache
-    MR->>MR: prepare_prompt_v4 构建 YoCo pivots 和 compact 索引
-    MR->>Model: forward kv_caches, input_metadata
-    loop Encoder 层 0..n_prefill_layer-1, V4.1 为 20 层
-        Model->>Attn: FlashMLA / CSA2 全量 Q
-        Model->>MoE: Mega-MoE 或 DeepEP dispatch/GEMM/combine
-    end
-    Note over Model: YoCo 边界层 i == yoco_boundary_layer_idx - compact/mask 视图切换
-    loop Decoder/Consumer 层 n_prefill_layer..num_layers-1
-        Model->>Attn: SWA Bounded Replay, 仅保留末尾 KEEP_TOKENS=140
-        Model->>MoE: Mega-MoE / DeepEP, compact 后 token 数大幅缩减
-    end
-    Model->>Samp: dflash.update_main_cache 写主模型特征 KV
-    MR-->>Worker: MainModelOutput hidden_states
-    Worker->>MR: execute_sample -> prepare_sampler_inputs
-    MR->>Samp: target_sampling._prefill -> DeepSelect / fused_sample
-    Note over Worker: ZOS=1 推迟 Prefill post_process 到下一步 forward 期间
-    Worker-->>Engine: step 返回上一步 request_outputs
+阶段 B：Decode 第 N 步。GPU 计算第 N 步的同时，CPU 回收第 N−1 步，DSpark 草稿与验证都在 CUDA Graph 内完成：
 
-    Note over Engine,Samp: 阶段 B - Decode 步 N, ZOS 异步重叠 + DSpark Draft & Verify
-    LLM->>Engine: step Step N
-    Engine->>Sched: schedule pool -> _schedule_zos_prologue + _schedule_decode
-    Sched->>Sched: MTPVarlen.schedule 固定总 Q 预算
-    Engine->>Worker: execute_model_step is_prompt=False
-    Worker->>Sched: _correct_seqlens_qk -> prepare_zos_inputs
-    Sched-->>Worker: remap_cpu, seqlens_q_cpu, seqlens_k_cpu
-    Worker->>Worker: GPU kernel compute_seqlens_q_by_confidence_rates + compute_seqlens_k_zos
-    Worker->>MR: execute_main_model metadata_zos
-    MR->>MR: prepare_decode_v4_zos + gather_input_ids_zos
-    MR->>Model: CudaGraphRunner.replay 主模型 + update_main_cache
-    par CPU/GPU 异步重叠
-        Model->>Attn: decode_mla_mqa_sparse FlashMLA/CSA2
-        Model->>MoE: mega_moe_forward / DeepEP + EPLB expert_count++
-    and CPU 同步回收 Step N-1
-        Worker->>Engine: _post_process_step prev_step_state
-        Engine->>Sched: process_MTPInfo + process_outputs + build_request_outputs
+```mermaid
+
+sequenceDiagram
+    autonumber
+    participant LLM as LLM 入口
+    participant Eng as LLMEngine
+    participant Sch as C++ 调度器
+    participant Wk as Worker
+    participant Mdl as 模型
+    participant Smp as 采样 / 草稿
+
+    LLM->>Eng: step()（第 N 步）
+    Eng->>Sch: 调度 Decode
+    Sch->>Sch: 定总 Q 预算
+    Eng->>Wk: 执行（Decode）
+    Wk->>Sch: 准备 ZOS 输入
+    Sch-->>Wk: remap 与 seqlens
+    Wk->>Mdl: 主模型 Graph
+    par GPU：第 N 步
+        Mdl->>Mdl: 注意力 + MoE
+    and CPU：回收第 N−1 步
+        Wk->>Eng: 后处理上一步
+        Eng->>Sch: 更新序列状态
     end
-    Worker->>Worker: ready_evt.synchronize -> update_metadata_for_sampling_zos
-    Worker->>MR: execute_sample
-    MR->>Samp: TargetSamplingCudaGraphRunner.replay
-    Samp->>Samp: norm + lm_head + SO bitmask + DeepSelect topk + fused_sample 拒绝采样验证
-    MR->>Samp: DFlashCudaGraphRunner.replay
-    Samp->>Samp: forward_drafts + ConfidenceHead + fused_sample + MTPInfoPool.store
-    Worker->>Engine: pre_sampler_sync -> DeferredRelease.release + finalize_seq
-    Engine-->>LLM: request_outputs uint64 指针数组
-    LLM->>LLM: RequestOutput.clone -> tokenizer.decode -> 文本输出
+    Wk->>Smp: 采样 Graph：验证
+    Smp->>Smp: 草稿 Graph
+    Wk->>Eng: 释放上一轮资源
+    Eng-->>LLM: request_outputs
 ```
 
 **图 15 关键时序解读**：

@@ -47,36 +47,39 @@
 ### 2.1 图 13：DeepSeek-V4.1-Flash KV Cache 全生命周期图
 
 ```mermaid
-flowchart LR
-    REQ["请求到达 Entrypoint (Tokenized Prompt, len=L)"] --> CHECK["Prefix Hash 链式查询 (CHECK, 仅元数据, 上限 L-134)"]
-    CHECK --> DECISION{"Global KV 命中 L1 (128B 对齐)? / SWA 命中 [L1-128, L1]?"}
+flowchart TB
+    subgraph P1["① 请求到达：查询前缀缓存"]
+        direction LR
+        REQ["请求到达<br/>Prompt 长度 L"] --> CHECK["前缀哈希链式查询<br/>只查元数据"] --> HIT{"命中？"}
+        HIT --> FB["Global KV + SWA 都命中<br/>拉取后 GDR 逐层换入"]:::mem
+        HIT --> FG["仅 Global KV 命中<br/>命中长度回退 128"]:::mem
+        HIT --> NEW["都未命中<br/>从头 Prefill"]
+    end
 
-    DECISION -- "Global Hit & SWA Hit" --> FETCH_BOTH["异步拉取: 3FS Global KV -> Host shm; Host/VLAN SWA -> 本地"]
-    DECISION -- "Global Hit & SWA Miss" --> FETCH_G_ONLY["异步拉取 Global KV; 命中长度回退 L1-128"]
-    DECISION -- "Global Miss (L1=0)" --> ALLOC["Prefill 引擎分配 HBM Block & StateBlock"]
+    subgraph P2["② Prefill 计算"]
+        direction LR
+        ENC{"SWA 缺失？"} -->|"是"| ER["Encoder SWA 重放<br/>末尾 128 tok"]:::key --> PRE["Encoder Prefill<br/>算未缓存后缀"]:::model
+        ENC -->|"否"| PRE
+        PRE --> WR["写入 HBM<br/>Global 890 B/tok<br/>SWA 528 B/tok"]:::mem
+    end
 
-    FETCH_BOTH --> GDR["GDR 换入 (RDMA NIC 经 PCIe 逐层 H2D, 零 SM 占用)"]
-    FETCH_G_ONLY --> GDR
-    GDR --> ALLOC
+    subgraph P3["③ 交给 Decode"]
+        direction LR
+        DR["Decoder SWA 重放<br/>末尾 128 tok，不入缓存"]:::key --> P2D["P → D 传输<br/>Global KV + StateBlock"]:::comm --> DEC["Decode 增量追加<br/>按 128 tok 边界拷贝 SWA"]:::model
+    end
 
-    ALLOC --> ENC_REPLAY{"Encoder SWA 缺失?"}
-    ENC_REPLAY -- "是" --> ER["Encoder SWA Bounded Replay (仅重算末尾 128 tok, 不覆写 Global KV)"]
-    ENC_REPLAY -- "否" --> PREFILL["Encoder Prefill 计算未缓存后缀"]
-    ER --> PREFILL
+    subgraph P4["④ 请求结束：写回与回收"]
+        direction LR
+        FIN["请求结束<br/>BlockManager 引用归零回收"] --> WBG["Global KV 写回 3FS<br/>10+2 EC"]:::mem --> GC["3FS gc_worker<br/>LRU / TTL / 水位淘汰"]
+        FIN --> WBS["SWA 只留本机 DRAM<br/>1.42 MB/seq，不落 3FS"]:::mem --> EXP["分钟级 TTL 过期"]
+    end
 
-    PREFILL --> WRITE_HBM["写入 HBM: Global FP4 (890 B/tok) + SWA FP8 (528 B/tok)"]
-    WRITE_HBM --> DEC_REPLAY["Decoder SWA Bounded Replay (仅重算最后 128 tok, 绝不入缓存)"]
-    DEC_REPLAY --> P2D["P->D 传输 (Global KV + 完整 inference StateBlock)"]
+    P1 -->|"分配 HBM Block + StateBlock"| P2 --> P3 --> P4
 
-    P2D --> DECODE["Decode 增量追加 (跨层 Reuse, 128-tok 边界拷贝 SWA 至 Replica 区)"]
-    DECODE --> FINISH["请求结束 / 分片完成"]
-
-    FINISH --> WB_G["Write-Back 持久化 Global KV -> 3FS (10+2 EC / CR)"]
-    FINISH --> WB_S["SWA 仅留存本机 Host DRAM 10% 池 (1,415,040 B/seq, 不落 3FS)"]
-    FINISH --> FREE["BlockManager ref_count-- -> 归零回收入 Freelist/Buddy"]
-
-    WB_G --> GC["3FS gc_worker LRU/TTL/水位淘汰 (Agent 3d / Chatbot 7d)"]
-    WB_S --> SWA_EXP["DRAM 分钟级 TTL 过期回收"]
+    classDef model fill:#3b82f622,stroke:#3b82f6
+    classDef comm fill:#f59e0b22,stroke:#f59e0b
+    classDef mem fill:#10b98122,stroke:#10b981
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
 ```
 
 **图 13 核心路径解读**：
@@ -90,30 +93,26 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-    subgraph Compute["计算集群 (EPD 分离: Prefill 8xGPU / Decode 64-128xGPU)"]
-        HBM["L0: GPU/NPU HBM — In-flight Global Block KV + 完整 StateBlock (SWA + CA/ICA FP32)"]
-        DRAM["L1: Local Host DRAM — 10% 内存作 SWA 短期池 + SHM 异步拉取缓冲 (THP 2MB + Pinned)"]
-        HBM <-->|"GDR / PCIe 逐层 H2D & D2H"| DRAM
-        EP["Entrypoint — 分片内存目录 (SWA 定位) + kvcache-store CHECK 角色"]
-        DRAM <-->|"400G VLAN 跨机拉取 SWA (单副本)"| EP
+    subgraph COMP["① 计算集群 · EPD 分离：Prefill 8 卡 / Decode 64–128 卡"]
+        direction LR
+        HBM["L0：GPU / NPU HBM<br/>在途 KV + StateBlock"]:::mem <-->|"GDR / PCIe 逐层搬运"| DRAM["L1：本机 Host DRAM<br/>SWA 短期池 + 拉取缓冲"]:::mem <-->|"400G VLAN 跨机拉 SWA"| EP["Entrypoint<br/>SWA 目录 + 前缀 CHECK"]
     end
 
-    subgraph Net["RDMA / RoCE 网络 (跨相邻 DC 约 400 Gbps / 8 GPUs)"]
-        NIC["RDMA NIC / RoCE"]
+    subgraph NET["② RDMA / RoCE 网络 · 跨相邻机房约 400 Gbps / 8 卡"]
+        NIC["RDMA NIC"]:::comm
     end
 
-    subgraph Storage["专用 3FS 存储集群 (vnext 分支, ~300 节点 / ~100 PiB 逻辑容量)"]
-        KVC["KvCacheClient SDK (libhf3fs_kvcache.so, 直连 Chunk API)"]
-        MGMTD["mgmtd + FoundationDB (路由/链状态/配置发布)"]
-        SS["storage_main (20x30.73TB SSD, ChunkEngine + RocksDB MetaStore, io_uring + O_DIRECT)"]
-        GC["gc_worker_main (每存储节点 1 实例, LRU/Watermark/Rule 淘汰)"]
-        KVC -->|"10+2 EC (大块) / CR (小块)"| SS
-        KVC -.->|"路由/配置会话"| MGMTD
-        GC -->|"ListBlobs + 条件 CAS Remove"| SS
+    subgraph STO["③ 专用 3FS 集群 · 约 300 节点 / 100 PiB"]
+        direction LR
+        KVC["KvCacheClient SDK<br/>直连 Chunk API"] -->|"大块 10+2 EC / 小块 CR"| SS["storage_main<br/>20 × 30.73 TB SSD"]:::mem
+        KVC -.->|"路由与配置"| MG["mgmtd<br/>+ FoundationDB"]
+        GCW["gc_worker<br/>LRU / 水位淘汰"] -->|"条件 CAS 删除"| SS
     end
 
-    DRAM <-->|"异步 Fetch / Write-Back"| NIC
-    NIC <--> KVC
+    COMP <-->|"异步拉取 / 写回"| NET <--> STO
+
+    classDef comm fill:#f59e0b22,stroke:#f59e0b
+    classDef mem fill:#10b98122,stroke:#10b981
 ```
 
 **为什么采用“专用 3FS 集群”而非每台计算节点本地分层缓存？** `[B]`（[`inference_deployment_qa.md#L173-L175`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L173-L175)）：

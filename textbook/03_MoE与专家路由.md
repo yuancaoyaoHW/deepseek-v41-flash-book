@@ -56,62 +56,35 @@
 
 ```mermaid
 flowchart TB
-    subgraph Pre["输入与残差折叠 (mHC)"]
-        R_in["残差流 residual: [B, S, 4, 5120] (BF16)"]
-        HC_pre["hc_pre + ffn_norm (RMSNorm)"]
-        X["单 Token 表示 x: [1, 5120] (BF16/FP8)"]
-        R_in --> HC_pre --> X
+    subgraph PRE["① 残差折叠"]
+        direction LR
+        RIN["残差流<br/>4 × 5120"] --> HCP["hc_pre + RMSNorm"] --> X["Token 表示 x"]
     end
 
-    subgraph Router["Gate / Router (BF16 权重, FP32 算术)"]
-        Wgate["W_gate 投影: [384, 5120] (BF16)"]
-        SSP["scores = sqrt(softplus(logits / T))"]
-        Mask{"image_mask?"}
-        BiasT["文本偏置 bias: [384] (FP32)"]
-        BiasV["视觉偏置 bias_vl: [384] (FP32)"]
-        TopK["noaux_tc: Top-6(scores + b_mod)"]
-        Gather["回查原分: w_raw = scores.gather(indices)"]
-        Norm["归一化 + 缩放: w = 1.5 * w_raw / (sum(w_raw) + 1e-20)"]
-        EPLB["EPLB 逻辑->物理映射 (含冗余副本均衡)"]
-        X --> Wgate --> SSP
-        SSP --> TopK
-        Mask -- "False (文本)" --> BiasT --> TopK
-        Mask -- "True (图像)" --> BiasV --> TopK
-        TopK -- "logical_idx: [1, 6]" --> Gather
-        SSP --> Gather --> Norm
-        TopK --> EPLB
+    subgraph ROUTER["② Gate / Router"]
+        direction LR
+        GATE["W_gate 打分<br/>sqrt(softplus)"]:::model --> TOPK["noaux_tc Top-6<br/>文本 / 图像两套偏置"]:::key --> W["权重归一化 × 1.5"]
+        TOPK --> EPLB["EPLB<br/>逻辑 → 物理专家"]:::engine
     end
 
-    subgraph Shared["Shared Expert 分支 (本卡常驻, FP8)"]
-        S_in["act_quant -> FP8 + ue8m0 (per-32)"]
-        S_l1["w1/w3: [5120 -> 2x2304] (FP8)"]
-        S_act["SwiGLU + clamp(up∈[-10,10], gate<=10)"]
-        S_l2["w2: [2304 -> 5120] (FP8)"]
-        X --> S_in --> S_l1 --> S_act --> S_l2
+    subgraph EXP["③ 专家计算"]
+        direction LR
+        SH["共享专家 · FP8<br/>本卡常驻，直接处理 x"]:::model
+        DISP["EP Dispatch"]:::comm --> GEMM["Grouped GEMM × 2<br/>FP8 × MXFP4 + SwiGLU"]:::kernel --> COMB["EP Combine"]:::comm
     end
 
-    subgraph Routed["Routed Experts 分支 (384 逻辑专家 -> EP 分片, MXFP4)"]
-        Dispatch["EP Dispatch (All-to-All / Mega-MoE SymmBuffer, FP8+sf)"]
-        R_l1["Grouped GEMM L1: w1/w3 (FP8 x MXFP4) [5120 -> 2x2304]"]
-        R_act["SwiGLU + clamp(10.0) * w_k + per-token FP8 cast"]
-        R_l2["Grouped GEMM L2: w2 (FP8 x MXFP4) [2304 -> 5120]"]
-        Combine["EP Combine (All-to-All 加权归约, BF16)"]
-        X --> Dispatch
-        Norm -- "topk_weights: [1, 6]" --> Dispatch
-        EPLB -- "physical_idx: [1, 6]" --> Dispatch
-        Dispatch --> R_l1 --> R_act --> R_l2 --> Combine
+    subgraph POST["④ 合并与写回"]
+        direction LR
+        ADD["y_routed + y_shared"] --> HCPOST["hc_post<br/>写回 4 路残差流"]
     end
 
-    subgraph Merge["输出与残差回写"]
-        Add["求和: y = y_routed + y_shared (BF16)"]
-        HC_post["hc_post: post * y + sum(comb * residual)"]
-        R_out["输出残差流: [B, S, 4, 5120] (BF16)"]
-        Combine --> Add
-        S_l2 --> Add
-        Add --> HC_post
-        R_in --> HC_post
-        HC_post --> R_out
-    end
+    PRE --> ROUTER -->|"Top-6 专家与权重"| EXP -->|"两路输出求和"| POST
+
+    classDef model fill:#3b82f622,stroke:#3b82f6
+    classDef kernel fill:#a855f722,stroke:#a855f7
+    classDef comm fill:#f59e0b22,stroke:#f59e0b
+    classDef engine fill:#06b6d422,stroke:#06b6d4
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
 ```
 
 **图 3 关键工程解读**：

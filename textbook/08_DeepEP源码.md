@@ -89,76 +89,58 @@
 
 ```mermaid
 flowchart TB
-    subgraph API["Python API 层 (deep_ep/buffers/)"]
-        EPBuf["EPBuffer (统一高吞吐 & 低延迟 EP 接口)"]
-        EngBuf["EngramBuffer (多层级远端 N-gram 表拉取)"]
-        OtherBuf["BucketBuffer (CP/DP) & PPBuffer (流水线)"]
-        EventObj["EventOverlap + Deferred Epilogue Hook"]
-        EPBuf --> EventObj
+    subgraph API["① Python API · deep_ep/buffers/"]
+        direction LR
+        EPB["EPBuffer<br/>EP 收发"]:::comm ~~~ ENB["EngramBuffer<br/>N-gram 表拉取"]:::mem ~~~ OTH["BucketBuffer<br/>PPBuffer"] ~~~ EVT["EventOverlap<br/>延迟 Epilogue"]
     end
 
-    subgraph Runtime["C++ Runtime & NCCL GIN 抽象层 (csrc/ & comm/handle.cuh)"]
-        Ctx["comm::Context (ncclDevComm_t + DeepJIT 单后端特化)"]
-        WinSig["signal_window (NCCL_WIN_STRICT_ORDERING, EPSignals / EngramWorkspace)"]
-        WinData["data_window (NCCL_WIN_DEFAULT, 对称收发 Buffer + LB Region)"]
-        WinGin["rdma_storage_windows (NCCL_WIN_GIN_ONLY, GPU 或 NUMA CPU 内存)"]
-        GinBackends["NCCL GIN 运行时后端: GDAKI / PROXY / GPI / EFA_GDA"]
-        Ctx --> WinSig
-        Ctx --> WinData
-        Ctx --> WinGin
-        Ctx --> GinBackends
+    subgraph RT["② C++ Runtime + NCCL GIN"]
+        direction LR
+        CTX["comm::Context<br/>DeepJIT 单后端特化"]:::engine --> WIN["三类通信窗口<br/>signal · data · rdma_storage"]
+        CTX --> GIN["GIN 后端<br/>GDAKI · PROXY · GPI · EFA_GDA"]:::comm
     end
 
-    API --> Runtime
-
-    subgraph HybridPath["引擎 1: High-Throughput Hybrid 两级路由 (allow_hybrid_mode=True, num_scaleout_ranks > 1)"]
-        direction TB
-        H_Notify["Notify Warps (4 warps): 统计 rank/expert -> put_signal(Rail) -> put_value/red_add_rel(LSA)"]
-        H_SO["Scale-out Warps (1 warp/ch): TMA preload -> 节点级去重 -> gin.put_data(ncclTeamTagRail)"]
-        H_NIC["IB/RoCE 网络 (Rail-optimized 跨节点 RDMA, 每目标节点仅发 1 份)"]
-        H_Fwd["Forward Warps (1 warp/ch): 轮询 signaled_tail -> TMA load -> NVLink 级去重 -> TMA store(LSA)"]
-        H_Epi["dispatch_copy_epilogue / combine_reduce_epilogue (PDL 重叠, zero_padding / bias / FP32)"]
-        H_Notify -.->|"do_cpu_sync=True 写 mapped_host_workspace"| H_Epi
-        H_SO --> H_NIC --> H_Fwd --> H_Epi
+    subgraph ENG["③ 四条执行路径"]
+        direction LR
+        E1["Hybrid 两级路由<br/>高吞吐 · 多节点"]:::key ~~~ E2["Direct 单跳直连<br/>低延迟 Decode"]:::key ~~~ E3["Engram 单边拉取<br/>RDMA GET"]:::mem ~~~ E4["冗余专家均衡<br/>lb_*"]
     end
 
-    subgraph DirectPath["引擎 2: Low-Latency / Direct 单跳直连 (num_scaleout_ranks == 1 或 do_cpu_sync=False Decode)"]
-        direction TB
-        D_Notify["Notify Warps (Cached Handle 可设为 0): SM0 汇总并直写对端计数器"]
-        D_Disp["Dispatch/Combine Warps: TMA load + cp.async SF -> Rank 去重"]
-        D_NVL["同节点 NVLink P2P (ncclGetLsaPointer + ptx::tma_store_1d)"]
-        D_RDMA["跨节点单跳 RDMA (gin.put_data<ncclTeamTagWorld> via GDAKI)"]
-        D_NoSync["do_cpu_sync=False: 无 Host 等待, 下游 GEMM 读 GPU 端 psum_num_recv_tokens_per_expert"]
-        D_Notify --> D_Disp
-        D_Disp -->|"is_nvlink_accessible == true"| D_NVL
-        D_Disp -->|"is_nvlink_accessible == false"| D_RDMA
-        D_NVL --> D_NoSync
-        D_RDMA --> D_NoSync
+    API --> RT --> ENG
+
+    classDef comm fill:#f59e0b22,stroke:#f59e0b
+    classDef mem fill:#10b98122,stroke:#10b981
+    classDef engine fill:#06b6d422,stroke:#06b6d4
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
+```
+
+前三条路径的内部步骤：
+
+```mermaid
+
+flowchart TB
+    subgraph HYB["Hybrid 两级路由 · num_scaleout_ranks > 1"]
+        direction LR
+        HN["Notify<br/>统计 rank / expert"] --> HSO["Scale-out<br/>节点级去重"] --> HNIC["IB / RoCE RDMA<br/>每节点只发 1 份"]:::comm --> HF["Forward<br/>NVLink 级去重"] --> HE["copy / reduce<br/>Epilogue"]
     end
 
-    subgraph EngramPath["引擎 3: Single-sided Engram RDMA Fetch (engram_fetch.cuh)"]
-        direction TB
-        E_Issue["Issue Warps: __ballot_sync/__popc 双缓冲聚合 -> gin.get(ncclGin_SegmentMixed)"]
-        E_Remote["远端 CPU/GPU RDMA Storage Shard (NCCL_WIN_GIN_ONLY, 单边读无远端 SM 参与)"]
-        E_SF["SF Warps (4 warps/SM): NVLink LSA 直读 sf_shards -> 列主序 TMA 对齐写入"]
-        E_Flush["issue_counters 多 Warp Barrier -> gin.flush_async -> last_gin_requests[L][peer_ctx]"]
-        E_Wait["每层独立 Hook: engram_fetch_wait_impl -> gin.wait(last_gin_req)"]
-        E_Issue --> E_Remote
-        E_Issue --> E_Flush --> E_Wait
-        E_SF --> E_Wait
+    subgraph DIR["Direct 单跳 · 无 Host 等待"]
+        direction LR
+        DN["Notify<br/>直写对端计数器"] --> DD["Dispatch / Combine<br/>Rank 去重"]
+        DD -->|"同节点"| DNV["NVLink P2P"]:::comm
+        DD -->|"跨节点"| DRD["单跳 RDMA"]:::comm
     end
 
-    subgraph LBPath["NVLink 动态冗余专家负载均衡 (EPBuffer.lb_*)"]
-        LB_Map["lb_get_redundancy_mapping -> remapped_topk_idx & redundancy_mapping"]
-        LB_Pref["lb_prefetch_weights (NVLink 推送权重与 Scale 到 LB Region)"]
-        LB_Red["lb_reduce_grads (NVLink 拉取并原地累加 FP32 梯度)"]
-        LB_Map --> LB_Pref --> LB_Red
+    subgraph EGR["Engram 单边拉取 · engram_fetch.cuh"]
+        direction LR
+        EI["Issue Warps<br/>聚合后 gin.get"]:::comm --> ER["远端存储分片<br/>远端 SM 不参与"]:::mem
+        EI --> EF["flush_async"] --> EW["每层 Hook<br/>gin.wait"]
+        ESF["SF Warps<br/>NVLink 直读 SF"] --> EW
     end
 
-    Runtime --> HybridPath
-    Runtime --> DirectPath
-    Runtime --> EngramPath
-    Runtime --> LBPath
+    HYB ~~~ DIR ~~~ EGR
+
+    classDef comm fill:#f59e0b22,stroke:#f59e0b
+    classDef mem fill:#10b98122,stroke:#10b981
 ```
 
 **图 7 关键架构解读**：

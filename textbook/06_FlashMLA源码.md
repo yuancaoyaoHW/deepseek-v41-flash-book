@@ -40,75 +40,52 @@
 
 ```mermaid
 flowchart TB
-    subgraph Caller["上层调用侧 (DeepInfer / PyTorch)"]
-        PY_DEC["flash_mla_with_kvcache\n(Sparse Decode)"]
-        PY_PRE["flash_mla_sparse_fwd\n(Sparse Prefill)"]
-        PY_FUS["fused_norm_rope_attn_rope_cast\n(.prefill / .decode)"]
-        PY_DEN["flash_attn_varlen_func\n(Dense MHA/FMHA)"]
-        META["get_mla_metadata()\n(仅返回空 FlashMLASchedMeta 占位符)"]
-    end
-
-    subgraph ABI["PyTorch Stable ABI 绑定层 (csrc/api/)"]
-        REG["STABLE_TORCH_LIBRARY(flash_mla, m)\n(api.cpp, abi3 跨 CPython 3.10+)"]
-        DISP["特征分发器 ImplBase\n+ detect_kv_cache_format_for_headdim_512()\n+ dispatch_kv_formats()"]
-        SCHED_K["get_mla_metadata_kernel\n(Grid 1, Block 32 单 Warp 贪心切分\n输出 32B DecodingSchedMeta + num_splits)"]
-    end
-
-    subgraph SM100_DEC["SM100/SM103 Sparse Decode (head64, 384 Threads / 3 WG)"]
+    subgraph CALL["① 调用入口（DeepInfer / PyTorch）"]
         direction LR
-        D_W7["WG1 Warp 7\nIndices 转换\nint2 LDG + 除余页坐标\nvalid_mask 生成"]
-        D_W5["WG1 Warp 5\nTMA Producer\ntma_gather4 批量抓取\n528B FP8 / 288B FP4 交错行"]
-        D_WG2["WG2 (128T, 208 Reg)\nKVBlockDequantizer\nLDS.64/LDS.32 -> cvt.rn.bf16x2\nSW128 st.weak.shared.b128"]
-        D_W4["WG1 Warp 4\nUMMA / UTCCP 发起\nQ -> TMEM[256..384]\nutcmma_ts (QK^T Dual-GEMM)\nutcmma_ss (SV)"]
-        D_WG0["WG0 (128T, 224 Reg)\nScale & Exp + Epilogue\nTMEM[400..464] 读 P -> online softmax\nrescale_O(TMEM[0..256]) -> TMA Store / o_accum"]
-        D_W7 --> D_W5 --> D_WG2 --> D_W4 --> D_WG0
+        PY_DEC["flash_mla_with_kvcache<br/>Sparse Decode"]:::model ~~~ PY_PRE["flash_mla_sparse_fwd<br/>Sparse Prefill"]:::model ~~~ PY_FUS["fused_norm_rope_*<br/>融合 Prefill / Decode"]:::model ~~~ PY_DEN["flash_attn_varlen_func<br/>Dense MHA"]:::model
     end
 
-    subgraph SM100_COMB["Split-KV 归约 (PDL 重叠发射)"]
-        COMB["flash_fwd_mla_combine_kernel\ncudaGridDependencySynchronize()\nlog2f 稳定归约 + attn_sink 融合 -> BF16 O"]
-    end
-
-    subgraph SM100_FUS["SM100/SM103 Fused Kernel (512 Threads / 4 WG, CLC 持久化)"]
+    subgraph ABI["② Stable ABI 绑定与分发 · csrc/api/"]
         direction LR
-        F_WG0["WG0: Q 加载/可选 Q-Norm/Q-RoPE\n-> TMEM & O Epilogue\n(O-RoPE 共轭 + FP8 per-32 Cast)"]
-        F_WG1["WG1: KV Producer\nPrefill: TMA gather4 (BF16)\nDecode: 原地反量化 (DequantRows)"]
-        F_WG2["WG2: MMA (w8) + CLC (w9)\n+ Indices (w10) + Gather Front (w11)"]
-        F_WG3["WG3: Scale & Exp\nP 归约 + 在线 Softmax -> S"]
-        F_WG2 --> F_WG1 --> F_WG2 --> F_WG3 --> F_WG0
+        REG["STABLE_TORCH_LIBRARY<br/>abi3，跨 CPython 3.10+"] --> DISP["ImplBase 分发器<br/>识别 KV Cache 格式"] -->|"topk > 640"| SCHED["get_mla_metadata_kernel<br/>单 Warp 贪心切分"]
     end
 
-    subgraph SM100_DEN["Dense MHA/FMHA (CUTLASS SM100)"]
-        DEN_K["fmha_cutlass_fwd/bwd_sm100\n(d_qk=128/192, d_vo=128, BF16)\nWarp-Specialized TMA + UMMA"]
+    subgraph KER["③ SM100 / SM103 Kernel"]
+        direction LR
+        DEC["Sparse Decode<br/>3 WG · 384 线程"]:::key -->|"Split-KV · PDL 重叠"| COMB["Combine 归约<br/>→ BF16 O"]:::kernel
+        FUS["Fused Kernel<br/>4 WG · CLC 持久化"]:::kernel
+        DEN["Dense FMHA<br/>CUTLASS SM100"]:::kernel
+        SM90["Hopper SM90 旧实现<br/>2026.09.30 移除 · ba89a346"]:::muted
     end
 
-    subgraph HW["Blackwell SM100/SM103 片上存储层次"]
-        SMEM["Shared Memory (<= 227 KB)\nSW128 BF16 Tile / raw_quant\np_exchange_buf / mbarrier 环"]
-        TMEM["Tensor Memory (TMEM, 512 cols)\nO: [0..256) | Q: [256..384) | P: [400..464)"]
-        REGS["Register File\n(强制 Zero Register Spill 检查)"]
+    CALL --> ABI -->|"按 head64 / fused_* / dense_* 分发"| KER
+
+    classDef model fill:#3b82f622,stroke:#3b82f6
+    classDef kernel fill:#a855f722,stroke:#a855f7
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
+    classDef muted fill:#64748b14,stroke:#64748b,stroke-dasharray:4 3
+```
+
+上图中 Sparse Decode Kernel 的内部分工：一个 CTA 内 5 个 Warp 角色组成流水线，共享片上存储。
+
+```mermaid
+
+flowchart TB
+    subgraph PIPE["Sparse Decode · head64 · CTA 内流水线"]
+        direction LR
+        W7["Warp 7<br/>索引转换 + valid_mask"] --> W5["Warp 5 · TMA<br/>gather4 抓取 KV 行"]:::mem --> WG2["WG2<br/>KV 反量化 → BF16"]:::kernel --> W4["Warp 4 · UMMA<br/>QKᵀ 与 SV"]:::key --> WG0["WG0<br/>online softmax<br/>+ Epilogue"]:::kernel
     end
 
-    subgraph LEGACY["历史参考: Hopper SM90 (2026.09.30 已移除)"]
-        SM90_NOTE["旧版 commit ba89a346\n656B KV (512 FP8 + 4 FP32 + 64 BF16)\nWGMMA + Seesaw / DSMEM Crossover"]
+    subgraph HW["片上存储"]
+        direction LR
+        SMEM["SMEM ≤ 227 KB<br/>BF16 Tile · mbarrier 环"]:::mem ~~~ TMEM["TMEM 512 列<br/>O 0–256 · Q 256–384 · P 400–464"]:::mem ~~~ REGS["寄存器文件<br/>零溢出检查"]:::mem
     end
 
-    PY_DEC --> REG
-    PY_PRE --> REG
-    PY_FUS --> REG
-    PY_DEN --> REG
-    META -.->|"首次调用懒初始化"| SCHED_K
-    REG --> DISP
-    DISP -->|"topk+extra_topk > 640\n且非 batch_invariant"| SCHED_K
-    SCHED_K --> SM100_DEC
-    DISP -->|"head64"| SM100_DEC
-    SM100_DEC -->|"enable_split_kv=true\nPDL Trigger"| COMB
-    DISP -->|"fused_*"| SM100_FUS
-    DISP -->|"dense_prefill_*"| SM100_DEN
-    SM100_DEC -.-> SMEM
-    SM100_DEC -.-> TMEM
-    SM100_DEC -.-> REGS
-    SM100_FUS -.-> SMEM
-    SM100_FUS -.-> TMEM
-    SM90_NOTE -.->|"架构演进"| SM100_DEC
+    PIPE -.->|"各角色经 SMEM / TMEM 交换数据"| HW
+
+    classDef kernel fill:#a855f722,stroke:#a855f7
+    classDef mem fill:#10b98122,stroke:#10b981
+    classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
 ```
 
 ### 2.2 架构图文字解读
