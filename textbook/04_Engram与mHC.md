@@ -9,6 +9,12 @@
 
 ---
 
+> **系统定位锚（Macro ↔ Micro）**  
+> - **全栈坐标与上下游**：`L1 · 模型算法架构` · 上游 [01 模型架构](./01_DeepSeek模型架构.md) → **本章** → 下游 [07 DeepGEMM Mega-mHC](./07_DeepGEMM源码.md) · [08 DeepEP `engram_fetch`](./08_DeepEP源码.md) · [09 TileKernels](./09_TileLang与TileKernels.md)  
+> - **服务的因果主链**：`C3`（196.61B 记忆外置 CPU DRAM + RDMA 预取）· `C5`（4 路残差 `20d→10d`）  
+> - **128K 统一标本账单**：命中 `S4`（`L0` 前提前发射 Engram RDMA GET，掩盖至 `L1/L14`）与 `S15`（38 层 `Mega-mHC`，估算占 Decode **~10%** `[D]`）；DRAM 主表 **`183.11 GiB`** + HBM SF **`5.72 GiB`** `[A][D]`。  
+> - **反事实雪崩（缺省/写坏后果）**：误开 `FORCE_GPU_STORAGE` 会让 GPU HBM 暴涨 `~183 GiB` 直接 OOM；若把 `L1/L14` 强塞进 `Mega-mHC`，会破坏 `hc_post_intervention` 语义导致输出发散。
+
 ## 1. 本章技术目标
 
 DeepSeek-V4.1-Flash 在 552B 主干参数（Prefill 激活 8B、Decode 激活 16B）之外，额外引入 **196B 条件记忆参数（Engram）**，并对残差流进行 **Single-Pass mHC** 升级 `[B]`（Sec 2.1, p.7；Sec 2.4, pp.12–13）。本章从「算法原理 → 数学公式与张量维度 → 生产级 Kernel 与通信实现 → 访存瓶颈量化」四个层面，彻底打通两条核心主线：
@@ -39,25 +45,32 @@ DeepSeek-V4.1-Flash 在 552B 主干参数（Prefill 激活 8B、Decode 激活 16
 ### 图 8：Engram 条件记忆数据读取与异步预取图
 
 ```mermaid
+%% arch: ch04-engram-async
 flowchart TB
-    subgraph HASH["① 计算哈希索引（在 Layer 0 之前发起）"]
+    subgraph PRE["Pre-L0（仅依赖 Token ID，无需隐状态）"]
         direction LR
-        IN["Token 序列"] --> VOC["压缩词表<br/>129,280 → 99,092"] --> NG["滑窗 2/3/4-gram"] --> HK["哈希 Kernel<br/>3 阶 × 8 头 = 24 列"]:::kernel
+        TOK["Token IDs"] --> HASH["压缩词表 99,092<br/>2/3/4-gram × 8 质数头 = 24 列"]:::kernel
     end
 
-    subgraph FETCH["② 跨卡 / 跨节点拉取（EP 分片）"]
+    subgraph OVERLAP["异步非对称预取（瓶颈：256B 小包 NIC 45–90 Mpps）"]
         direction LR
-        BUF["EngramBuffer.fetch"]:::comm --> ROW["FP8 表行 · RDMA GET<br/>默认放 Host DRAM"]:::mem
-        BUF --> SF["Scale Factor · NVLink 直读<br/>常驻 HBM"]:::mem
+        DRAM["CPU DRAM 183.11 GiB FP8<br/>单边 NCCL GIN RDMA GET"]:::comm
+        HBM["GPU HBM 5.72 GiB UE8M0 SF<br/>NVLink LSA 直读"]:::mem
     end
 
-    subgraph INJECT["③ 在 L1 / L14 注入"]
+    subgraph COMPUTE["主算力流与门控注入（L1/L14 绕过 Mega-mHC）"]
         direction LR
-        WAIT["embed_hook<br/>等待拉取完成"] --> KV["Key / Value 投影<br/>6144 → 25,600"]:::kernel --> GATE["门控<br/>图像 token 置 0"] --> RES["写回残差主干"]:::key
+        L0["L0 计算<br/>掩盖 Wave 1 (L1)"]:::model --> L1["L1 embed_hook<br/>αₜ 门控 · 图像哨兵=0"]:::key --> L213["L2–L13 计算<br/>掩盖 Wave 2 (L14)"]:::model --> L14["L14 embed_hook<br/>αₜ 门控 · 图像哨兵=0"]:::key
     end
 
-    HASH --> FETCH -->|"异步重叠：L1 与 L0 计算重叠，L14 与 L0–L13 重叠"| INJECT
+    HASH --> DRAM
+    HASH --> HBM
+    DRAM -.->|"Wave 1 就绪"| L1
+    DRAM -.->|"Wave 2 就绪"| L14
+    HBM -.-> L1
+    HBM -.-> L14
 
+    classDef model fill:#3b82f622,stroke:#3b82f6
     classDef kernel fill:#a855f722,stroke:#a855f7
     classDef comm fill:#f59e0b22,stroke:#f59e0b
     classDef mem fill:#10b98122,stroke:#10b981
@@ -78,22 +91,22 @@ flowchart TB
 ### 图 9：mHC / Single-Pass mHC 与 Mega-mHC 数据流对比图
 
 ```mermaid
+%% arch: ch04-mhc-singlepass
 flowchart TB
-    subgraph V4["传统 mHC · DeepSeek-V4 · 3+1 个 Kernel · 访存 20d"]
+    subgraph V4["传统 mHC（V4）· 3+1 核 · HBM 往返 20d = 200 KiB/tok"]
         direction LR
-        A0["X_l−1 , Y_l−1"] --> A1["Kernel 1<br/>残差 Post"] --> A2["Kernel 2<br/>系数预测 + Sinkhorn"] --> A3["Kernel 3<br/>输入混合 + PreNorm"] --> AF["子层 F_l"]
+        A1["K1 Post<br/>写 Xₗ 落盘 (9d)"] --> WALL["⛔ RAW 依赖墙<br/>等 Xₗ 写完"]:::key --> A2["K2 Coeff+Sinkhorn<br/>二次读 Xₗ (4d)"] --> A3["K3 Pre+RMSNorm<br/>三次读 Xₗ (7d)"]
     end
 
-    subgraph SP["Single-Pass mHC · V4.1-Flash · 1 个 Kernel · 访存 10d"]
+    subgraph SP["Single-Pass Mega-mHC（V4.1）· 1 融合核 · 10d = 100 KiB/tok（物理下界）"]
         direction LR
-        B0["X_l−1 , Y_l−1<br/>+ 上一层系数"] --> B1["单趟 Tile 遍历<br/>Post + 移位混合 + 累加"]:::key --> B2["Split 间同步"]
-        B2 --> B3["WG4 · Sinkhorn 20 轮<br/>→ 下一层系数"]:::kernel
-        B2 --> B4["WG5 · RMSNorm<br/>可选 FP8 输出"]:::kernel --> BF["子层 F_l"]
+        B0["HBM 仅读 1 趟<br/>Xₗ₋₁(4d)+Yₗ₋₁(1d)"]:::mem --> B1["Split-K=16 寄存器内<br/>Post + Aₗ₋₁·Xₗ + H(Xₗ)"]:::kernel --> B2["WG4 Sinkhorn 20 轮<br/>∥ WG5 RMSNorm"]:::kernel --> B3["HBM 仅写 1 趟<br/>Xₗ(4d)+x_in(1d)"]:::mem
     end
 
-    V4 -->|"移位消除读写依赖，3 个 Kernel 融合为 1 个"| SP
+    V4 -->|"Pre 移位一格改用 Aₗ₋₁，解除 RAW（77/80 子层启用）"| SP
 
     classDef kernel fill:#a855f722,stroke:#a855f7
+    classDef mem fill:#10b98122,stroke:#10b981
     classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
 ```
 
@@ -105,6 +118,9 @@ flowchart TB
    - 在 **Layer 0 的 Attention 之前**：不存在前驱子层的 `post/comb` 数据，HF 与 DeepInfer 均使用 one-hot `[1, 0, 0, 0]` 作为初始 `pre_mix`（DeepInfer 直接取 `next_residual[:, 0, :]` `[A]`），不走 `mega_mhc`。
    - 在 **Layer 1 与 Layer 14 的 Attention 之前**：Engram 需要作为 `hc_post_intervention` 插入 `hc_post` 与 `hc_pre` 之间，由于 `mega_mhc` 融合核内部无法插入外部钩子，这两层会显式回退至拆分路径 `[A]`。
    - **其余所有子层**（77/80 个子层入口，以及 DSpark 阶段 `[D]`）在 SM100/Ascend 且满足 `hc_mult=4` 与 `hidden % 1024 == 0` 时，均可走单个 `deep_gemm.mega_mhc` 融合核！
+
+```widget:engram-mhc
+```
 
 ---
 
@@ -719,16 +735,16 @@ const auto sinkhorn_normalize = [&](float value) {
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│                 Engram 单行逻辑记录：head_dim = 256 (总计 264 B)              │
+│                 Engram 单行逻辑记录：head_dim = 256 (总计 264 B)             │
 ├───────────────────────────────────────────────────┬──────────────────────────┤
-│  FP8 E4M3 向量权重：256 × 1 B = 256 B              │  UE8M0 缩放因子：8 B     │
-│  [e0 e1 ... e31][e32 ... e63] ... [e224 ... e255] │  [s0 s1 s2 s3|s4 s5 s6 s7]│
-│  └─ block 0 ───┘ └─ block 1 ─┘    └─ block 7 ────┘ │  每 32 个 FP8 共享 1 B   │
+│  FP8 E4M3 向量权重：256 × 1 B = 256 B             │  UE8M0 缩放因子：8 B     │
+│  [e0 e1..e31][e32..e63] ... [e224..e255]          │  [s0 s1 s2 s3|s4..s7]    │
+│  └─ block 0 ┘└─ block 1┘    └─ block 7 ─┘         │  每 32 个 FP8 共享 1 B   │
 ├───────────────────────────────────────────────────┼──────────────────────────┤
-│  驻留：CPU Host DRAM (默认, 183.11 GiB / 2 层)     │  驻留：GPU HBM (LSA 全聚) │
-│  通路：Issue Warp -> NCCL GIN + GDAKI RDMA GET     │  通路：SF Warp -> NVLink  │
-│  对齐：行切分按 lcm(256, engram_parallel_size)     │  打包：CUDA  2×int32 / 行 │
-│  Ascend 特例：FORCE_GPU_STORAGE=True -> 全入 HBM   │       Ascend 4×int16 / 行 │
+│  驻留：CPU Host DRAM (默认, 183.11 GiB / 2 层)    │  驻留：GPU HBM (LSA 全聚)│
+│  通路：Issue Warp -> NCCL GIN + GDAKI RDMA GET    │  通路：SF Warp -> NVLink │
+│  对齐：行切分按 lcm(256, engram_parallel_size)    │  打包：CUDA  2×int32 / 行│
+│  Ascend 特例：FORCE_GPU_STORAGE=True -> 全入 HBM  │       Ascend 4×int16 / 行│
 └───────────────────────────────────────────────────┴──────────────────────────┘
 
 单 Token 查表聚合量（8 heads × 3 n-grams {2,3,4} = 24 lookups / layer）：
@@ -758,21 +774,21 @@ fetched_sf 接收区列主序落盘示意（engram_fetch.cuh:239，零额外转�
      └─ 单遍读写：读 X_{l-1} 一次 (40 KiB) + 写 X_l 一次 (40 KiB) + Y_{l-1}/X̄_l (20 KiB) = 100 KiB
 
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│  2. SM100 Mega-mHC SharedStorage (数据缓冲合计 221.0 KiB, 1024B 对齐)         │
+│  2. SM100 Mega-mHC SharedStorage (数据缓冲合计 221.0 KiB, 1024B 对齐)        │
 ├──────────────────────────────────────────────────────────────────────────────┤
-│  residual[4][4][64×64×2B]   = 128.0 KiB  (4-stage IO, 路由主序防 Bank 冲突)   │
-│  fn[2][2][4][24×32×4B]      =  48.0 KiB  (2-stage TF32 权重, 128B swizzle)    │
-│  x[4][64×64×2B]             =  32.0 KiB  (4-stage 子层输出 Y_{l-1})           │
-│  pre/post/comb_coeff[2]     =  12.0 KiB  (2+2+8 KiB, TMA 原生系数缓冲)        │
-│  hc_norm/x1_sqr_sums[2][64] =   1.0 KiB  (0.5+0.5 KiB, 2 个 Post WG 独立部分和)│
+│  residual[4][4][64×64×2B]   = 128.0 KiB  (4-stage IO, 路由主序防 Bank 冲突)  │
+│  fn[2][2][4][24×32×4B]      =  48.0 KiB  (2-stage TF32 权重, 128B swizzle)   │
+│  x[4][64×64×2B]             =  32.0 KiB  (4-stage 子层输出 Y_{l-1})          │
+│  pre/post/comb_coeff[2]     =  12.0 KiB  (2+2+8 KiB, TMA 原生系数缓冲)       │
+│  hc_norm/x1_sqr_sums[2][64] = 1.0 KiB (0.5+0.5 KiB, 2 Post WG 独立部分和)    │
 │  barriers (IO/Fn/A/Accum/Coeff/Stats/Mix) + tmem_base + next_norm_task_ticket│
 ├──────────────────────────────────────────────────────────────────────────────┤
-│  TMEM (WG0 tcgen05 UMMA): A_stages (4×4×8 = 128 cols) + Accum (2×24 = 48 cols)│
-│                           合计 176 cols (按硬件对齐分配)                      │
+│  TMEM (WG0 tcgen05 UMMA): A_stages (4×4×8=128 cols) + Accum (2×24=48 cols)   │
+│                           合计 176 cols (按硬件对齐分配)                     │
 └──────────────────────────────────────────────────────────────────────────────┘
 
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│  3. WG4 Mix Worker 单 Warp 寄存器驻留：20 步 Sinkhorn 零 SMEM / 零 syncthreads│
+│  3. WG4 Mix Worker 单 Warp 寄存器驻留：20 步 Sinkhorn 零 SMEM/零 syncthreads │
 ├──────────┬──────────┬─────────────────────────────────────────┬──────────────┤
 │ Lane 0-3 │ Lane 4-7 │          Lane 8-23 (Comb 4×4)           │ Lane 24-31   │
 │ Pre (4)  │ Post (4) │  r0:[ 8..11]  r1:[12..15]               │   Inactive   │

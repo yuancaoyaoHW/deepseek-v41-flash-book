@@ -6,6 +6,12 @@
 
 ---
 
+> **系统定位锚（Macro ↔ Micro）**  
+> - **全栈坐标与上下游**：`L3 · 推理引擎与存储` · 上游 [05 DSpark](./05_DSpark推测解码.md) · [06–10 算子库](./06_FlashMLA源码.md) → **本章** → 下游 [12 KV 存储](./12_KVCache与存储系统.md) · [14 分布式](./14_分布式推理与通信.md)  
+> - **服务的因果主链**：`C2`（`clip_prefix`）· `C7`（三段共享 CUDA Graph）· `C8`（ZOS 零开销调度）· `C9`（`BATCH_INVARIANT`）  
+> - **128K 统一标本账单**：统筹 `S1`（准入）、`S6`（YoCo 截断）、`S9`（ZOS 乐观推进 + Graph 间隙仅 **~2%** `[D]`）与 `S16`（并行验证采样与延迟回收）。  
+> - **反事实雪崩（缺省/写坏后果）**：误关 `ZOS` 或三段 Graph 会重新暴露数百 μs CPU 调度气泡；误改 `slot 0 dummy` 或 `replay_done` Event 会触发越界访存或竞态覆写。
+
 ## 1. 本章技术目标
 
 读完本章后，读者应能够：
@@ -629,11 +635,11 @@ DeepInfer 将显存缓存严格划分为两块独立的连续大 buffer：
 ```text
 StateBlock[state_id]  (总字节数 = total_bytes_kvstore，每 SWA 层按 32B 对齐)
 ┌──────────────────────────────────────┬─────────────────────────────────────────────┐
-│        stored region (落盘)           │           dropped region (不落盘)            │
+│        stored region (落盘)          │           dropped region (不落盘)           │
 ├──────────────────────────────────────┼───────────────────────┬─────────────────────┤
 │  Encoder SWA layers (0..19)          │ YOCO Consumer SWA     │ Compression states  │
 │  [num_store, ring_len, 1, 528 B]     │ (layers 20..39)       │ ca_state / ica_state│
-│  └─ state_size_to_disk = 1,415,040 B │ (依赖 Prefill 重算)    │ (fp32, 无跨边界依赖)  │
+│  └─ state_size_to_disk = 1,415,040 B │ (依赖 Prefill 重算)   │ (fp32, 无跨边界依赖)│
 └──────────────────────────────────────┴───────────────────────┴─────────────────────┘
   ▲ PE->CE 传输两部分；to-disk 只需按 state_size_to_disk 截断即可排除整个 dropped region
 ```
@@ -651,7 +657,7 @@ StateBlock[state_id]  (总字节数 = total_bytes_kvstore，每 SWA 层按 32B �
 CUDA stream (单一执行流，严格串行无气泡)
 ┌───────────────────────────┐   ┌─────────────────────────────────┐   ┌───────────────────────────────┐
 │ CudaGraphRunner.replay()  │ → │ TargetSamplingCudaGraphRunner   │ → │ DFlashCudaGraphRunner.replay()│
-│ • 主模型 Forward           │   │ • output_norm + lm_head GEMM    │   │ • forward_drafts (SWA)        │
+│ • 主模型 Forward           │   │ • output_norm + lm_head GEMM    │   │ • forward_drafts (SWA)       │
 │ • update_main_cache()     │   │ • apply_token_bitmask (pinned)  │   │ • ConfidenceHead + markov     │
 │ • eplb.update_step()      │   │ • DeepSelect + fused_sample     │   │ • DeepSelect + fused_sample   │
 └─────────────┬─────────────┘   └───────────────┬─────────────────┘   └───────────────┬───────────────┘

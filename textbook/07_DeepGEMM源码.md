@@ -6,6 +6,12 @@
 
 ---
 
+> **系统定位锚（Macro ↔ Micro）**  
+> - **全栈坐标与上下游**：`L2 · 底层算子与编译` · 上游 [03 MoE](./03_MoE与专家路由.md) · [04 Engram/mHC](./04_Engram与mHC.md) → **本章** → 下游 [11 DeepInfer](./11_DeepInfer推理引擎.md) · [13 GPU 硬件原理](./13_GPU硬件执行原理.md)  
+> - **服务的因果主链**：`C5`（`Mega-mHC` 6-WG）· `C6`（`Mega-MoE` 单核融合）· `C8`（`DeepJIT` 运行时编译特化）  
+> - **128K 统一标本账单**：承载 `S14` 核心算力（FP4/FP8 `tcgen05` + UTCCP）与 `S15`（`Mega-mHC`）；Prefill `18.66 GF/tok` 与 Decode 矩阵乘吞吐均由此决定 `[A][D]`。  
+> - **反事实雪崩（缺省/写坏后果）**：若 `UTCCP 4×32` 缩放因子未预转置或 SMEM Ring 屏障计数失配，将直接导致 Blackwell Tensor Core 读错 scale 或内核死锁。
+
 ## 1. 本章技术目标
 
 在 DeepSeek-V4.1-Flash 底层推理与训练栈中，几乎所有计算密集型算子（Dense/Grouped FP8×FP8、FP8×FP4、FP4×FP4、BF16 GEMM、Lightning Indexer 的 MQA Logits、mHC 投影与混合、MoE 路由器与融合 Expert-EP 执行）都收敛到 **DeepGEMM** 这一套无重型模板依赖、仅在运行时通过 **DeepJIT** 编译的 CUDA/PTX 内核库 `[A][B]`（[README.md#L3-L7](https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/README.md#L3-L7)）。
@@ -83,6 +89,9 @@ flowchart TB
 2. **SM90 vs SM100 缩放同步的代际飞跃**：Hopper `wgmma` 不原生支持块缩放，必须由 CUDA Core 在每次 `wgmma_wait<0>` 后把寄存器 `accum` 乘以 `scale_a * scale_b` 累加到另一组 `final_accum` 寄存器（双倍累加器寄存器压力）`[A]`（[sm90_fp8_gemm_1d2d.cuh#L331-L345](https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/deep_gemm/include/deep_gemm/impls/sm90_fp8_gemm_1d2d.cuh#L331-L345)）；而 Blackwell `tcgen05.mma...block_scale` 直接从 TMEM 的 `[tmem_sfa]`/`[tmem_sfb]` 读取打包好的 `UE8M0` 指数，由 Tensor Core 硬件完成缩放并写入片上 TMEM，CUDA Core 在主循环 K 维度上**完全零介入** `[A]`（[tcgen05.cuh#L46-L86](https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/deep_gemm/include/deep_gemm/ptx/tcgen05.cuh#L46-L86)）。
 3. **Mega-MoE 将通信变成 Warp 级流水**：同一 Persistent 2-CTA Cluster 内同时驻留 Dispatch、Acts/SF Load、Weights/SF Load、MMA Issue、Scheduler 和 Epilogue/Combine 角色。L1 依赖 `l1_full_count` 逐 M-block 解锁，L2 通过 `L2KBlockDependency` 位掩码在**部分 L1 N-block 刚写完时就提前启动对应的 L2 K-block**，无需全局屏障等待整层 L1 结束 `[A]`（[inference.cuh#L150-L178](https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/deep_gemm/include/deep_gemm/scheduler/mega_moe/inference.cuh#L150-L178)）。
 
+```widget:deepgemm-utccp
+```
+
 ---
 
 ## 3. 原理解释
@@ -138,14 +147,14 @@ packed |= (values[3] <<  1u);   // exp(sf[4k+3]) -> bits [31:24]
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│ (1) 单元素 int32 packed UE8M0 位域布局（小端，4 个连续 K 指数打包为 1 个 u32） │
+│ (1) 单元素 int32 packed UE8M0 位域布局（小端，4 个连续 K 指数打成 1 u32）    │
 ├──────────────────────────────────────────────────────────────────────────────┤
-│ Bit:   31 ──────── 24 │ 23 ──────── 16 │ 15 ───────── 8 │  7 ────────── 0   │
-│ Byte:      Byte 3     │     Byte 2     │     Byte 1     │      Byte 0       │
-│ Field: exp(sf[4k+3])  │ exp(sf[4k+2])  │ exp(sf[4k+1])  │  exp(sf[4k+0])    │
-│ Shift: values[3] << 1 │ values[2] >> 7 │ values[1] >>15 │  values[0] >> 23  │
-│ Note:  每个原始 float32 SF 必须满足 (val & 0x807fffffu) == 0（符号=0,尾数=0）  │
-│        编码 0x00..0xFE = 2^(e-127) 有限值；0xFF = NaN（gap 行统一填 0x00）    │
+│ Bit:   31 ──────── 24 │ 23 ──────── 16 │ 15 ───────── 8 │  7 ────────── 0    │
+│ Byte:      Byte 3     │     Byte 2     │     Byte 1     │      Byte 0        │
+│ Field: exp(sf[4k+3])  │ exp(sf[4k+2])  │ exp(sf[4k+1])  │  exp(sf[4k+0])     │
+│ Shift: values[3] << 1 │ values[2] >> 7 │ values[1] >>15 │  values[0] >> 23   │
+│ Note:  每个原始 float32 SF 必须满足 (val & 0x807fffffu) == 0（符号=0,尾数=0）│
+│        编码 0x00..0xFE = 2^(e-127) 有限值；0xFF = NaN（gap 行统一填 0x00）   │
 └──────────────────────────────────────────────────────────────────────────────┘
 
 ┌──────────────────────────────────────────────────────────────────────────────┐
@@ -153,38 +162,38 @@ packed |= (values[3] <<  1u);   // exp(sf[4k+3]) -> bits [31:24]
 │     Shape: [·, mn, packed_sf_k]   packed_sf_k = ceil_div(k, gran_k * 4)      │
 │     Stride: (align(mn,4)*packed_sf_k,  1,  align(mn,4))   (ALIGN_MN = 4)     │
 ├──────────────────────────────────────────────────────────────────────────────┤
-│ 例: mn=6, packed_sf_k=3, align(6,4)=8 -> 每 K-slice 占 8*4B = 32B (16B 对齐)  │
-│ Elem#:   0  1  2  3  4  5  6  7 │  8  9 10 11 12 13 14 15 │ 16 17 18 19 ... │
-│ Data:   m0 m1 m2 m3 m4 m5 __ __ │ m0 m1 m2 m3 m4 m5 __ __ │ m0 m1 m2 m3 ... │
-│         └──── K-slice 0 (4×gK) ─┘ └──── K-slice 1 (4×gK) ─┘ └── K-slice 2 ──  │
-│         (__ 为 TMA 16B 对齐填充槽，永不作为有效缩放因子读取)                  │
+│ 例: mn=6, packed_sf_k=3, align(6,4)=8 -> 每 K-slice 占 8*4B = 32B (16B 对齐) │
+│ Elem#:   0  1  2  3  4  5  6  7 │  8  9 10 11 12 13 14 15 │ 16 17 18 19 ...  │
+│ Data:   m0 m1 m2 m3 m4 m5 __ __ │ m0 m1 m2 m3 m4 m5 __ __ │ m0 m1 m2 m3 ...  │
+│         └──── K-slice 0 (4×gK) ─┘ └──── K-slice 1 (4×gK) ─┘ └── K-slice 2 ── │
+│         (__ 为 TMA 16B 对齐填充槽，永不作为有效缩放因子读取)                 │
 └──────────────────────────────────────────────────────────────────────────────┘
 
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│ (3) UTCCP 4×32 缩放因子转置（单个 128-row MN 块，单个 packed K-slice）        │
-│     要求 mn % 128 == 0；每次覆盖 128 个 int32 = 512 B，送入 4 列 TMEM         │
+│ (3) UTCCP 4×32 缩放因子转置（单个 128-row MN 块，单个 packed K-slice）       │
+│     要求 mn % 128 == 0；每次覆盖 128 个 int32 = 512 B，送入 4 列 TMEM        │
 ├──────────────────────────────────────────────────────────────────────────────┤
-│ 转置前（Section 3 线性 MN-major）: reshape(num_groups, -1, 4, 32, packed_sf_k)│
-│        col 0  col 1  col 2  ...  col 31  (每个元素 = 1 个 uint32 packed SF)   │
-│ row 0: [  0 ][  1 ][  2 ]  ...  [  31 ]   ← t ∈ [  0,  31], q=0 (t>>5 = 0)  │
-│ row 1: [ 32 ][ 33 ][ 34 ]  ...  [  63 ]   ← t ∈ [ 32,  63], q=1 (t>>5 = 1)  │
-│ row 2: [ 64 ][ 65 ][ 66 ]  ...  [  95 ]   ← t ∈ [ 64,  95], q=2 (t>>5 = 2)  │
-│ row 3: [ 96 ][ 97 ][ 98 ]  ...  [ 127 ]   ← t ∈ [ 96, 127], q=3 (t>>5 = 3)  │
+│ 转置前（Section 3 线性 MN-major）: reshape(num_groups,-1,4,32,packed_sf_k)   │
+│        col 0  col 1  col 2  ...  col 31  (每个元素 = 1 个 uint32 packed SF)  │
+│ row 0: [  0 ][  1 ][  2 ]  ...  [  31 ]   ← t ∈ [  0,  31], q=0 (t>>5 = 0)   │
+│ row 1: [ 32 ][ 33 ][ 34 ]  ...  [  63 ]   ← t ∈ [ 32,  63], q=1 (t>>5 = 1)   │
+│ row 2: [ 64 ][ 65 ][ 66 ]  ...  [  95 ]   ← t ∈ [ 64,  95], q=2 (t>>5 = 2)   │
+│ row 3: [ 96 ][ 97 ][ 98 ]  ...  [ 127 ]   ← t ∈ [ 96, 127], q=3 (t>>5 = 3)   │
 │                                                                              │
 │ ──► .transpose(2, 3) ──► / 核内 utccp_required_smem_warp_transpose ──►       │
-│        (lane_idx 跨步 32 读 values[0..3]，再以 16B 向量写回 lane_idx * 4)     │
+│        (lane_idx 跨步 32 读 values[0..3]，再以 16B 向量写回 lane_idx * 4)    │
 │                                                                              │
-│ 转置后（UTCCP 4×32 硬件直读布局，32 行 × 4 列 = 32×16B，TMEM DP lane 对应）   │
+│ 转置后（UTCCP 4×32 硬件直读布局，32 行 × 4 列 = 32×16B，TMEM DP lane 对应）  │
 │           +0      +1      +2      +3       offset (int32)                    │
-│ lane  0: [  0 ]  [ 32 ]  [ 64 ]  [ 96 ]    @ base +   0  (16B 连续)           │
-│ lane  1: [  1 ]  [ 33 ]  [ 65 ]  [ 97 ]    @ base +   4  (16B 连续)           │
+│ lane  0: [  0 ]  [ 32 ]  [ 64 ]  [ 96 ]    @ base +   0  (16B 连续)          │
+│ lane  1: [  1 ]  [ 33 ]  [ 65 ]  [ 97 ]    @ base +   4  (16B 连续)          │
 │   ...      ...     ...     ...     ...       ...                             │
-│ lane 31: [ 31 ]  [ 63 ]  [ 95 ]  [127 ]    @ base + 124  (16B 连续)           │
+│ lane 31: [ 31 ]  [ 63 ]  [ 95 ]  [127 ]    @ base + 124  (16B 连续)          │
 │                                                                              │
-│ 映射公式（Mega-MoE 核内激活 SF 直写，跳过 Transposer Warp）:                  │
+│ 映射公式（Mega-MoE 核内激活 SF 直写，跳过 Transposer Warp）:                 │
 │   dst = (t & ~127u) + (t & 31u) * 4 + ((t >> 5) & 3u)                        │
 │ ──► SM100_UTCCP_4x32dp128bit_{1,2}cta::copy(sf_desc, tmem_col + i * 4) ──►   │
-│     写入 TMEM 的 4 个连续列（配合 umma instr_desc.sf_id 选择 4 个子块之一）    │
+│     写入 TMEM 的 4 个连续列（配合 umma instr_desc.sf_id 选择 4 个子块之一）  │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -516,12 +525,12 @@ L2 Epilogue 在读取 TMEM 前提前拉取 `cached_src_metadata[j]`（`(dst_rank
 └──────────────────────────────────────────────────────────────────────────────┘
 
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│ Mega-MoE 2-CTA Cluster 固定 Warp 分工槽与寄存器预算图                         │
+│ Mega-MoE 2-CTA Cluster 固定 Warp 分工槽与寄存器预算图                        │
 │ 布局: Dispatch(4w) + NonEpilogue(4w) + Epilogue(8w = 2 WG) = 16 Warps (512T) │
 │ 约束: reg_disp*128 + reg_non_epi*128 + reg_epi*256 <= 64,512 (per SM)        │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │ 寄存器配额:  E/R <= 64 → 48 / 40 / 208 (总=64,512)                           │
-│              E/R >  64 → 96 / 88 / 160 (总=64,512, 给 Scheduler 防溢出)       │
+│              E/R >  64 → 96 / 88 / 160 (总=64,512, 给 Scheduler 防溢出)      │
 ├──────────────┬───────────────────────────────┬───────────────────────────────┤
 │ Warp 槽位    │ CTA 0 (is_leader_cta == true) │ CTA 1 (block_rank == 1)       │
 ├──────────────┼───────────────────────────────┼───────────────────────────────┤

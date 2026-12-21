@@ -6,6 +6,12 @@
 
 ---
 
+> **系统定位锚（Macro ↔ Micro）**  
+> - **全栈坐标与上下游**：`L1 · 模型算法架构` · 上游 [01 模型架构](./01_DeepSeek模型架构.md) → **本章** → 下游 [07 DeepGEMM](./07_DeepGEMM源码.md) · [08 DeepEP](./08_DeepEP源码.md) · [14 分布式推理](./14_分布式推理与通信.md)  
+> - **服务的因果主链**：`C6`（Decode 内存墙 → 384 MXFP4 专家 + `Wide-EP64` + EPLB/LPLB）  
+> - **128K 统一标本账单**：主导 `S14` 单步关键路径最大块（估算占 Decode `t_step=11.52 ms` 的 **~42%** `[D]`）；`384` 路由专家 MXFP4 总重 **`268.95 GiB`**，EP64 单卡仅 **`4.20 GiB`** `[A][D]`。  
+> - **反事实雪崩（缺省/写坏后果）**：若将 `sqrtsoftplus`/`noaux_tc` 退回旧版 `sigmoid` 或取消 EPLB/LPLB，热点专家倾斜会引发跨卡通信 Incast，单卡 Straggler 拖垮全组 EP64 尾延迟。
+
 ## 1. 本章技术目标
 
 在 DeepSeek-V4.1-Flash 的 552B 骨干参数中，MoE 层占据了 **545.08B（约 98.7%）** 的参数量 `[C]`（基于配置参数计算）。通过 40 层全 MoE 架构、`384` 个细粒度路由专家 + `1` 个共享专家、每 Token 仅激活 `6` 个路由专家，并结合 CED（Causal Encoder–Decoder）结构，模型实现了 **Prefill 8B / Decode 16B** 的极小激活参数量 `[B]`（Tech Report §2.1, p.7; §4.2.1, p.22）。
@@ -55,32 +61,38 @@
 下图（**图 3**）完整展示了单个 Token 经过 `ffn_norm` 后进入 DeepSeek-V4.1-Flash MoE 层的全链路：左侧为轻量级 `Gate` 路由器与双模态 `noaux_tc` 逻辑，中部并行展开 **Shared Expert**（本卡常驻，FP8）与 **Routed Experts**（跨卡 EP，MXFP4）两条分支，右侧经 `EP Combine` 加和并交还 `hc_post` 更新 4 路 Hyper-Connections 残差流。
 
 ```mermaid
+%% arch: ch03-moe-arch
 flowchart TB
-    subgraph PRE["① 残差折叠"]
+    IN["残差流 4×5120<br/>hc_pre + RMSNorm → x"]
+
+    subgraph ROUTER["① noaux_tc 选权解耦（bias 只管选谁，绝不污染权重）"]
         direction LR
-        RIN["残差流<br/>4 × 5120"] --> HCP["hc_pre + RMSNorm"] --> X["Token 表示 x"]
+        GATE["W_gate (BF16→FP32)<br/>绝不量化 · sᵢ=√softplus(zᵢ)"]:::model
+        SEL["选专家：sᵢ + bias / bias_vl<br/>全局 384 选 6"]:::key
+        EPLB["EPLB 逻辑→物理<br/>(rank+tok·23333)%dup"]:::engine
+        WT["算权重：绕过 bias 回查 sᵢ<br/>wₖ = 1.5·sₖ/(∑s+1e-20)"]:::mem
+        GATE --> SEL --> EPLB
+        GATE -->|"无偏直连"| WT
+        SEL -.->|"Top-6 索引"| WT
     end
 
-    subgraph ROUTER["② Gate / Router"]
+    subgraph EXP["② 非对称精度双路（MXFP4 省带宽 ∥ FP8 共享零通信）"]
         direction LR
-        GATE["W_gate 打分<br/>sqrt(softplus)"]:::model --> TOPK["noaux_tc Top-6<br/>文本 / 图像两套偏置"]:::key --> W["权重归一化 × 1.5"]
-        TOPK --> EPLB["EPLB<br/>逻辑 → 物理专家"]:::engine
+        DISP["EP Dispatch<br/>FP8 5,376 B"]:::comm --> GEMM["384×MXFP4 Grouped GEMM<br/>SwiGLU(limit=10) · 提前乘 wₖ"]:::kernel --> COMB["EP Combine<br/>BF16 10,304 B"]:::comm
+        SH["1×FP8 共享专家<br/>本卡常驻 · limit_num_sms"]:::mem -.->|"∥ 并行重叠 + bias 融合"| COMB
     end
 
-    subgraph EXP["③ 专家计算"]
-        direction LR
-        SH["共享专家 · FP8<br/>本卡常驻，直接处理 x"]:::model
-        DISP["EP Dispatch"]:::comm --> GEMM["Grouped GEMM × 2<br/>FP8 × MXFP4 + SwiGLU"]:::kernel --> COMB["EP Combine"]:::comm
-    end
+    OUT["y_routed + y_shared<br/>→ hc_post 写回 4 路"]
 
-    subgraph POST["④ 合并与写回"]
-        direction LR
-        ADD["y_routed + y_shared"] --> HCPOST["hc_post<br/>写回 4 路残差流"]
-    end
-
-    PRE --> ROUTER -->|"Top-6 专家与权重"| EXP -->|"两路输出求和"| POST
+    IN --> GATE
+    IN --> DISP
+    IN --> SH
+    EPLB --> DISP
+    WT -.->|"wₖ"| GEMM
+    COMB --> OUT
 
     classDef model fill:#3b82f622,stroke:#3b82f6
+    classDef mem fill:#10b98122,stroke:#10b981
     classDef kernel fill:#a855f722,stroke:#a855f7
     classDef comm fill:#f59e0b22,stroke:#f59e0b
     classDef engine fill:#06b6d422,stroke:#06b6d4
@@ -93,6 +105,9 @@ flowchart TB
 2. **两条分支的精度非对称性**：384 个路由专家占 98.5% 以上的 FFN 参数量，因此采用 **MXFP4（E2M1，per-32 `ue8m0`）** 权重压缩显存与 Decode 带宽；而 1 个共享专家每个 Token 必经且仅占 ~0.26% 参数，仍保留 **FP8（E4M3）** 以稳住通用表征质量 `[A]` [model.py#L874-L889](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L874-L889), [scaling-factor-format.md#L398](https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/docs/scaling-factor-format.md#L398)。
 3. **权重乘入时机差异**：在 HF 参考实现中，路由权重 `weights` 在 `Expert.forward` 的 `SiLU(gate) * up` 之后、`w2` 之前乘入 `[A]` [model.py#L850-L853](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L850-L853)；DeepInfer 的 unfused 路径同样在 `swiglu_forward_and_per_token_cast` 融合算子中将 `topk_weights` 乘入中间激活 `[A]` [mlp.py#L438-L444](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/mlp.py#L438-L444)——由于 `w2` 是无偏置线性映射，数学上等价于在 `w2` 输出后乘权重，但提前乘入能避免在 Combine 归约前保留额外的逐分支标量乘法。
 4. **Shared Expert 与 EP Combine 并行重叠**：在 DeepInfer 的 unfused 路径中，`shared_forward` 被调度在与 `EPBuffer.combine` 通信并行的计算流上，且通过 `limit_num_sms` 限制计算 SM 数量为通信预留 SM，再将 `shared_out` 作为 `bias` 参数直接融合进 `combine` epilogue `[A]` [mlp.py#L606-L615](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/mlp.py#L606-L615)。而在 NVLink 域内启用 `use_mega_moe` 时，Dispatch + L1 + SwiGLU + L2 + Shared + Combine 全部融合进单个持久内核 `sm100_fp8_fp4_mega_moe_inference_impl` `[A]` [mlp.py#L549-L560](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/mlp.py#L549-L560)。
+
+```widget:moe-router
+```
 
 ---
 
@@ -526,8 +541,8 @@ if to_physical_map_exists and lane_idx < num_physical_topk:
 
 ```text
 ╔══════════════════════════════════════════════════════════════════════════════╗
-║  1 个 MXFP4 量化块（沿 K 维连续 32 个权重元素）= 16 B 数据 + 1 B 缩放因子   ║
-║  平均存储开销 = 17 B / 32 elem = 0.53125 B/elem (4.25 bit/elem)             ║
+║  1 个 MXFP4 量化块（沿 K 维连续 32 个权重元素）= 16 B 数据 + 1 B 缩放因子    ║
+║  平均存储开销 = 17 B / 32 elem = 0.53125 B/elem (4.25 bit/elem)              ║
 ╚══════════════════════════════════════════════════════════════════════════════╝
 
 [Weight Block: 16 Bytes = float4_e2m1fn_x2 × 16]

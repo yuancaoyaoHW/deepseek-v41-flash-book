@@ -6,6 +6,12 @@
 
 ---
 
+> **系统定位锚（Macro ↔ Micro）**  
+> - **全栈坐标与上下游**：`L2 · 底层算子与编译` · 上游 [03 MoE](./03_MoE与专家路由.md) · [04 Engram/mHC](./04_Engram与mHC.md) → **本章** → 下游 [14 分布式推理与通信](./14_分布式推理与通信.md)  
+> - **服务的因果主链**：`C3`（`engram_fetch` 单边 RDMA GET）· `C6`（NCCL GIN `GDAKI` + `Hybrid Dispatch`）· `C10`（`DeepEP-Ascend`）  
+> - **128K 统一标本账单**：串联 `S4`（CPU DRAM Engram 预取，与 `L0` 计算重叠）与 `S14`（EP64 All-to-All，报文 `5,376/5,408 B` 对齐）`[A]`。  
+> - **反事实雪崩（缺省/写坏后果）**：若环境误设 `NCCL_GIN_TYPE!=3` 或缺少 `PCI_ATOMIC_MODE=4`，会出现 `GDAKI` 建链失败、Tail 原子增量堵塞与 P99 TBT 剧烈毛刺。
+
 ## 1. 本章技术目标
 
 在 DeepSeek-V4.1-Flash 的大规模专家并行（Wide-EP）推理与训练系统中，MoE 层的 All-to-All（`Dispatch` 与 `Combine`）以及 Engram 远端记忆查表是直接决定端到端延迟与集群算力利用率的通信命脉。然而，如果仅凭早期社区文章记忆 DeepEP V1，极易产生**版本错位误解**——在本文所依据的官方主分支快照 **DeepEP V2.6**（`009ee50ae7f0`）中，底层已发生彻底重构 `[A][B]`：
@@ -155,6 +161,9 @@ flowchart TB
    - **Hybrid 模式**：Scale-out Warp 按 `dst_expert_idx / kNumExpertsPerScaleout` 对**目标节点（Rail）去重**，通过同 Rail 网卡仅发 **1 份**到远端节点对应序号的 GPU（如本卡 `scaleup_rank_idx=k` 发往远端节点 `scaleup_rank_idx=k`），再由远端该 GPU 的 **Forward Warp** 经高带宽 NVLink 扇出转发给目标节点内的 3 张卡 `[A]` [hybrid_dispatch.cuh#L395-L418](https://github.com/deepseek-ai/DeepEP/blob/009ee50ae7f076c2e73a15318a4429a442971c5f/deep_ep/include/deep_ep/impls/ep/hybrid_dispatch.cuh#L395-L418), [hybrid_dispatch.cuh#L552-L596](https://github.com/deepseek-ai/DeepEP/blob/009ee50ae7f076c2e73a15318a4429a442971c5f/deep_ep/include/deep_ep/impls/ep/hybrid_dispatch.cuh#L552-L596)。
 3. **为什么 Engram Fetch 选择单边 `gin.get` 而非双边 `put`？**
    Engram 查表属于典型的“读稀疏大表”模式：远端节点存储只读的 N-gram Embedding 分片（甚至驻留在 CPU Host DRAM 上），无需远端 GPU 消耗 SM 参与打包发送；本地 Issue Warp 只需直接向网卡投递 RDMA READ（`gin.get`）描述符即可完成零远端算力介入的跨机拉取 `[A]` [engram_fetch.cuh#L124-L129](https://github.com/deepseek-ai/DeepEP/blob/009ee50ae7f076c2e73a15318a4429a442971c5f/deep_ep/include/deep_ep/impls/engram/engram_fetch.cuh#L124-L129)。
+
+```widget:deepep-wire
+```
 
 ---
 

@@ -13,6 +13,12 @@
 
 ---
 
+> **系统定位锚（Macro ↔ Micro）**  
+> - **全栈坐标与上下游**：`L4 · 硬件与分布式` · 上游 [06–10 算子库](./06_FlashMLA源码.md) → **本章** → 下游 [15 性能分析与 Benchmark](./15_性能分析与Benchmark.md)  
+> - **服务的因果主链**：`C1/C4/C5/C6/C8` 的微架构物理底盘（`tcgen05`/TMEM/TMA/SMEM/PDL/L2 Locality Domain）  
+> - **128K 统一标本账单**：解释 `S12–S15` 单卡内部五流并发如何压榨 **B200 180 GB HBM3e (8.0 TB/s) / 4,500 TF FP8** 并规避 8 大反优化陷阱 `[A][B][D]`。  
+> - **反事实雪崩（缺省/写坏后果）**：忽略 `setmaxnreg` 寄存器重配、SW128 异或映射或零 Spill 编译门禁，即使算法数学正确也会因寄存器溢出或 Bank Conflict 丢掉大半吞吐。
+
 ## 1. 本章技术目标
 
 本章**不是** CUDA 编程入门，而是站在 GPU 微架构与 PTX/SASS 性能工程视角，完全围绕 **DeepSeek-V4.1-Flash 真实生产级算子代码**（`FlashMLA`、`DeepGEMM`、`DeepEP`、`DeepSelect`、`TileKernels`、`DeepInfer`、`DeepJIT`），把现代 NVIDIA GPU（以 Blackwell **SM100/SM103** 为主线，对照 Hopper **SM90**）的执行机制彻底讲透。
@@ -119,6 +125,9 @@ sequenceDiagram
 2. **双层 `mbarrier` 环消除伪串行**：原始字节搬运（`bar_raw_ready`/`bar_raw_free` 或 `NUM_RAW_BARS=2` 的 `bar_raw_kv_full`/`bar_wg1_past_raw`）、反量化 tile（`bar_quant_part_dequant_ready`/`bar_sv_done`）以及索引元数据（`NUM_INDEX_BUFS=4` 的 `bar_valid_coord_ready`/`bar_valid_coord_free`）各自独立维护环形索引与奇偶 `phase`，让 TMA 预取、反量化、Tensor Core、Softmax 与 Epilogue 在时间上完全交错 `[A]`。
 3. **PDL 消除 Grid 尾效应气泡**：在 `head64/kernel.cuh`（代码保留了触发点但当前发射处注释了 PDL 属性以规避潜在编译器 Bug，详见 8.3 节）及 `DeepGEMM` 的全系 SM100 算子中，生产者核在完成最后一次 TMEM 计算依赖后提前发出 `cudaTriggerProgrammaticLaunchCompletion()`，让后继核得以并行完成 SMEM/TMEM 初始化，再于读取上游数据前停在 `cudaGridDependencySynchronize()` `[A]`。
 
+```widget:gpu-pdl-streams
+```
+
 ---
 
 ## 3. 原理解释：DeepSeek 源码视角下的 20 个 GPU 硬件核心主题
@@ -157,9 +166,9 @@ HBM3e (8 TB/s 级)
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│  Off-SM 片外与共享存储层级                                                    │
-│  HBM3e (192 GB, ~7.7-8.0 TB/s) ◄──► L2 Cache (126 MB, Slice 局部性感知)       │
-│   └─ Cache Hint: L2::EVICT_FIRST (流式 KV/输出) | EVICT_LAST (共享 Fn 权重)   │
+│  Off-SM 片外与共享存储层级                                                   │
+│  HBM3e (192 GB, ~7.7-8.0 TB/s) ◄──► L2 Cache (126 MB, Slice 局部性感知)      │
+│   └─ Cache Hint: L2::EVICT_FIRST (流式 KV/输出) | EVICT_LAST (共享 Fn 权重)  │
 └───────────────────────────────┬──────────────────────────────────────────────┘
                                 │ 异步 DMA (TMA, 128B 对齐) / LDG.256 (32B/thread)
                                 ▼

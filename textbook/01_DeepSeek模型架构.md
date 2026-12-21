@@ -9,6 +9,12 @@
 
 ---
 
+> **系统定位锚（Macro ↔ Micro）**  
+> - **全栈坐标与上下游**：`L1 · 模型算法架构` · 上游 [00 总览与技术地图](./00_总览与技术地图.md) / [00B 因果地图](./00B_全栈因果地图与单请求解剖标本.md) → **本章** → 下游 [02 CED 与 Attention](./02_CED与Attention.md) · [03 MoE](./03_MoE与专家路由.md) · [04 Engram/mHC](./04_Engram与mHC.md) · [05 DSpark](./05_DSpark推测解码.md)  
+> - **服务的因果主链**：`C1` / `C3` / `C7`（详参 [00B §3](./00B_全栈因果地图与单请求解剖标本.md)）  
+> - **128K 统一标本账单**：贯穿 `S3`（ViT 1,024 图 token）与 `S5`（Causal Encoder `L0–L19` 8B 激活）及 `S10–S16`（Decode 40L 16B + DSpark 3L）；精确账本为 **551.88B 骨干 + 196.61B Engram 表 + 14.23B DSpark + 0.49B ViT** `[A][B]`。  
+> - **反事实雪崩（缺省/写坏后果）**：若错把 40L CED 当成传统 40L Decoder-Only 或混用 V3（671B/256 专家）参数，整本书的 KV 字节、EP 显存切分与 Prefill 算力估算会全盘错位。
+
 ## 1. 本章技术目标
 
 读完本章后，你应能够从**模型架构师**、**算子/内核工程师**和**推理系统工程师**三个视角，精确回答以下问题：
@@ -531,19 +537,23 @@ class Aligner(nn.Module):
 
 ---
 
-### 6.5 生产引擎对照：`DeepInfer` vs HF 参考实现
+### 6.5 生产引擎对照：DeepInfer vs vLLM vs SGLang
 
-`repos/DeepInfer/deepinfer/model_executor/models/` 中的真实生产实现保留了完全一致的数学语义，但在系统架构上做了大量面向高吞吐/低延迟的工程重构 `[A]`：
+三大生产推理引擎在保持 DeepSeek-V4.1-Flash 数学语义一致的前提下，围绕 CED/YOCO、CSA2、MXFP4 MoE、Single-Pass mHC、Engram、ViT 与 DSpark 采取了不同的系统落地路径：`DeepInfer` 列基于锁仓源码 `[A]` 与官方报告 `[B]`，`vLLM V1` 与 `SGLang` 列基于公开架构文档与社区 V4/V4.1 适配配方 `[C]`（部分前沿并行组合与预览分支随版本快速演进 `[U]`）：
 
-| 维度 | HF 参考实现 (`inference/model.py`, `vision.py`) | `DeepInfer` 生产实现 (`model_executor/models/*`) |
-| :--- | :--- | :--- |
-| **CED / YOCO Prefill 截断** | `Transformer.forward`（`L1264-L1270`）Prefill 仍跑完**全部 40 层**；`L20` 直接用自身输入 `H_20` 算全局 KV（与 Eq. (1) 数学等价，但未省去 `L20..L39` 算力）`[A]` | `DeepseekModel._init_yoco` 与 `forward`（[deepseek.py#L119-L139](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L119-L139), [#L219-L235](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L219-L235)）及 [yoco.py#L112-L144](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/yoco.py#L112-L144) 实现 `compact` / `mask` 两种截断模式，在 `n_prefill_layer=20` 边界切视图并仅对保留区间执行 Decoder `[A]` |
-| **并行策略** | 仅简单 TP（`Column/RowParallelLinear`）+ EP（专家切片 + `all_reduce`） | 支持 **Mirror Context Parallel（CP）**（[deepseek.py#L155-L176](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L155-L176), [#L269-L272](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L269-L272)）与 **EPLB** 动态专家负载均衡（[deepseek.py#L346-L387](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L346-L387)）`[A]` |
-| **Single-Pass mHC 融合** | 显式 `hc_mixes` + `hc_pre` + `hc_post` + `hc_split_sinkhorn` 多个 kernel | `HCLayerMixin` 延迟 `HCLazyPostData` 并提供 `_mega_mhc` 融合 kernel，兼容 `hc_shifted=True/False`（[hc.py#L155-L220](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/hc.py#L155-L220), [deepseek.py#L253-L267](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L253-L267)）`[A]` |
-| **注意力投影精度与融合** | `convert.py` 将 `wo_a` 离线反量化为 **`bf16`**，用 `torch.einsum` 执行（[convert.py#L157-L173](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/convert.py#L157-L173)）`[A]` | `wo_a`（`wv_weight`）保持 **`float8_e4m3fn`**，在 SM100/SM103 (Blackwell) / Ascend (`dav-3510`) 上调用 `deep_gemm.experimental.v41f_wv_o_proj` 与 `v41f_qkv_lora` 融合 kernel（[v41f_projections.py#L35-L154](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/v41f_projections.py#L35-L154)）`[A]` |
-| **Engram 存储与预取** | 权重分片驻留 **GPU**，同步查表反量化为 `bf16`（[model.py#L309-L325](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L309-L325)）`[A]` | 默认将 FP8 表（`183.11 GiB`）驻留 **CPU Host DRAM**、UE8M0 scale（`5.72 GiB`）驻留 **GPU HBM**（除非设 `DEEPINFER_ENGRAM_FORCE_GPU_STORAGE` 或 `ascend` 后端），通过 **DeepEP V2.6 NCCL GIN (`GDAKI`)** 在 `forward` 起始调用 `engram_runtime.fetch` 异步预取并在 `L1/L14` 的 `hc_post_intervention` 钩子消费（[deepseek.py#L212-L216, L518](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L212-L216), [decoder_layer.py#L111-L116](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/decoder_layer.py#L111-L116)）`[A]` |
-| **ViT 与图像预处理** | `PIL.ImageOps.pad` CPU 预处理 + `F.scaled_dot_product_attention` + `F.unfold` | Worker 传裸 RGB uint8 bytes，GPU 端 `rgb_pad_to_patches` 补齐归一化 + `_flash_attn_fwd` varlen + `deep_gemm.bf16_gemm_nt` + `batch_downsample_tl` + `_split_cached_prefix` 跳过已缓存前缀图片（[deepseek_vl.py#L42-L174](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek_vl.py#L42-L174), [vl_aligner.py#L138-L160](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/vision_encoder/vl_aligner.py#L138-L160), [vit.py#L115-L138](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/vision_encoder/vit.py#L115-L138)）`[A]` |
-| **DSpark 投机解码** | 仅实现了 `forward_spec` 单步前向，`generate.py` 未接入验证循环（见 `model.py#L129-L130` 注释） | 完整的 `DFlash` 引擎集成 + CUDA Graph 捕获（`dflash_input_store` 在主模型图内写入 `DFlash main cache`，[deepseek.py#L248-L251](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L248-L251), [mtp/dflash.py#L86-L120](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/mtp/dflash.py#L86-L120)）`[A]` |
+| 维度 | `DeepInfer` (`cdd32f0c`) `[A][B]` | `vLLM V1` `[C]` | `SGLang` `[C]` |
+| :--- | :--- | :--- | :--- |
+| **CED / YOCO 截断与 CSA2 Attention** | `DeepseekModel._init_yoco` 与 `forward`（[deepseek.py#L119-L139](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L119-L139), [#L219-L235](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L219-L235)）及 [yoco.py#L112-L144](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/yoco.py#L112-L144) 实现 `compact`/`mask` 截断（`n_prefill_layer=20`）；原生 `FlashMLA` + `DeepSelect`；`wo_a`（`wv_weight`）保持 **`float8_e4m3fn`**，调用 `deep_gemm.experimental.v41f_wv_o_proj` 与 `v41f_qkv_lora`（[v41f_projections.py#L35-L154](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/v41f_projections.py#L35-L154)）`[A]` | 提供 V4.1 稀疏 MLA 后端（如 `FLASHINFER_MLA_SPARSE_DSV41` / `FlashMLA`），通过 `--kv-cache-dtype fp8`（或 `fp4` 映射）与 `--attention-config '{"indexer_kv_dtype":...}'` 适配 CSA2 压缩缓存与索引器 `[C]` | 通过 `dsv4` 专用路径集成 `FlashInfer` / `trtllm_mha`（SM100）/ `FlashMLA` 稀疏 MLA 与 CSA2 后端（部分最新特性需 preview/nightly 镜像）`[C][U]` |
+| **KV Cache 与前缀缓存（Global vs SWA）** | 异构分层：Global KV（`890 B/tok`）落 **100 PiB 3FS**（`10+2 EC`）；Encoder SWA 留 Host DRAM 经 400G VLAN 跨机拉取，配合 Encoder/Decoder SWA Bounded Replay `[B]` | V1 原生 PagedAttention 前缀缓存，跨节点/多级外部存储通过 **LMCache / NIXL** 连接器扩展 `[C]` | **RadixAttention**（基数树动态前缀复用）+ **HiCache / HiSparse**（GPU↔Host↔存储多级缓存），高前缀复用 Agent 场景友好 `[C]` |
+| **MoE 算子与并行通信（384 MXFP4）** | `DeepGEMM Mega-MoE`（NVLink 域内单核融合）+ `DeepEP V2.6` + **Mirror CP**（[deepseek.py#L155-L176](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L155-L176), [#L269-L272](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L269-L272)）+ **EPLB**（[deepseek.py#L346-L387](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L346-L387)）/ LPLB；生产推荐 Prefill `EP2–8` / Decode Wide-EP `EP64–128` `[A][B]` | 支持 `--moe-backend deep_gemm_mega_moe`、CUTLASS / Triton FusedMoE；支持 TP / PP / DP / Wide-EP / CP 及 EPD/PD 分离 + 可选 DeepEP / NIXL `[C]` | 支持 `--moe-a2a-backend deepep` / `megamoe` 与 `--moe-runner-backend flashinfer_mxfp4`；支持 TP / DP Attention / EP / PP 与 PD 分离（注意部分 DP+CP/PP 混排在早期预览版受拓扑限制）`[C][U]` |
+| **Single-Pass mHC 与算子融合** | `HCLayerMixin` 延迟 `HCLazyPostData` 并提供 `deep_gemm.mega_mhc` 单核（兼容 `hc_shifted=True/False`，[hc.py#L155-L220](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/hc.py#L155-L220), [deepseek.py#L253-L267](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L253-L267)），访存 `20d → 10d`；CSA2 Reuse 层 Prefill 仅 15 / Decode 仅 11 个 kernel `[A][B]` | 集成 mHC / Mega-mHC 融合算子，结合 `torch.compile` + 分段/全图 CUDA Graph 降低 launch 开销 `[C]` | 通过 TileLang / DeepGEMM / `sgl-kernel` 定制融合核支持 Single-Pass mHC，配合 CUDA Graph / ACL Graph `[C]` |
+| **Engram（196.6B 条件记忆）存储与预取** | 默认将 `183.11 GiB` FP8 表驻留 **CPU Host DRAM**、`5.72 GiB` UE8M0 SF 驻留 **GPU HBM**（除非设 `DEEPINFER_ENGRAM_FORCE_GPU_STORAGE` 或 `ascend` 后端），通过 **DeepEP V2.6 NCCL GIN (`GDAKI`)** 在 `forward` 起始调用 `engram_runtime.fetch` 异步预取并在 `L1/L14` 的 `hc_post_intervention` 钩子消费（[deepseek.py#L212-L216, L518](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L212-L216), [decoder_layer.py#L111-L116](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/decoder_layer.py#L111-L116)）`[A]` | 支持通过 `--engram-config '{"cpu_offload":true}'` 开启 Host 内存卸载，按通用推理管线调度稀疏表查询 `[C]` | `dsv4` 模型路径内置 FP8 Engram N-gram 查表模块，按后端支持 GPU 或 Host 卸载路径 `[C]` |
+| **ViT 多模态编码与 EPD 分离** | Worker 传裸 RGB uint8 bytes，GPU 端 `rgb_pad_to_patches` + `_flash_attn_fwd` varlen + `deep_gemm.bf16_gemm_nt` + `batch_downsample_tl` + `_split_cached_prefix`（[deepseek_vl.py#L42-L174](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek_vl.py#L42-L174), [vl_aligner.py#L138-L160](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/vision_encoder/vl_aligner.py#L138-L160), [vit.py#L115-L138](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/vision_encoder/vit.py#L115-L138)）；支持生产 EPD 分离 `[A][B]` | 统一多模态处理管线 + Encoder Cache，支持标准 VLM 批处理及可选 EPD/PD 分离部署 `[C]` | 原生 VLM 图像预处理与 ViT 执行，支持 RadixAttention 多模态前缀缓存及 PD 分离 `[C]` |
+| **DSpark 投机解码与异步调度** | 完整的 `DFlash` 引擎集成 + CUDA Graph 捕获（`dflash_input_store` 在主模型图内写入 `DFlash main cache`，[deepseek.py#L248-L251](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L248-L251), [mtp/dflash.py#L86-L120](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/mtp/dflash.py#L86-L120)）+ TileLang 置信度变长验证 + ZOS 零开销调度 `[A][B]` | 通过 `--speculative-config '{"method":"dspark","num_speculative_tokens":5}'` 启用 DSpark 投机验证，配合 V1 异步调度器 `[C]` | 通过 `--speculative-algorithm DSPARK` 复用同一 checkpoint 权重执行投机解码，配合 Zero-Overhead Batch Scheduler `[C]` |
+| **硬件栈与定位** | **极致专精 Co-design**：开源版仅支持 V4.1-Flash，**NVIDIA SM100**（CUDA ≥ 13.2）+ **Huawei Ascend 950DT**（CANN 9.3）原生双栈对等优化 `[A][B]` | **最广生态与异构覆盖**：覆盖主流开源 LLM/VLM，支持 NVIDIA（Hopper/SM100）、AMD ROCm 与 `vllm-ascend` `[C]` | **高前缀复用与敏捷迭代**：对 DeepSeek 家族 day-0 友好，支持 NVIDIA（SM100/Hopper）、AMD ROCm 与 Ascend NPU `[C]` |
+
+> - **HF 参考实现差异去向**：`inference/model.py` / `convert.py` 与生产引擎在 `wo_a` 精度、Prefill 全层执行、Engram GPU 同步查表及 DSpark 循环缺失等方面的语义差异已统一汇总于本章 `§9.1`（源码与论文差异说明）。
+> - **完整选型矩阵**：包含 `TensorRT-LLM` 在内的 11 维横向引擎对比与选型建议见 [16_技术演进与横向比较.md §7](./16_技术演进与横向比较.md)。
 
 ---
 
@@ -578,16 +588,16 @@ class Aligner(nn.Module):
 
 ```text
 ╔══════════════════════════════════════════════════════════════════════════════╗
-║  DeepSeek-V4.1-Flash (763.21B)  40+3 层 CED 拓扑 × GPU HBM / Host DRAM 切分   ║
+║  DeepSeek-V4.1-Flash (763.21B)  40+3 层 CED 拓扑 × GPU HBM / Host DRAM 切分  ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
 ║                                                                              ║
-║  [1] 40+3 层 CED 参数与 KV/Index 角色分布（从左至右 = 层深度 L0 → L42）       ║
+║  [1] 40+3 层 CED 参数与 KV/Index 角色分布（从左至右 = 层深度 L0 → L42）      ║
 ║  ┌───────────────┬─────────────────────────────────────────┬───────────────┐ ║
 ║  │ ViT + Aligner │        Causal Encoder (L0..L19)         │ Decoder(20..39│ ║
 ║  │  32L + 2L MLP │  20 层 | 275.12B (含 Engram 投影 0.31B) │ 20L | 275.12B │ ║
 ║  │   0.485B BF16 │  Prefill 激活 ≈ 7.89B (8B)              │ Decode +≈7.6B │ ║
 ║  │  (~0.90 GiB)  ├─────┬─────┬────────┬────────┬───────────┼───┬───┬───┬───┤ ║
-║  │  [E 节点/P节点]│ L0  │ L1  │ L2..L7 │ L8..L13│ L14..L19  │20 │24 │28 │32+│ ║
+║  │  [E 节点/P节点]│ L0  │ L1  │ L2..L7 │ L8..L13│ L14..L19  │20 │24 │28 │32+│║
 ║  │               │ SWA │★E#0 │ m=2 F+R│ m=2 F+R│★E#1 F+R   │F+C│RI │RI │RI │ ║
 ║  └───────────────┴─────┴─────┴────────┴────────┴───────────┴───┴───┴───┴───┘ ║
 ║      ★ E#0/E#1 = Engram 挂点 (L1, L14 前)     F = Full KV+Idx   R = Reuse    ║
@@ -600,31 +610,31 @@ class Aligner(nn.Module):
 ║                                            │ 14.23B (~7.4-8.5 GB MXFP4/8) │  ║
 ║                                            └──────────────────────────────┘  ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
-║  [2] 集群权重与内存平面切分（全模型总计 ≈ 476–478 GiB 权重 + 动态 KV 池）      ║
+║  [2] 集群权重与内存平面切分（全模型总计 ≈ 476–478 GiB 权重 + 动态 KV 池）    ║
 ║                                                                              ║
-║  ┌─ GPU HBM 平面（按 EP/TP 跨卡切分；注：示例单卡视图按集群总容量 ÷ EP） ──┐  ║
-║  │  ████████████████████████████████████████████████  Backbone 551.88B      │  ║
-║  │  ├─ 路由专家 (543.58B, MXFP4 E2M1+UE8M0/32)        268.95 GiB (288.8 GB) │  ║
-║  │  ├─ 非路由 FP8 (6.86B: Attn/Shared/EngramProj等)     ~6.59 GiB           │  ║
-║  │  └─ Embed(BF16)+Head(FP32)+Gate/mHC(FP32) (1.44B)    ~4.14 GiB           │  ║
-║  │  ▒▒▒▒▒▒▒▒ DSpark 草稿头 (14.23B, MXFP4/FP8/BF16)     ~7.3–8.5 GiB        │  ║
-║  │  ▓▓ Engram UE8M0/32 Scale Factor (全量复制/LSA 域)    5.72 GiB (3.125%)  │  ║
-║  │  ░░ ViT + Aligner (0.485B, BF16, 可独立驻留 E 节点)   0.90 GiB (0.97 GB) │  ║
-║  │  ── 动态区: Global KV (890 B/tok) + SWA 环形缓冲 + 10 GiB Indexer 上限   │  ║
-║  └──────────────────────────────────────────────────────────────────────────┘  ║
+║  ┌─ GPU HBM 平面（按 EP/TP 跨卡切分；注：示例单卡视图按集群总容量 ÷ EP） ──┐ ║
+║  │  ████████████████████████████████████████████████  Backbone 551.88B      │║
+║  │  ├─ 路由专家 (543.58B, MXFP4 E2M1+UE8M0/32)        268.95 GiB (288.8 GB) │║
+║  │  ├─ 非路由 FP8 (6.86B: Attn/Shared/EngramProj等)     ~6.59 GiB           │║
+║  │  └─ Embed(BF16)+Head(FP32)+Gate/mHC(FP32) (1.44B)    ~4.14 GiB           │║
+║  │  ▒▒▒▒▒▒▒▒ DSpark 草稿头 (14.23B, MXFP4/FP8/BF16)     ~7.3–8.5 GiB        │║
+║  │  ▓▓ Engram UE8M0/32 Scale Factor (全量复制/LSA 域)    5.72 GiB (3.125%)  │║
+║  │  ░░ ViT + Aligner (0.485B, BF16, 可独立驻留 E 节点)   0.90 GiB (0.97 GB) │║
+║  │  ── 动态区: Global KV (890 B/tok) + SWA 环形缓冲 + 10 GiB Indexer 上限   │║
+║  └──────────────────────────────────────────────────────────────────────────┘║
 ║        ▲                                             ▲                       ║
 ║        │ NVLink / LSA 拉取 SF                        │ DeepEP V2.6 NCCL GIN  ║
 ║        │ (5.72 GiB HBM)                              │ (GDAKI 单边 RDMA GET) ║
-║  ┌─────┴─────────────────────────────────────────────┴──────────────────────┐  ║
-║  │  CPU Host DRAM 平面（每机共享 fd + NCCL GIN 注册，零 GPU 常驻压力）       │  ║
-║  │  ████████████████████████████████████████████████  Engram FP8 E4M3 表    │  ║
-║  │  ├─ L1  表 #0: 384,006,168 × 256 (24 素数桶)        91.55 GiB            │  ║
-║  │  └─ L14 表 #1: 384,016,682 × 256 (24 素数桶)        91.56 GiB            │  ║
-║  │  合计 Engram FP8 权重体量                         183.11 GiB (196.61 GB) │  ║
-║  │  ── 短期池: 10% Host DRAM 存 SWA KV (2.58 MiB/seq, 分钟级 TTL)           │  ║
-║  └──────────────────────────────────────────────────────────────────────────┘  ║
+║  ┌─────┴─────────────────────────────────────────────┴──────────────────────┐║
+║  │  CPU Host DRAM 平面（每机共享 fd + NCCL GIN 注册，零 GPU 常驻压力）      │║
+║  │  ████████████████████████████████████████████████  Engram FP8 E4M3 表    │║
+║  │  ├─ L1  表 #0: 384,006,168 × 256 (24 素数桶)        91.55 GiB            │║
+║  │  └─ L14 表 #1: 384,016,682 × 256 (24 素数桶)        91.56 GiB            │║
+║  │  合计 Engram FP8 权重体量                         183.11 GiB (196.61 GB) │║
+║  │  ── 短期池: 10% Host DRAM 存 SWA KV (2.58 MiB/seq, 分钟级 TTL)           │║
+║  └──────────────────────────────────────────────────────────────────────────┘║
 ╠══════════════════════════════════════════════════════════════════════════════╣
-║  [3] Global KV 单 Token 字节布局（α = 0.5+0.5+0.5+1.0 = 2.5 slots/tok）       ║
+║  [3] Global KV 单 Token 字节布局（α = 0.5+0.5+0.5+1.0 = 2.5 slots/tok）      ║
 ║  ┌──────────────────────────────────────┬───────────────────────────┐        ║
 ║  │ Main KV Slot (512d) = 288 B          │ Indexer K Slot (128d)=68B │= 356 B ║
 ║  ├─────────────────────────┬────────────┼──────────────┬────────────┤/slot   ║

@@ -14,6 +14,12 @@
 
 ---
 
+> **系统定位锚（Macro ↔ Micro）**  
+> - **全栈坐标与上下游**：`L2 · 底层算子与编译` · 上游 [02 CED 与 Attention](./02_CED与Attention.md) → **本章** → 下游 [06 FlashMLA](./06_FlashMLA源码.md) · [13 GPU 硬件原理](./13_GPU硬件执行原理.md)  
+> - **服务的因果主链**：`C4`（L20 候选池 + 伪随机块序筛选 + `v3_cluster` 16-CTA DSMEM 归约 + `sink` 槽 256）  
+> - **128K 统一标本账单**：执行 `S12`（在 `16,384` 候选位置中筛选 `Top-512` 索引喂给 `FlashMLA`），与 Indexer 合计估算占 Decode **~10%** `[D]`。  
+> - **反事实雪崩（缺省/写坏后果）**：若退回全量 Radix Sort 或关闭 `--ftz=false`（破坏非规格化浮点整数模拟），长上下文尾延迟与 Top-K 索引正确性将同时受损。
+
 ## 1. 本章技术目标
 
 在 DeepSeek-V4.1-Flash 的长上下文稀疏推理与高吞吐解码流水线中，Top-K 选择虽不执行任何浮点乘加（FLOP），却在两个关键路径上直接受限于显存带宽与指令发射吞吐：
@@ -133,6 +139,9 @@ flowchart TB
 | LM Head / 采样 / DSpark（`sampler_utils.py` / `dflash.py`） | Top-K Logits 筛选 + Temp / Top-P / Top-K + 定点 CDF / 拒绝采样 | `tilelang_ops.fused_sample` / `random_sampling`；`deep_select.interface.topk` | DeepInfer `tilelang_ops/{cuda,asc}/fused_sample.py`；DeepSelect（同上） | CUDA Core、SMEM、HBM |
 
 > DeepGEMM 的 `mega_mhc`、`v41f_qkv_lora`、`v41f_wv_o_proj`、`bf16_mega_gate`、`fp8_fp4_mega_moe` 均经 `deep_jit::Runtime` 运行时编译、缓存与加载（DeepJIT `include/deep_jit/...`，CUDA 走 NVCC CUBIN，Ascend 走 Bisheng + `ld.lld`）。硬件列对应到 Ascend 时：Tensor Core（`tcgen05` MMA）↔ AICore Cube（MAD），TMEM / TMA ↔ L1 / L0C / UB / FixPipe，CUDA Core ↔ AIV SIMD。
+
+```widget:deepselect-cluster
+```
 
 ---
 
@@ -503,17 +512,17 @@ uint32_t scratch_bucket_idx_x2 = 0x01000100; // 双路均指向 sink 槽 256
 ```text
 逻辑输入行 [0 .. end_vocab_idx)  (段粒度 NUM_ELEMS_PER_SEG = 512 elems; bf16=1024B/seg, fp32=2048B/seg)
 ┌──────────────────────────────────────────────────────────┬───────────────────────────────┐
-│        perm 前缀: num_perm_segs 个 512-elem 段           │ tail 后缀: 末尾 4096 elems     │
-│   (对齐至 NUM_TAIL_SEGS=8 的倍数; 仿射模置换遍历)         │ (NUM_TAIL_SEGS = 8 segs)      │
-│   seg_id = ((lin%L)*(0xB559EB75%L)+0x22262226) % L       │ 始终按原序最先加载并扫入       │
+│        perm 前缀: num_perm_segs 个 512-elem 段           │ tail 后缀: 末尾 4096 elems    │
+│   (对齐至 NUM_TAIL_SEGS=8 的倍数; 仿射模置换遍历)        │ (NUM_TAIL_SEGS = 8 segs)      │
+│   seg_id = ((lin%L)*(0xB559EB75%L)+0x22262226) % L       │ 始终按原序最先加载并扫入      │
 └───────────────────┬──────────────────────────────────────┴───────────────┬───────────────┘
                     │ 前 24 segs (bf16) / 8 segs (fp32)                    │ 8 segs (4096 elems)
                     ▼                                                      ▼
 init_buf (复用 incoming_topk_pairs 前 32 KiB = 32,768 B; common_parts.cuh#L320,L1192)
 ┌──────────────────────────────────────┬───────────────────────────────────────────────────┐
-│  tail 8 segs = 4096 elems            │  perm 首窗段 (装满 32 KiB 余量; 不足补 -INF)       │
+│  tail 8 segs = 4096 elems            │  perm 首窗段 (装满 32 KiB 余量; 不足补 -INF)      │
 │  bf16: 8 KiB  | fp32: 16 KiB         │  bf16: 24 segs = 12,288 elems (24 KiB, 总 16,384) │
-│  (未满 512 的末段尾部填 PLACEHOLDER)  │  fp32:  8 segs =  4,096 elems (16 KiB, 总  8,192) │
+│  (未满 512 的末段尾部填 PLACEHOLDER) │  fp32:  8 segs =  4,096 elems (16 KiB, 总  8,192) │
 └──────────────────────────────────────┴───────────────────────────────────────────────────┘
   └──> 主循环继续按 advance_perm_state(state += stride) 遍历剩余 perm 段 (每轮 B=4096/8192 elems)
 
@@ -521,20 +530,20 @@ SharedMemoryPlanBase 关键区字节布局 (1024B / 16B 对齐)
 ┌──────────────────────────────────────────────────────────────────────────────────────────┐
 │ surviving_topk_pairs[2][MAX_TOPK]   (CUTE_ALIGNAS(1024))                                 │
 │   uint64_t: bf16=[unused(16b)|val(16b)|idx(32b)], fp32=[val(32b)|idx(32b)]               │
-│   例 MAX_TOPK=512: 2 × 512 × 8B = 8 KiB (A/B 双缓冲乒乓切换)                              │
+│   例 MAX_TOPK=512: 2 × 512 × 8B = 8 KiB (A/B 双缓冲乒乓切换)                             │
 ├──────────────────────────────────────────────────────────────────────────────────────────┤
 │ incoming_topk_pairs[NUM_EXTRA_SLOTS] (NUM_EXTRA_SLOTS = RT + B, CUTE_ALIGNAS(1024))      │
 │   例 RT=4096,B=4096: 8192 × 8B = 64 KiB (>=32KiB init_buf; >=64KiB sorted_index delta表) │
 │   三阶段复用: [Init] 32KiB init_buf → [Main] 新增命中对 → [Epi] window_scatter_delta/CUB │
 ├──────────────────────────────────────────────────────────────────────────────────────────┤
-│ tma_load_buf[TMA_DEPTH][B]           (CUTE_ALIGNAS(1024), 128B swizzle 环形流水线)        │
+│ tma_load_buf[TMA_DEPTH][B]           (CUTE_ALIGNAS(1024), 128B swizzle 环形流水线)       │
 │   例 bf16 v3_cluster: 16 × 4096 × 2B = 128 KiB (Epi 复用为 gather_pairs 接收区)          │
 ├──────────────────────────────────────────────────────────────────────────────────────────┤
 │ reconstruct_bucket_counter[2][260]   (CUTE_ALIGNAS(16), 每行 260×4B = 1040B = 65×16B)    │
 │   Row 0 (MSB/Pass0..3) & Row 1 (LSB):                                                    │
 │   ┌───────────────────────────────────────────────┬──────────┬────────────────────────┐  │
 │   │ slots [0 .. 255] : 256 个 Radix 桶 (1024 B)   │ slot 256 │ slots [257..259]       │  │
-│   │ 128-bit ld.shared.v4 读取要求 16B 对齐         │  sink 槽 │ 12 B 填充对齐至 16B    │  │
+│   │ 128-bit ld.shared.v4 读取要求 16B 对齐         │  sink 槽 │ 12 B 填充对齐至 16B    │ │
 │   │                                               │  (4 B)   │ (0x01000100 写入 256)  │  │
 │   └───────────────────────────────────────────────┴──────────┴────────────────────────┘  │
 │   total = 2 × 1040 B = 2,080 B                                                           │

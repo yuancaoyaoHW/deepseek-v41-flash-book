@@ -13,12 +13,14 @@ import re
 import sys
 from collections import Counter, defaultdict
 
-ROOT = pathlib.Path("/Users/ycy/Downloads/deepseek_all")
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+LEGACY_ROOT = pathlib.Path("/Users/ycy/Downloads/deepseek_all")
 TEXTBOOK = ROOT / "textbook"
-REPOS = ROOT / "repos"
 SOURCES = ROOT / "sources"
+REPOS = ROOT / "repos" if (ROOT / "repos").exists() else (LEGACY_ROOT / "repos")
 HF_V41 = SOURCES / "hf_v41_flash"
-HF_CMP = SOURCES / "hf_compare"
+LEGACY_HF_V41 = LEGACY_ROOT / "sources" / "hf_v41_flash"
+HF_CMP = (SOURCES / "hf_compare") if (SOURCES / "hf_compare").exists() else (LEGACY_ROOT / "sources" / "hf_compare")
 
 GITHUB_LINK_RE = re.compile(
     r"https://github\.com/([^/\s\)]+)/([^/\s\)]+)/blob/([0-9a-f]{7,40})/([^\s\)\]#>\"']+)(?:#L(\d+)(?:-L(\d+))?)?"
@@ -228,6 +230,7 @@ def main() -> int:
     lc_cache: dict[pathlib.Path, int] = {}
 
     md_files = sorted(TEXTBOOK.glob("*.md"))
+    non_appendix_count = sum(1 for f in md_files if not f.name.startswith("附录"))
     all_targets = list(md_files)
     readme = ROOT / "README.md"
     if readme.exists():
@@ -303,6 +306,8 @@ def main() -> int:
             if full_id == "deepseek-ai/DeepSeek-V4.1-Flash":
                 expected_sha = commits.get("HF:DeepSeek-V4.1-Flash", {}).get("commit")
                 local_path = HF_V41 / path_str
+                if not local_path.exists() and (LEGACY_HF_V41 / path_str).exists():
+                    local_path = LEGACY_HF_V41 / path_str
             elif full_id in hf_cmp_shas:
                 expected_sha, cmp_dir = hf_cmp_shas[full_id]
                 local_path = cmp_dir / path_str
@@ -406,8 +411,8 @@ def main() -> int:
         f"- LaTeX 闭合/裸 `$` 隐患：**{len(latex_issues)}**",
         f"- 跨章疑似旧口径命中：**{len(stale_hits)}**",
         f"- 字节/位级 ASCII 内存布局图：**{ascii_layout_total}**",
-        f"- v2.0 速查卡覆盖：**{18 - len(missing_chapters) - len(missing_v2_cheat)}/{18 - len(missing_chapters)}**",
-        f"- v2.0 排障/精读手册覆盖：**{18 - len(missing_chapters) - len(missing_v2_playbook)}/{18 - len(missing_chapters)}**",
+        f"- v2.0 速查卡覆盖：**{non_appendix_count - len(missing_v2_cheat)}/{non_appendix_count}**",
+        f"- v2.0 排障/精读手册覆盖：**{non_appendix_count - len(missing_v2_playbook)}/{non_appendix_count}**",
         f"- 证据标签汇总：`[A]={evidence_totals['A']}`, `[B]={evidence_totals['B']}`, `[C]={evidence_totals['C']}`, `[D]={evidence_totals['D']}`, `[U]={evidence_totals['U']}`",
         "",
         "## 2. 分章明细表",

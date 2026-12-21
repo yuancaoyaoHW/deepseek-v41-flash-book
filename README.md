@@ -3,13 +3,13 @@
 > 一套面向 **AI Infrastructure 架构师、GPU Kernel 工程师与 LLM 推理引擎开发者** 的一手源码深度教材：
 > 从 Transformer 数学公式与字节级 KV 布局，一路穿透至 **SM100/SM103 `tcgen05` PTX、NCCL GIN `GDAKI`、TileLang 编译管线、DeepInfer 零开销调度与 3FS 存储系统**。
 
-> **在线电子书（GitHub Pages）**：[https://yuancaoyaohw.github.io/deepseek-v41-flash-book/](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/)（支持 `Cmd/Ctrl+K` 或 `/` 全栈搜索、章节深链与前进/后退、TOC 实时高亮、证据等级筛选、Mermaid 缩放灯箱、4 大交互式 AI Infra 工程实验室、移动端抽屉目录与打印/导出 PDF）
+> **在线电子书（GitHub Pages）**：[https://yuancaoyaohw.github.io/deepseek-v41-flash-book/](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/)（支持 `Cmd/Ctrl+K` 或 `/` 全量小节检索直达、右侧常驻系统定位雷达、章节深链与前进/后退、TOC 实时高亮、证据等级筛选、术语悬浮速查卡、Mermaid 缩放灯箱、6 大交互式 AI Infra 工程实验室、移动端抽屉目录与打印/导出 PDF）
 
 ## 证据分级与版本说明
 
 - **证据分级**：`[A]` 官方源码直接证实（锁定 Commit SHA 永久链接与行号） · `[B]` 官方论文 / 技术报告 / README 明确说明 · `[C]` 第三方实测或独立分析 · `[D]` 基于公开信息的工程推断 · `[U]` 目前无法验证 / 无公开数据（绝不编造）。
 - **版本快照**：所有源码引用均锁定在 [`sources/commits.md`](./sources/commits.md) 记录的精确 Commit Hash（`DeepInfer@cdd32f0c`、`FlashMLA@98cea922`、`DeepGEMM@09e7d8e7`、`DeepEP@009ee50a`、`DeepSelect@e90f1130`、`TileKernels@370fc7fc`、`DeepJIT@735b46b4`、`3FS@1ef19c8e`、`HF:DeepSeek-V4.1-Flash@314113f8` 等）。
-- **版本演化**：见 [`CHANGELOG.md`](./CHANGELOG.md)（v1.0 首版全书 → v2.0 精度校准与 AI Infra 三大硬核模块 → v3.0 离线交互式阅读门户与 4 大实验室 → v4.0 真实浏览器渲染质检与工程实战手册）。
+- **版本演化**：见 [`CHANGELOG.md`](./CHANGELOG.md)（v1.0 首版全书 → v2.0 精度校准与 AI Infra 三大硬核模块 → v3.0 离线交互式阅读门户与 4 大实验室 → v4.0 真实浏览器渲染质检与工程实战手册 → **v5.0-Phase1 全栈因果骨架、128K 统一标本、全文小节检索与 Lab 5/6**）。
 
 ## 快速阅读入口
 
@@ -17,10 +17,11 @@
 - **本地离线阅读门户**：运行 `./open_reader.sh` 或直接打开 [`docs/index.html`](./docs/index.html)（含 `Cmd/Ctrl+K` 全栈搜索、Mermaid 缩放灯箱、证据等级高亮过滤、以及 4 大交互式 AI Infra 工程实验室）。
 - **Markdown 直读入口**：从 [`textbook/00_总览与技术地图.md`](./textbook/00_总览与技术地图.md) 开始。
 
-## 全书目录（四篇 18 章）
+## 全书目录（总览与因果骨架 + 四篇 18 章 + 实战附录）
 
-### 总览
+### 总览与因果骨架
 - [00 总览与技术地图](./textbook/00_总览与技术地图.md)（图 1 整体架构图 · 五层算子依赖总图 · 参数速查 · 15 图总目）
+- [00B 全栈因果地图与单请求解剖标本](./textbook/00B_全栈因果地图与单请求解剖标本.md)（10 条全栈因果传导链 `C1–C10` · 128K 多模态 Agent 统一标本 `S1–S16` · 单步微秒瀑布账本 · 10 条 ADR 决策日志）
 
 ### 第一篇：模型架构篇（01–05）
 - [01 DeepSeek-V4.1-Flash 模型架构](./textbook/01_DeepSeek模型架构.md)（552B 骨干 + 196B Engram · 40L CED · ViT · 8B/16B 激活）

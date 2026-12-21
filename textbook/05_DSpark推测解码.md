@@ -9,6 +9,12 @@
 
 ---
 
+> **系统定位锚（Macro ↔ Micro）**  
+> - **全栈坐标与上下游**：`L1 · 模型算法架构` · 上游 [01 模型架构](./01_DeepSeek模型架构.md) → **本章** → 下游 [11 DeepInfer Graph/ZOS](./11_DeepInfer推理引擎.md) · [15 性能与 Benchmark](./15_性能分析与Benchmark.md)  
+> - **服务的因果主链**：`C7`（3L `DSpark` + Markov 头 + 置信度变长校验）· `C9`（`BATCH_INVARIANT` 互斥禁 `MTP_VARLEN`）  
+> - **128K 统一标本账单**：对应 `S10`（3L Draft + Markov 估算 **~12%** `[D]`）、`S11`（`MTPInfoPool`）与 `S16`（并行验证）；`τ≈3.25` 将单步每卡发射放大至 **`64×3.25=208 tok`** `[B][D]`。  
+> - **反事实雪崩（缺省/写坏后果）**：关闭 DSpark 会让 Decode 每步只产 1 token，吞吐重挫 **~55%–65%** `[D]`；若同时开启 `BATCH_INVARIANT=1` 与 `MTP_VARLEN`，则破坏批不变确定性契约。
+
 ## 1. 本章技术目标
 
 在长上下文与高并发 Decode 场景中，DeepSeek-V4.1-Flash 虽然通过 CED、CSA2、Single-Pass mHC 与 FP4 主 KV Cache 将单 Token Decode FLOPs 控制在几乎不随上下文长度增长的水平 `[B]`（技术报告 p. 5），但自回归解码本质上受限于 **Memory-Bound（显存带宽瓶颈）**：每生成一个 Token 都必须读取主干激活参数及专家权重，且串行依赖阻止了算力单元在序列维上的并行扩展。
@@ -101,6 +107,9 @@ flowchart TB
 3. **串行微步 Markov 修正与置信度打分**：3 层 Transformer 只跑 1 次得到 `[req_cnt, 5, 5120]` 隐藏状态与基准 `logits_next`；随后进入一个极轻量的 `for step_i in range(5)` 循环。每步仅查表低秩嵌入 `markov_w1(prev_tid)`（维度 `256`）、做一次 `256 → 129280` 线性投影累加到 `logits[:, step_i]`，同时运行 FP32 融合算子 `confidence_head_fused` 预测位置 `step_i` 的条件接受率 $\hat{c}_i \in (0, 1)$，并采样得到下一步的 `draft_token_ids` `[A]`（[`dflash.py:311-345`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/mtp/dflash.py#L311-L345)）。
 4. **双层置信度调度验证（变长 MTP）**：若静态验证全部 5 个草稿 Token，当某条请求后续草稿置信度极低（如创意写作或逻辑转折点）时，多余的验证 Token 只会浪费 Batch 算力与推高 CUDA Graph 档位延迟。DeepInfer 启用 `DEEPINFER_ENABLE_MTP_VARLEN=1` 后，CPU 侧 `MTPVarlen::schedule` 结合性能曲线选出系统吞吐最优的总预算 `best_bsz`（`total_q`），GPU 侧 `compute_seqlens_q_by_confidence_rates` 对每条请求的前缀存活概率 `cumprod` 做全局 Top-K 排名，把预算精准分配给「最有可能被接受」的草稿前缀 `[A]`。
 5. **单次前向验证与无损回滚**：目标模型对打包后的 `total_q = sum(seqlens_q)` 个 Token 做**一次**前向；`fused_sample` 完成拒绝采样与残差重采样，`get_accept_result` 计算前缀连续接受掩码并定位首个拒绝位置 `is_final`。值得注意的是，**被拒绝草稿位置写入的 `main_kv` 无需显式回滚清除**：下一轮 `forward_drafts` 会在读取它们之前直接用新草稿 KV 覆盖相同槽位 `[A]`（[`dflash.py:215-218`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/mtp/dflash.py#L215-L218)）。
+
+```widget:dspark-spec
+```
 
 ---
 
@@ -696,7 +705,7 @@ MTPInfoPool 槽位表：num_rows = (max_num_seqs + 1) × nextn = (256 + 1) × 5 
 行索引 (Row)   调度槽位 (Slot)   token_ids [int32]   confidence [fp32]   写入与保护规则
 ┌────────────┬─────────────────┬───────────────────┬───────────────────┬───────────────────┐
 │   0 .. 4   │ Slot 0 (DUMMY)  │ [129279] × 5      │ [1.0] × 5         │ 永久保留 Padding  │
-│            │ (未就绪请求指向) │ pad=vocab_size-1  │ (初始化后禁写)     │ write_slots==0跳过│
+│            │ (未就绪请求指向)│ pad=vocab_size-1  │ (初始化后禁写)    │ write_slots==0跳过│
 ├────────────┼─────────────────┼───────────────────┼───────────────────┼───────────────────┤
 │   5 .. 9   │ Slot 1 (req #a) │ [d0,d1,d2,d3,d4]  │ [c0,c1,c2,c3,c4]  │ store_mtp_info    │
 │  10 .. 14  │ Slot 2 (req #b) │ [d0,d1,d2,d3,d4]  │ [0, 0, 0, 0, 0]   │ 若 stop_token 命中│

@@ -9,6 +9,12 @@
 
 ---
 
+> **系统定位锚（Macro ↔ Micro）**  
+> - **全栈坐标与上下游**：`L2 · 底层算子与编译` · 上游 [02](./02_CED与Attention.md) / [03](./03_MoE与专家路由.md) / [04](./04_Engram与mHC.md) → **本章** → 下游 [11 DeepInfer](./11_DeepInfer推理引擎.md) · [14 分布式](./14_分布式推理与通信.md)  
+> - **服务的因果主链**：`C5`（`pre_big_fuse_cuda` 96 线程异构融合）· `C8`（低开销私有融合）· `C10`（CUDA/Ascend 双后端）  
+> - **128K 统一标本账单**：支撑 `S7`（SWA 索引）、`S8`（KV 量化落盘）、`S11`（变长 MTP 排序）、`S14`（`sqrt_softplus`/Gate）与 `S15`（mHC/RoPE/块量化）全套胶水核 `[A]`。  
+> - **反事实雪崩（缺省/写坏后果）**：若将众多记忆带宽型小算子拆回 PyTorch 逐个发射，Launch 气泡与 HBM 重复往返会迅速蚕食 `11.52 ms` 单步 Decode 预算。
+
 ## 1. 本章技术目标
 
 在 DeepSeek-V4.1-Flash 的底层算子栈中，重计算密度的核心 GEMM 与 Attention 交由原生 CUDA/PTX 模板库（`DeepGEMM`、`FlashMLA`）承载，而大量**访存密集、融合逻辑复杂、需要快速迭代且同时支持 NVIDIA CUDA 与华为昇腾 Ascend 双后端**的非 GEMM 算子（量化、SwiGLU、MoE 路由、Engram 门控/哈希、mHC/Sinkhorn、RoPE 以及推理引擎私有调度算子），则统一收束到 **TileLang DSL + `TileKernels` 通用算子库 + `DeepInfer/tilelang_ops` 引擎私有算子**这一技术体系中 `[A][C]`。
@@ -542,7 +548,7 @@ sequenceDiagram
 
 ```text
 ╔════════════════════════════════════════════════════════════════════════════════════════════════╗
-║ TileKernels / per_block_cast_cuda.py — 32×256 CTA 分块 (1×8 个 32×32 SF 块) & 8 Warp×4 线程网格 ║
+║ TileKernels / per_block_cast_cuda.py — 32×256 CTA 分块 (1×8 个 32×32 SF 块) & 8 Warp×4 线程网格║
 ╚════════════════════════════════════════════════════════════════════════════════════════════════╝
 
 输入 X Tile: shape=(block_m=32, block_k=256), dtype=BF16 (2 B/elem)  =>  单 CTA 负荷 = 8192 elem = 16 KB

@@ -20,6 +20,12 @@
 
 ---
 
+> **系统定位锚（Macro ↔ Micro）**  
+> - **全栈坐标与上下游**：`L4 · 硬件与分布式` · 上游 [11–14 全栈系统](./11_DeepInfer推理引擎.md) → **本章** → 下游 [16 技术演进](./16_技术演进与横向比较.md) · [附录实战手册](./附录_AI_Infra工程实战手册.md)  
+> - **服务的因果主链**：`C1–C10` 的最终定量验收台（尤其 `C6` Wide-EP 消融与 `C10` 双平台 Ridge Point 对比）  
+> - **128K 统一标本账单**：提供统一标本的全部官方锚点：Prefill **`79,248 / 87,851 tok/s/GPU`**，Decode **`18,003 tok/s/GPU` (`t_step=11.52 ms`)** 与 `P:D` 最优卡数比 `[B][D]`。  
+> - **反事实雪崩（缺省/写坏后果）**：若忽视 SM100 Prefill (`EP4`) 与 Ascend 950DT Prefill (`EP8`) 并行度差异，或脱离 Roofline 拐点盲目调大 Batch，将导致错误的集群采购与配比决策。
+
 ## 1. 本章技术目标
 
 前十章完成了 DeepSeek-V4.1-Flash 从模型架构（CED、CSA2、MoE、Engram、mHC、DSpark）到底层算子库（FlashMLA、DeepGEMM、DeepEP、TileKernels、DeepSelect）的逐行源码拆解。本章从**世界级 AI 系统性能建模与硬件评测**视角，回答五个核心工程问题：

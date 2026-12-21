@@ -17,6 +17,12 @@
 
 ---
 
+> **系统定位锚（Macro ↔ Micro）**  
+> - **全栈坐标与上下游**：`L1 · 模型算法架构` · 上游 [01 模型架构](./01_DeepSeek模型架构.md) → **本章** → 下游 [06 FlashMLA](./06_FlashMLA源码.md) · [10 DeepSelect](./10_DeepSelect源码.md) · [12 KV Cache 与存储](./12_KVCache与存储系统.md)  
+> - **服务的因果主链**：`C1`（72h 3FS 成本墙 → FP4 `890 B/tok`）· `C2`（SWA 零落盘 → Replay）· `C4`（L20 候选块池 `2048×8`）  
+> - **128K 统一标本账单**：主导 `S6`（`L20` KV 投影 + `clip=140` 截断）、`S7`（140 tok Bounded Replay）及 Decode `S12/S13`（40L CSA2 仅 **2.5 槽位/tok**，128K 净载荷 **111.25 MiB**）`[A][D]`。  
+> - **反事实雪崩（缺省/写坏后果）**：若退回全层 FP8 独立 KV，128K Global KV 暴涨 **~29×**；若 `KEEP_TOKENS < 128 + MAX_BACKTRACKING`，回溯采样行缺失将引发断言或静默精度崩塌。
+
 ## 1. 本章技术目标
 
 长周期 Agent 工作负载（Agentic Workloads）呈现典型的**重输入、多轮工具调用、超长前缀复用**特征 `[B]`（Abstract, p.1; Sec. 2.2, p.9）。在这种场景下，传统 Decoder-only 架构面临双重瓶颈：
@@ -82,28 +88,39 @@
 DeepSeek-V4.1-Flash 主干共 `num_hidden_layers = 40` 层 `[A]`（[`config.json#L27`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/config.json#L27)），划分为前 20 层 **Causal Encoder（L00–L19）** 与后 20 层 **Decoder（L20–L39）** `[B]`（Sec. 4.2.1, p.21–22）。
 
 ```mermaid
+%% arch: ch02-ced-yoco
 flowchart TB
-    subgraph ENC["Encoder · L0–L19 · m=2"]
+    subgraph ENC["Encoder · L0–L19 · m=2 · Prefill 激活 ~8B"]
         direction LR
-        IN["Prompt Tokens<br/>0 … N−1"] --> EMB["Embedding<br/>+ Engram + mHC"] --> SWA["L0–L1<br/>纯 SWA"]:::model --> EG["L2–L19<br/>3 组 Full + Reuse"]:::model --> H["Encoder 末层<br/>隐状态 H"]
+        IN["Prompt 0…N−1"] --> L01["L0–L1 纯 SWA<br/>W=128 · 528 B/tok"]:::mem --> E19["L2–L19 · KV 源 L2/8/14<br/>m=2 · 534 B/tok"]:::model --> H19["隐藏态 H₁₉<br/>shared_hidden_bf16"]
     end
 
-    subgraph DECP["Decoder · L20–L39 · m=1 · 激活约 8B"]
+    subgraph CLIFF["YoCo 悬崖线 · L19 → L20"]
         direction LR
-        FULL["Full 分支<br/>全部 Prompt Token"] --> L20["L20 投影<br/>Global KV + Indexer K"]:::mem
-        TRUNC["YoCo 截断<br/>keep_tokens = 140"] --> SKIP["前 N−140 个 Token<br/>直接跳过 Decoder"]:::muted
-        TRUNC --> REP["末尾 140 Token<br/>SWA Bounded Replay"]:::key --> DG["L20–L39<br/>Full / Reindex / Reuse"]:::model --> HEAD["Norm + LM Head<br/>采样首 Token"]
+        L20["L20 全长投影 (100% Token)<br/>m=1 · 356 B/tok"]:::mem
+        SKIP["前 N−140 Token (98.3%)<br/>✂ 跳过 Decoder · 0 FLOPs"]:::muted
+        REP["末尾 140 Token<br/>128 SWA + 12 回溯"]:::key
     end
 
-    subgraph CACHE["缓存去向"]
+    subgraph DEC["Decoder · L20–L39 · Decode 激活 ~16B"]
         direction LR
-        GKV["Global KV Cache<br/>890 B/tok · HBM + 3FS"]:::mem
-        ESWA["Encoder SWA 状态<br/>134 tok/seq · DRAM"]:::mem
-        DSWA["Decoder SWA<br/>仅 Decode 用，不持久化"]:::muted
+        DG["L21–L39<br/>4 Reindex + 15 Reuse"]:::model --> HEAD["Norm + LM Head<br/>→ DSpark L40–L42"]
     end
 
-    ENC -->|"H 同时送入两条分支"| DECP
-    DECP -.->|"Encoder 写入 m=2 KV 与 SWA 状态，L20 写入 m=1 KV"| CACHE
+    subgraph CACHE["双物种缓存去向"]
+        direction LR
+        GKV["Global KV · 890 B/tok<br/>HBM + 3FS 10+2 EC"]:::mem
+        ESWA["Enc SWA · 1.35 MiB/seq<br/>仅 DRAM（不落 3FS）"]:::mem
+        DSWA["Dec SWA · 仅 Decode<br/>用完即弃"]:::muted
+    end
+
+    H19 -->|"100% Token"| L20
+    H19 -->|"截断"| SKIP
+    H19 -->|"末尾 140 tok"| REP --> DG
+    L20 -.-> GKV
+    E19 -.-> GKV
+    E19 -.-> ESWA
+    DG -.-> DSWA
 
     classDef model fill:#3b82f622,stroke:#3b82f6
     classDef mem fill:#10b98122,stroke:#10b981
@@ -128,28 +145,32 @@ flowchart TB
 CSA2 将 **KV 共享（`kv_source_layer_ids=[2, 8, 14, 20]`）** 与 **Top-K 索引复用（`index_source_layer_ids=[2, 8, 14, 20, 24, 28, 32, 36]`）** 解耦，静态赋予每一层 **Full / Reindex / Reuse** 三种模式之一 `[B]`（Fig. 4, p.10; Sec. 2.3.1, p.10–11）、`[A]`（[`config.json#L106-L127`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/config.json#L106-L127)）。
 
 ```mermaid
+%% arch: ch02-csa2-funnel
 flowchart TB
-    subgraph FULL["Full 模式 · L2 / L8 / L14 / L20 · 自建 KV 与索引"]
+    subgraph FORK["① Pre-RoPE 分叉双量化（不可倒置）"]
         direction LR
-        FCOMP["Compressor<br/>512 维 latent"] --> FKV["Main KV（FP4）<br/>+ Indexer K"]:::mem --> FIDX["Lightning Indexer<br/>全范围选 Top-512"]:::key --> FATT["Sparse Attention<br/>SWA 128 + Top-512"]
-        FQ["Q 投影 + RoPE"] --> FIDX
-        FIDX -.-> FCAND["仅 L20：候选池<br/>16,384 个位置"]:::mem
+        COMP["Compressor<br/>512d Pre-RoPE"] --> MKV["Main KV · V41_FP4<br/>288 B · g=16 E4M3"]:::mem
+        COMP --> IK["Indexer K · 128d<br/>独立 RoPE · 68 B UE8M0"]:::mem
     end
 
-    subgraph REINDEX["Reindex 模式 · L24 / L28 / L32 / L36 · 复用 L20 KV，重选索引"]
+    subgraph FUNNEL["② 两级分层稀疏漏斗（L20 建池 → Reindex 退化为 O(1)）"]
         direction LR
-        RQ["自算 Q<br/>与 SWA KV"] --> RIDX["在候选池内<br/>重选 Top-512"]:::key --> RATT["Sparse Attention"]
-        RSRC["复用 L20：Main KV<br/>Indexer K · 候选池"]:::muted --> RIDX
+        ALL["全部历史 N<br/>128K / 1M"] -->|"L20 Full O(N)"| POOL["L20 候选池<br/>2048×8 = 16,384<br/>末块 b=⌊(clen−1)/8⌋ 强保"]:::key
+        POOL -->|"L24/28/32/36 Reindex O(1)"| TOPK["Top-512<br/>15 Reuse 复用"]:::model
+        SWA["Local SWA 128<br/>FP8 528 B"]:::muted --> ATT["FlashMLA<br/>Sparse Attention"]
+        TOPK --> ATT
     end
 
-    subgraph REUSE["Reuse 模式 · 其余 30 层 · KV 与索引都复用"]
+    subgraph SPINE["③ 40 层复用账本（36 层零 KV · 30 层零 Indexer）"]
         direction LR
-        UQ["自算 Q<br/>与 SWA KV"] --> UATT["Sparse Attention"]
-        USRC["复用最近 Full 层 KV<br/>+ 最近一次 Top-512"]:::muted --> UATT
+        LED["L2/8/14 (3×0.5) + L20 (1×1.0) = 2.5 slot/tok × 356 B = 890 B/tok"]:::mem
     end
 
-    FULL -.->|"shared_attn：KV / Indexer K / 候选池"| REINDEX -.->|"shared_attn：Top-512"| REUSE
+    MKV -.-> ATT
+    IK -.-> POOL
+    ATT -.-> LED
 
+    classDef model fill:#3b82f622,stroke:#3b82f6
     classDef mem fill:#10b98122,stroke:#10b981
     classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
     classDef muted fill:#64748b14,stroke:#64748b,stroke-dasharray:4 3
@@ -218,6 +239,9 @@ compress_ratios = [
 | `L40–L42` | Draft | `0` | DSpark-SWA (×3) | — | — | — | — | 3 层 DSpark 草稿块 (`block_size=5`, `W=128`) |
 
 **结构统计**：40 层主干 = **2 Pure SWA** + **4 Full** + **4 Reindex** + **30 Reuse**（其中 Encoder 15 Reuse + Decoder 15 Reuse = **30 层 Reuse**！）。也就是说，全模型 **75%** 的主干层（30/40）无需任何 Indexer 运算，**90%** 的主干层（36/40）无需产生或存储自己的 Global KV Cache `[D]`。
+
+```widget:ced-csa2
+```
 
 ---
 
@@ -617,7 +641,7 @@ $$\underbrace{3 \times \frac{1}{2} \times (256 + 32 + 64 + 4)}_{\text{Encoder: }
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ (1) Global Main KV Cache — V41_FP4_FORMAT (ca_cache, token_interleaved=True) │
 │     Tensor: [num_blocks, block_size // ratio, 1, 288] uint8                  │
-│     Align : stride_alignment = gcd(32, 288) = 32 B  (单 token 天然 32B 对齐)  │
+│     Align : stride_alignment = gcd(32, 288) = 32 B  (单 token 天然 32B 对齐) │
 └──────────────────────────────────────────────────────────────────────────────┘
   Byte Offset:
   0                                    224        256                   284   288

@@ -12,23 +12,44 @@
   const BASE_TITLE = "DeepSeek-V4.1-Flash · 在线电子书";
   const STORAGE_THEME = "dsv41_theme";
   const STORAGE_READ = "dsv41_read_chapters";
+  const STORAGE_MINIMAP = "dsv41_minimap_collapsed";
   const LAB_TITLES = {
     layers: "Lab 1 · 40+3 层架构解剖器",
     kvcalc: "Lab 2 · KV / 显存预算计算器",
     roofline: "Lab 3 · Roofline & P:D 配比",
     envptx: "Lab 4 · 环境变量 & PTX 速查",
+    tracer: "Lab 5 · 单请求步进追踪器",
+    whatif: "Lab 6 · 因果反事实沙盘",
   };
   const chapterMap = new Map(DATA.chapters.map((c) => [c.id, c]));
   const filenameToId = new Map(DATA.chapters.map((c) => [c.filename, c.id]));
+  const glossaryMap = new Map();
+  (DATA.glossary || []).forEach((g) => {
+    glossaryMap.set(g.term.toLowerCase(), g);
+    (g.aliases || []).forEach((a) => {
+      if (a && a.length >= 2) glossaryMap.set(a.toLowerCase(), g);
+    });
+  });
 
   let readSet = new Set(JSON.parse(localStorage.getItem(STORAGE_READ) || "[]"));
   let activeView = { type: "chapter", id: DATA.chapters[0]?.id };
   let activeEv = new Set(["A", "B", "C", "D", "U"]);
   let dimUnmatchedEv = false;
+  let minimapCollapsed = localStorage.getItem(STORAGE_MINIMAP) === "1";
+  let sectionIndexCache = null;
+  let tracerTimer = null;
+  let focusedChainId = null;
   let lbState = { scale: 1, tx: 0, ty: 0, w: 0, h: 0, svgText: "" };
   let renderSeq = 0;
   let toastTimer = null;
   let scrollRafPending = false;
+
+  function stopTracerPlay() {
+    if (tracerTimer) {
+      clearInterval(tracerTimer);
+      tracerTimer = null;
+    }
+  }
 
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -198,6 +219,303 @@
     },
   };
 
+  // ---------- Fixed-Grid Vector SVG Renderer for ASCII/Unicode Box Diagrams ----------
+  function isWideEastAsian(cp) {
+    return (
+      (cp >= 0x1100 && cp <= 0x115f) ||
+      (cp >= 0x2329 && cp <= 0x232a) ||
+      (cp >= 0x2e80 && cp <= 0x303e) ||
+      (cp >= 0x3040 && cp <= 0xa4cf) ||
+      (cp >= 0xac00 && cp <= 0xd7a3) ||
+      (cp >= 0xf900 && cp <= 0xfaff) ||
+      (cp >= 0xfe10 && cp <= 0xfe19) ||
+      (cp >= 0xfe30 && cp <= 0xfe6f) ||
+      (cp >= 0xff01 && cp <= 0xff60) ||
+      (cp >= 0xffe0 && cp <= 0xffe6) ||
+      (cp >= 0x20000 && cp <= 0x3fffd)
+    );
+  }
+
+  function isCombiningMark(cp) {
+    return (cp >= 0x0300 && cp <= 0x036f) || (cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0x20d0 && cp <= 0x20ff);
+  }
+
+  function splitGraphemesWithWidth(line) {
+    const out = [];
+    for (const ch of line) {
+      const cp = ch.codePointAt(0);
+      if (isCombiningMark(cp) && out.length > 0) {
+        out[out.length - 1].ch += ch;
+        continue;
+      }
+      out.push({ ch, w: isWideEastAsian(cp) ? 2 : 1 });
+    }
+    return out;
+  }
+
+  const SINGLE_BOX_ARMS = {
+    "─": "LR", "│": "UD", "┌": "RD", "┐": "LD", "└": "RU", "┘": "LU",
+    "├": "RUD", "┤": "LUD", "┬": "LRD", "┴": "LRU", "┼": "LRUD",
+  };
+  const BLOCK_KINDS = {
+    "█": "full", "▌": "half", "▏": "thin", "▓": "dark", "▒": "med", "░": "light",
+  };
+  const ARROW_CHARS = new Set(["▲", "▼", "◄", "►", "◀", "▸", "◂"]);
+
+  function fmtN(v) {
+    return Number.isInteger(v) ? String(v) : v.toFixed(1).replace(/\.0$/, "");
+  }
+
+  function renderAsciiBoxSvg(rawText) {
+    const lines = rawText.replace(/\r\n?/g, "\n").split("\n");
+    while (lines.length > 1 && lines[lines.length - 1].trim() === "") lines.pop();
+    const rows = lines.map((ln) => splitGraphemesWithWidth(ln.replace(/\s+$/, "")));
+    let maxCols = 1;
+    for (const r of rows) {
+      let c = 0;
+      for (const g of r) c += g.w;
+      if (c > maxCols) maxCols = c;
+    }
+
+    const CELL_W = 8.4;
+    const CELL_H = 19;
+    const PAD_X = 14;
+    const PAD_Y = 12;
+    const o = 1.7;
+    const svgW = Math.ceil(PAD_X * 2 + maxCols * CELL_W);
+    const svgH = Math.ceil(PAD_Y * 2 + rows.length * CELL_H);
+
+    const dSingle = [];
+    const dDouble = [];
+    const dDash = [];
+    const dDiag = [];
+    const rects = [];
+    const polys = [];
+    const textRows = [];
+
+    const seg = (arr, x1, y1, x2, y2) => arr.push(`M${fmtN(x1)},${fmtN(y1)}L${fmtN(x2)},${fmtN(y2)}`);
+
+    rows.forEach((row, r) => {
+      const y0 = PAD_Y + r * CELL_H;
+      const y1 = y0 + CELL_H;
+      const cy = y0 + CELL_H / 2;
+      const ty = y0 + CELL_H * 0.72;
+      const spans = [];
+      let col = 0;
+
+      for (let i = 0; i < row.length; i++) {
+        const g = row[i];
+        const ch = g.ch;
+        const x0 = PAD_X + col * CELL_W;
+        const x1 = x0 + g.w * CELL_W;
+        const cx = x0 + (g.w * CELL_W) / 2;
+
+        if (ch === " ") {
+          col += g.w;
+          continue;
+        }
+        const arms = SINGLE_BOX_ARMS[ch];
+        if (arms) {
+          if (arms.includes("L")) seg(dSingle, x0, cy, cx, cy);
+          if (arms.includes("R")) seg(dSingle, cx, cy, x1, cy);
+          if (arms.includes("U")) seg(dSingle, cx, y0, cx, cy);
+          if (arms.includes("D")) seg(dSingle, cx, cy, cx, y1);
+          col += g.w;
+          continue;
+        }
+        if (ch === "╱") {
+          seg(dDiag, x0, y1, x1, y0);
+          col += g.w;
+          continue;
+        }
+        if (ch === "┆" || ch === "┊") {
+          seg(dDash, cx, y0, cx, y1);
+          col += g.w;
+          continue;
+        }
+        if (ch === "═") {
+          seg(dDouble, x0, cy - o, x1, cy - o);
+          seg(dDouble, x0, cy + o, x1, cy + o);
+          col += g.w;
+          continue;
+        }
+        if (ch === "║") {
+          seg(dDouble, cx - o, y0, cx - o, y1);
+          seg(dDouble, cx + o, y0, cx + o, y1);
+          col += g.w;
+          continue;
+        }
+        if (ch === "╔") {
+          dDouble.push(`M${fmtN(cx - o)},${fmtN(y1)}L${fmtN(cx - o)},${fmtN(cy - o)}L${fmtN(x1)},${fmtN(cy - o)}`);
+          dDouble.push(`M${fmtN(cx + o)},${fmtN(y1)}L${fmtN(cx + o)},${fmtN(cy + o)}L${fmtN(x1)},${fmtN(cy + o)}`);
+          col += g.w;
+          continue;
+        }
+        if (ch === "╗") {
+          dDouble.push(`M${fmtN(x0)},${fmtN(cy - o)}L${fmtN(cx + o)},${fmtN(cy - o)}L${fmtN(cx + o)},${fmtN(y1)}`);
+          dDouble.push(`M${fmtN(x0)},${fmtN(cy + o)}L${fmtN(cx - o)},${fmtN(cy + o)}L${fmtN(cx - o)},${fmtN(y1)}`);
+          col += g.w;
+          continue;
+        }
+        if (ch === "╚") {
+          dDouble.push(`M${fmtN(cx - o)},${fmtN(y0)}L${fmtN(cx - o)},${fmtN(cy + o)}L${fmtN(x1)},${fmtN(cy + o)}`);
+          dDouble.push(`M${fmtN(cx + o)},${fmtN(y0)}L${fmtN(cx + o)},${fmtN(cy - o)}L${fmtN(x1)},${fmtN(cy - o)}`);
+          col += g.w;
+          continue;
+        }
+        if (ch === "╝") {
+          dDouble.push(`M${fmtN(x0)},${fmtN(cy + o)}L${fmtN(cx + o)},${fmtN(cy + o)}L${fmtN(cx + o)},${fmtN(y0)}`);
+          dDouble.push(`M${fmtN(x0)},${fmtN(cy - o)}L${fmtN(cx - o)},${fmtN(cy - o)}L${fmtN(cx - o)},${fmtN(y0)}`);
+          col += g.w;
+          continue;
+        }
+        if (ch === "╠") {
+          seg(dDouble, cx - o, y0, cx - o, y1);
+          dDouble.push(`M${fmtN(cx + o)},${fmtN(y0)}L${fmtN(cx + o)},${fmtN(cy - o)}L${fmtN(x1)},${fmtN(cy - o)}`);
+          dDouble.push(`M${fmtN(cx + o)},${fmtN(y1)}L${fmtN(cx + o)},${fmtN(cy + o)}L${fmtN(x1)},${fmtN(cy + o)}`);
+          col += g.w;
+          continue;
+        }
+        if (ch === "╣") {
+          seg(dDouble, cx + o, y0, cx + o, y1);
+          dDouble.push(`M${fmtN(cx - o)},${fmtN(y0)}L${fmtN(cx - o)},${fmtN(cy - o)}L${fmtN(x0)},${fmtN(cy - o)}`);
+          dDouble.push(`M${fmtN(cx - o)},${fmtN(y1)}L${fmtN(cx - o)},${fmtN(cy + o)}L${fmtN(x0)},${fmtN(cy + o)}`);
+          col += g.w;
+          continue;
+        }
+        if (ch === "╦") {
+          seg(dDouble, x0, cy - o, x1, cy - o);
+          dDouble.push(`M${fmtN(x0)},${fmtN(cy + o)}L${fmtN(cx - o)},${fmtN(cy + o)}L${fmtN(cx - o)},${fmtN(y1)}`);
+          dDouble.push(`M${fmtN(x1)},${fmtN(cy + o)}L${fmtN(cx + o)},${fmtN(cy + o)}L${fmtN(cx + o)},${fmtN(y1)}`);
+          col += g.w;
+          continue;
+        }
+        if (ch === "╩") {
+          seg(dDouble, x0, cy + o, x1, cy + o);
+          dDouble.push(`M${fmtN(x0)},${fmtN(cy - o)}L${fmtN(cx - o)},${fmtN(cy - o)}L${fmtN(cx - o)},${fmtN(y0)}`);
+          dDouble.push(`M${fmtN(x1)},${fmtN(cy - o)}L${fmtN(cx + o)},${fmtN(cy - o)}L${fmtN(cx + o)},${fmtN(y0)}`);
+          col += g.w;
+          continue;
+        }
+        if (ch === "╬") {
+          dDouble.push(`M${fmtN(x0)},${fmtN(cy - o)}L${fmtN(cx - o)},${fmtN(cy - o)}L${fmtN(cx - o)},${fmtN(y0)}`);
+          dDouble.push(`M${fmtN(x1)},${fmtN(cy - o)}L${fmtN(cx + o)},${fmtN(cy - o)}L${fmtN(cx + o)},${fmtN(y0)}`);
+          dDouble.push(`M${fmtN(x0)},${fmtN(cy + o)}L${fmtN(cx - o)},${fmtN(cy + o)}L${fmtN(cx - o)},${fmtN(y1)}`);
+          dDouble.push(`M${fmtN(x1)},${fmtN(cy + o)}L${fmtN(cx + o)},${fmtN(cy + o)}L${fmtN(cx + o)},${fmtN(y1)}`);
+          col += g.w;
+          continue;
+        }
+        if (ch === "╞") {
+          seg(dSingle, cx, y0, cx, y1);
+          seg(dDouble, cx, cy - o, x1, cy - o);
+          seg(dDouble, cx, cy + o, x1, cy + o);
+          col += g.w;
+          continue;
+        }
+        if (ch === "╡") {
+          seg(dSingle, cx, y0, cx, y1);
+          seg(dDouble, x0, cy - o, cx, cy - o);
+          seg(dDouble, x0, cy + o, cx, cy + o);
+          col += g.w;
+          continue;
+        }
+        if (ch === "╪") {
+          seg(dSingle, cx, y0, cx, y1);
+          seg(dDouble, x0, cy - o, x1, cy - o);
+          seg(dDouble, x0, cy + o, x1, cy + o);
+          col += g.w;
+          continue;
+        }
+        if (ch === "╤") {
+          seg(dDouble, x0, cy - o, x1, cy - o);
+          seg(dDouble, x0, cy + o, x1, cy + o);
+          seg(dSingle, cx, cy + o, cx, y1);
+          col += g.w;
+          continue;
+        }
+        if (ch === "╧") {
+          seg(dDouble, x0, cy - o, x1, cy - o);
+          seg(dDouble, x0, cy + o, x1, cy + o);
+          seg(dSingle, cx, y0, cx, cy - o);
+          col += g.w;
+          continue;
+        }
+        if (ch === "╟") {
+          seg(dDouble, cx - o, y0, cx - o, y1);
+          seg(dDouble, cx + o, y0, cx + o, y1);
+          seg(dSingle, cx + o, cy, x1, cy);
+          col += g.w;
+          continue;
+        }
+        if (ch === "╢") {
+          seg(dDouble, cx - o, y0, cx - o, y1);
+          seg(dDouble, cx + o, y0, cx + o, y1);
+          seg(dSingle, x0, cy, cx - o, cy);
+          col += g.w;
+          continue;
+        }
+
+        const blk = BLOCK_KINDS[ch];
+        if (blk) {
+          let run = 1;
+          if (blk !== "half" && blk !== "thin") {
+            while (i + run < row.length && row[i + run].ch === ch) run++;
+          }
+          const rw = blk === "half" ? CELL_W * 0.52 : blk === "thin" ? 2.2 : run * CELL_W;
+          rects.push(`<rect class="ascii-blk ascii-blk-${blk}" x="${fmtN(x0)}" y="${fmtN(y0 + 2.5)}" width="${fmtN(rw)}" height="${fmtN(CELL_H - 5)}" rx="1"/>`);
+          col += run * g.w;
+          i += run - 1;
+          continue;
+        }
+
+        if (ARROW_CHARS.has(ch)) {
+          let pts = "";
+          if (ch === "▲") pts = `${fmtN(cx)},${fmtN(y0 + 4.5)} ${fmtN(cx - 4)},${fmtN(y1 - 4.5)} ${fmtN(cx + 4)},${fmtN(y1 - 4.5)}`;
+          else if (ch === "▼") pts = `${fmtN(cx)},${fmtN(y1 - 4.5)} ${fmtN(cx - 4)},${fmtN(y0 + 4.5)} ${fmtN(cx + 4)},${fmtN(y0 + 4.5)}`;
+          else if (ch === "►" || ch === "▶") pts = `${fmtN(x1 - 0.8)},${fmtN(cy)} ${fmtN(x0 + 1.2)},${fmtN(cy - 4)} ${fmtN(x0 + 1.2)},${fmtN(cy + 4)}`;
+          else if (ch === "◄" || ch === "◀") pts = `${fmtN(x0 + 0.8)},${fmtN(cy)} ${fmtN(x1 - 1.2)},${fmtN(cy - 4)} ${fmtN(x1 - 1.2)},${fmtN(cy + 4)}`;
+          else if (ch === "▸") pts = `${fmtN(x1 - 1.2)},${fmtN(cy)} ${fmtN(x0 + 2.2)},${fmtN(cy - 3.4)} ${fmtN(x0 + 2.2)},${fmtN(cy + 3.4)}`;
+          else if (ch === "◂") pts = `${fmtN(x0 + 1.2)},${fmtN(cy)} ${fmtN(x1 - 2.2)},${fmtN(cy - 3.4)} ${fmtN(x1 - 2.2)},${fmtN(cy + 3.4)}`;
+          polys.push(`<polygon class="ascii-arrow" points="${pts}"/>`);
+          col += g.w;
+          continue;
+        }
+
+        spans.push(`<tspan x="${fmtN(cx)}" class="${g.w === 2 ? "ascii-cjk" : "ascii-ch"}">${escapeHtml(ch)}</tspan>`);
+        col += g.w;
+      }
+
+      if (spans.length) {
+        textRows.push(`<text class="ascii-txt" y="${fmtN(ty)}" text-anchor="middle">${spans.join("")}</text>`);
+      }
+    });
+
+    const parts = [
+      `<svg class="ascii-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${svgW} ${svgH}" width="${svgW}" height="${svgH}" role="img" aria-label="Architecture layout diagram">`,
+      `<style>`,
+      `.ascii-line,.ascii-line-double{fill:none;stroke:var(--text-muted,#8b9ab0);stroke-width:1.25;shape-rendering:crispEdges}`,
+      `.ascii-diag{fill:none;stroke:var(--text-muted,#8b9ab0);stroke-width:1.25}`,
+      `.ascii-line-dashed{fill:none;stroke:var(--text-dim,#627086);stroke-width:1.15;stroke-dasharray:3,2.5}`,
+      `.ascii-arrow{fill:var(--accent,#58a6ff)}`,
+      `.ascii-blk-full,.ascii-blk-half,.ascii-blk-thin{fill:var(--accent,#58a6ff);opacity:0.88}`,
+      `.ascii-blk-dark{fill:var(--ev-a,#3fb950);opacity:0.62}`,
+      `.ascii-blk-med{fill:var(--ev-b,#58a6ff);opacity:0.4}`,
+      `.ascii-blk-light{fill:var(--text-dim,#627086);opacity:0.24}`,
+      `.ascii-ch{font-family:var(--font-mono,"SF Mono",Menlo,Consolas,monospace);font-size:12px;fill:var(--text,#e6edf3)}`,
+      `.ascii-cjk{font-family:var(--font-sans,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif);font-size:12px;fill:var(--text,#e6edf3)}`,
+      `</style>`,
+    ];
+    if (dSingle.length) parts.push(`<path class="ascii-line" d="${dSingle.join("")}"/>`);
+    if (dDouble.length) parts.push(`<path class="ascii-line-double" d="${dDouble.join("")}"/>`);
+    if (dDash.length) parts.push(`<path class="ascii-line-dashed" d="${dDash.join("")}"/>`);
+    if (dDiag.length) parts.push(`<path class="ascii-diag" d="${dDiag.join("")}"/>`);
+    if (rects.length) parts.push(rects.join(""));
+    if (polys.length) parts.push(polys.join(""));
+    if (textRows.length) parts.push(textRows.join(""));
+    parts.push(`</svg>`);
+    return { svg: parts.join(""), maxCols, lineCount: rows.length };
+  }
+
   // ---------- Markdown + Safe Math Protection ----------
   function protectMathAndRenderMarkdown(md) {
     const mathBlocks = [];
@@ -261,6 +579,24 @@
       }
       if (lang === "mermaid") {
         const mid = `mmd-${mermaidCounter++}`;
+        const archMatch = text.match(/^\s*%%\s*arch:\s*([a-z0-9_-]+)/m);
+        const archId = archMatch ? archMatch[1] : null;
+        const archApi = window.DEEPSEEK_ARCH_DIAGRAMS;
+        if (archId && archApi && archApi.has(archId)) {
+          const meta = archApi.meta(archId);
+          mermaidSources.push({ id: mid, src: text, lazy: true });
+          return `<div class="mermaid-card has-arch" data-mid="${mid}">
+            <div class="mermaid-toolbar">
+              <span class="arch-head-wrap"><span class="arch-badge">原理蓝图</span><span class="arch-card-title">${escapeHtml(meta.title)}</span><span class="mermaid-hint"></span></span>
+              <div class="code-actions">
+                <button class="code-btn" data-toggle-arch-mmd="${mid}">Mermaid 简图</button>
+                <button class="code-btn" data-open-arch-lb="${mid}">⤢ 全屏查看</button>
+              </div>
+            </div>
+            <div class="arch-svg-host" data-arch-id="${escapeHtml(archId)}"></div>
+            <div class="mermaid-container hidden" id="${mid}"></div>
+          </div>`;
+        }
         mermaidSources.push({ id: mid, src: text });
         return `<div class="mermaid-card" data-mid="${mid}">
           <div class="mermaid-toolbar">
@@ -274,20 +610,39 @@
           <button class="mermaid-expand" data-mermaid-fold="${mid}" hidden>展开全图 ↓</button>
         </div>`;
       }
-      const isAsciiBox = /[┌└│├┼═]/.test(text) || /\+-{3,}\+/.test(text);
+      if (lang.startsWith("widget:")) {
+        const wname = lang.slice(7).trim();
+        return `<div class="widget-card" data-widget="${escapeHtml(wname)}"></div>`;
+      }
+      const isAsciiBox =
+        (!lang || lang === "text" || lang === "txt" || lang === "ascii" || lang === "plaintext") &&
+        (/[┌└│├┼═╔╚║╠]/.test(text) || /\+-{3,}\+/.test(text));
       const lineCount = text.split("\n").length;
-      const isLong = lineCount > 45 && !isAsciiBox;
+      const rawEncoded = encodeURIComponent(text);
+      if (isAsciiBox) {
+        const { svg, maxCols, lineCount: rowsCount } = renderAsciiBoxSvg(text);
+        return `<div class="code-card ascii-box">
+          <div class="code-toolbar">
+            <span>layout · ${rowsCount} 行 · ${maxCols} 列 · 矢量网格</span>
+            <div class="code-actions">
+              <button class="code-btn" data-toggle-ascii-raw="1">原文本</button>
+              <button class="code-btn" data-open-ascii-lb="1">⤢ 全屏查看</button>
+              <button class="code-btn" data-copy="${rawEncoded}">复制</button>
+            </div>
+          </div>
+          <div class="ascii-svg-wrap">${svg}</div>
+          <div class="code-body ascii-raw-pre hidden"><pre><code class="language-layout">${escapeHtml(text)}</code></pre></div>
+        </div>`;
+      }
+      const isLong = lineCount > 45;
       let highlighted = escapeHtml(text);
       if (window.hljs && lang && hljs.getLanguage(lang)) {
         try {
           highlighted = hljs.highlight(text, { language: lang }).value;
         } catch (_) {}
-      } else if (window.hljs && !isAsciiBox && !lang) {
-        // leave plain
       }
-      const cls = `code-card${isAsciiBox ? " ascii-box" : ""}${isLong ? " collapsed" : ""}`;
-      const langBadge = lang || (isAsciiBox ? "layout" : "text");
-      const rawEncoded = encodeURIComponent(text);
+      const cls = `code-card${isLong ? " collapsed" : ""}`;
+      const langBadge = lang || "text";
       return `<div class="${cls}">
         <div class="code-toolbar">
           <span>${escapeHtml(langBadge)} · ${lineCount} 行</span>
@@ -440,6 +795,13 @@
     });
     applyEvidenceFilter();
 
+    // Decorate matching glossary inline <code> tokens for click popover
+    decorateGlossaryTerms(container);
+
+    // Mount precision SVG architecture blueprints & offline interactive widgets
+    window.DEEPSEEK_ARCH_DIAGRAMS?.mountAll(container);
+    window.DEEPSEEK_WIDGETS?.mountAll(container);
+
     // Wire code copy & fold buttons
     container.querySelectorAll("[data-copy]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -457,25 +819,84 @@
         btn.textContent = collapsed ? "展开全部" : "收起代码";
       });
     });
+    container.querySelectorAll("[data-toggle-ascii-raw]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const card = btn.closest(".ascii-box");
+        const svgWrap = card?.querySelector(".ascii-svg-wrap");
+        const rawPre = card?.querySelector(".ascii-raw-pre");
+        if (!svgWrap || !rawPre) return;
+        const showRaw = rawPre.classList.contains("hidden");
+        rawPre.classList.toggle("hidden", !showRaw);
+        svgWrap.classList.toggle("hidden", showRaw);
+        btn.textContent = showRaw ? "矢量图" : "原文本";
+      });
+    });
+    container.querySelectorAll("[data-open-ascii-lb]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const svg = btn.closest(".ascii-box")?.querySelector(".ascii-svg");
+        if (svg) openLightbox(svg.outerHTML, `${chapter.label} · 字节/架构布局图`);
+      });
+    });
 
-    // Render Mermaid diagrams
+    // Render Mermaid diagrams (skip lazy ones that have a precision SVG blueprint)
     if (window.mermaid && mermaidSources.length > 0) {
       const seq = renderSeq;
-      for (const item of mermaidSources) {
-        if (seq !== renderSeq) return;
+      const mmdById = new Map(mermaidSources.map((it) => [it.id, it]));
+      const renderOneMermaid = async (item) => {
         const el = document.getElementById(item.id);
-        if (!el) continue;
+        if (!el || el.dataset.rendered === "1") return;
         try {
           const renderId = `svg-${item.id}-${Date.now()}`;
           const { svg } = await mermaid.render(renderId, item.src);
           if (seq !== renderSeq) return;
           el.innerHTML = svg;
           el.dataset.svg = svg;
+          el.dataset.rendered = "1";
           fitMermaid(el);
         } catch (err) {
           el.innerHTML = `<div class="mermaid-error">Mermaid 渲染失败:\n${escapeHtml(String(err))}\n\n${escapeHtml(item.src)}</div>`;
         }
+      };
+      for (const item of mermaidSources) {
+        if (seq !== renderSeq) return;
+        if (item.lazy) continue;
+        await renderOneMermaid(item);
       }
+      container.querySelectorAll("[data-toggle-arch-mmd]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const mid = btn.dataset.toggleArchMmd;
+          const card = btn.closest(".mermaid-card");
+          const archHost = card?.querySelector(".arch-svg-host");
+          const mmdEl = document.getElementById(mid);
+          if (!archHost || !mmdEl) return;
+          const showMmd = mmdEl.classList.contains("hidden");
+          mmdEl.classList.toggle("hidden", !showMmd);
+          archHost.classList.toggle("hidden", showMmd);
+          btn.textContent = showMmd ? "精绘蓝图" : "Mermaid 简图";
+          if (showMmd) {
+            const item = mmdById.get(mid);
+            if (item && mmdEl.dataset.rendered !== "1") {
+              await renderOneMermaid(item);
+            } else if (mmdEl.dataset.svg) {
+              fitMermaid(mmdEl);
+            }
+          }
+        });
+      });
+      container.querySelectorAll("[data-open-arch-lb]").forEach((trigger) => {
+        trigger.addEventListener("click", () => {
+          const card = trigger.closest(".mermaid-card");
+          const archHost = card?.querySelector(".arch-svg-host");
+          const mmdEl = document.getElementById(trigger.dataset.openArchLb);
+          const title = card?.querySelector(".arch-card-title")?.textContent || `${chapter.label} · 原理蓝图`;
+          if (archHost && !archHost.classList.contains("hidden")) {
+            const svg = archHost.querySelector("svg.arch-svg");
+            if (svg) openLightbox(svg.outerHTML, title);
+          } else if (mmdEl && mmdEl.dataset.svg) {
+            openLightbox(mmdEl.dataset.svg, `${title}（Mermaid 简图）`);
+          }
+        });
+      });
       container.querySelectorAll("[data-open-lb]").forEach((trigger) => {
         trigger.addEventListener("click", () => {
           const el = document.getElementById(trigger.dataset.openLb);
@@ -611,20 +1032,123 @@
     });
   }
 
+  // ---------- Right-Rail System Minimap ----------
+  function renderSystemMinimap(ch) {
+    const box = $("#system-minimap-box");
+    const host = $("#system-minimap");
+    const toggleBtn = $("#btn-minimap-toggle");
+    if (!box || !host) return;
+    if (toggleBtn) toggleBtn.textContent = minimapCollapsed ? "▸" : "▾";
+    host.classList.toggle("hidden", minimapCollapsed);
+    const meta = ch.systemMeta || {};
+    const layers = DATA.systemLayers || [];
+    const shortId = (cid) => {
+      const c = chapterMap.get(cid);
+      return c ? c.label.split(" ")[0] : cid.split("_")[0];
+    };
+    const up = (meta.upstream || []).map((cid) => `<button type="button" class="mm-chip" data-mm-go="${escapeHtml(cid)}" title="${escapeHtml(chapterMap.get(cid)?.label || cid)}">↑ ${escapeHtml(shortId(cid))}</button>`).join("");
+    const down = (meta.downstream || []).map((cid) => `<button type="button" class="mm-chip" data-mm-go="${escapeHtml(cid)}" title="${escapeHtml(chapterMap.get(cid)?.label || cid)}">↓ ${escapeHtml(shortId(cid))}</button>`).join("");
+    const chains = (meta.causalChains || []).map((id) => `<button type="button" class="mm-chip chain" data-mm-chain="${escapeHtml(id)}" title="在因果沙盘中查看 ${escapeHtml(id)}">${escapeHtml(id)}</button>`).join("");
+    const traceSteps = meta.traceSteps || [];
+    host.innerHTML = `
+      <div class="mm-layers">
+        ${layers.map((l) => `<div class="mm-layer${l.id === meta.layerId ? " active" : ""}" title="${escapeHtml(l.title)}"><span class="mm-layer-name"><span class="mm-dot" style="background:${escapeHtml(l.color)}"></span>${escapeHtml(l.short)}</span><span>${l.id === meta.layerId ? "●" : ""}</span></div>`).join("")}
+      </div>
+      ${(up || down) ? `<div class="mm-sub-label">上下游穿梭</div><div class="mm-chip-row">${up}${down}</div>` : ""}
+      ${chains ? `<div class="mm-sub-label">关联因果链</div><div class="mm-chip-row">${chains}</div>` : ""}
+      ${traceSteps.length ? `<button type="button" class="mm-trace-btn" data-mm-trace="${escapeHtml(traceSteps[0])}">▸ 在 Lab 5 追踪 (${escapeHtml(traceSteps.slice(0, 3).join(","))}${traceSteps.length > 3 ? "…" : ""})</button>` : ""}
+    `;
+    host.querySelectorAll("[data-mm-go]").forEach((btn) => btn.addEventListener("click", () => navigateToChapter(btn.dataset.mmGo)));
+    host.querySelectorAll("[data-mm-chain]").forEach((btn) => btn.addEventListener("click", () => {
+      focusedChainId = btn.dataset.mmChain;
+      openLab("whatif");
+    }));
+    host.querySelector("[data-mm-trace]")?.addEventListener("click", (e) => {
+      const firstStep = e.currentTarget.dataset.mmTrace;
+      openLab("tracer", true, firstStep);
+    });
+  }
+
+  // ---------- Inline Glossary Popover ----------
+  function hideGlossaryPopover() {
+    $("#glossary-popover")?.classList.add("hidden");
+  }
+
+  function decorateGlossaryTerms(container) {
+    if (!glossaryMap.size) return;
+    container.querySelectorAll("code").forEach((codeEl) => {
+      if (codeEl.closest("pre, .katex, .mermaid-card, a, h1, h2, h3, h4, .ev-badge")) return;
+      const raw = codeEl.textContent.trim();
+      if (!raw || raw.length > 48) return;
+      const entry = glossaryMap.get(raw.toLowerCase());
+      if (entry) {
+        codeEl.classList.add("glossary-term");
+        codeEl.dataset.gkey = entry.key;
+        codeEl.title = `点击查看「${entry.term}」系统定义`;
+      }
+    });
+  }
+
+  function showGlossaryPopover(targetEl, g) {
+    const pop = $("#glossary-popover");
+    if (!pop || !g) return;
+    const chLinks = (g.chapters || []).slice(0, 5).map((cid) => {
+      const c = chapterMap.get(cid);
+      const lbl = c ? c.label.split(" ")[0] : cid.split("_")[0];
+      return `<button type="button" class="gp-link-btn" data-gp-go="${escapeHtml(cid)}">${escapeHtml(lbl)}</button>`;
+    }).join("");
+    pop.innerHTML = `
+      <div class="gp-head">
+        <span class="gp-term">${escapeHtml(g.term)}</span>
+        <span class="gp-cat">${escapeHtml(g.category || "术语")}</span>
+      </div>
+      ${g.fullName ? `<div class="gp-full">${escapeHtml(g.fullName)}</div>` : ""}
+      <div class="gp-def">${escapeHtml(g.definition || "")}</div>
+      ${g.formula ? `<div class="gp-formula">${escapeHtml(g.formula)}</div>` : ""}
+      <div class="gp-links">
+        ${chLinks}
+        ${g.url ? `<a class="ext-link" style="font-size:11px;margin-left:auto" href="${escapeHtml(g.url)}" target="_blank" rel="noopener">源码</a>` : ""}
+      </div>
+    `;
+    pop.classList.remove("hidden");
+    const rect = targetEl.getBoundingClientRect();
+    const popW = Math.min(360, window.innerWidth * 0.92);
+    const popH = pop.offsetHeight || 170;
+    let left = Math.min(window.innerWidth - popW - 12, Math.max(12, rect.left));
+    let top = rect.bottom + 8;
+    if (top + popH > window.innerHeight - 12) {
+      top = Math.max(12, rect.top - popH - 8);
+    }
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+    pop.querySelectorAll("[data-gp-go]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        hideGlossaryPopover();
+        navigateToChapter(btn.dataset.gpGo);
+      });
+    });
+  }
+
   async function navigateToChapter(cid, pushHash = true, sectionId = null) {
     const ch = chapterMap.get(cid);
     if (!ch) return;
+    stopTracerPlay();
+    hideGlossaryPopover();
     activeView = { type: "chapter", id: cid };
     document.title = `${ch.label} · ${BASE_TITLE}`;
     closeMobileSidebar();
     if (pushHash) {
       const nextHash = `ch:${encodeURIComponent(cid)}${sectionId ? `@${sectionId}` : ""}`;
-      if (location.hash.slice(1) !== nextHash) location.hash = nextHash;
+      if (location.hash.slice(1) !== nextHash) {
+        if (history.pushState) history.pushState(null, "", `#${nextHash}`);
+        else location.hash = nextHash;
+      }
     }
     updateActiveNav();
     $("#lab-view").classList.add("hidden");
     $("#chapter-view").classList.remove("hidden");
     $("#right-rail").style.visibility = "visible";
+    renderSystemMinimap(ch);
 
     // Meta bar
     const ev = ch.evidence;
@@ -665,7 +1189,20 @@
 
     if (sectionId) {
       const targetEl = document.getElementById(sectionId);
-      if (targetEl) targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
+      const pane = $("#main-pane");
+      if (targetEl && pane) {
+        const scrollToTarget = () => {
+          const paneTop = pane.getBoundingClientRect().top;
+          const elTop = targetEl.getBoundingClientRect().top;
+          const nextTop = Math.max(0, pane.scrollTop + (elTop - paneTop) - 18);
+          pane.scrollTo({ top: nextTop, behavior: "auto" });
+        };
+        scrollToTarget();
+        requestAnimationFrame(scrollToTarget);
+        targetEl.classList.remove("sec-flash");
+        void targetEl.offsetWidth;
+        targetEl.classList.add("sec-flash");
+      }
     }
     updateScrollState();
   }
@@ -793,7 +1330,80 @@
     canvas.addEventListener("pointercancel", release);
   }
 
-  // ---------- Search Modal ----------
+  // ---------- Full-Text Section-Level Search (fixes 6KB truncation bug) ----------
+  function buildFullSectionIndex() {
+    if (sectionIndexCache) return sectionIndexCache;
+    const entries = [];
+    DATA.chapters.forEach((ch) => {
+      const lines = (ch.markdown || "").split("\n");
+      let inFence = false;
+      let secIdx = -1;
+      let cur = {
+        chId: ch.id,
+        chLabel: ch.label,
+        chTitle: ch.title,
+        partTitle: ch.partTitle,
+        secId: null,
+        heading: ch.title,
+        buf: [],
+      };
+      const flush = () => {
+        const text = cur.buf.join(" ").replace(/\s+/g, " ").trim();
+        entries.push({
+          chId: cur.chId,
+          chLabel: cur.chLabel,
+          chTitle: cur.chTitle,
+          partTitle: cur.partTitle,
+          secId: cur.secId,
+          heading: cur.heading,
+          text,
+          lower: (cur.chLabel + " " + cur.chTitle + " " + cur.heading + " " + text).toLowerCase(),
+        });
+      };
+      for (const raw of lines) {
+        const s = raw.trim();
+        if (s.startsWith("```")) {
+          inFence = !inFence;
+          continue;
+        }
+        if (!inFence) {
+          const hm = raw.match(/^(#{2,4})\s+(.+?)\s*$/);
+          if (hm) {
+            flush();
+            secIdx++;
+            const cleanHeading = hm[2].replace(/`/g, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").trim();
+            cur = {
+              chId: ch.id,
+              chLabel: ch.label,
+              chTitle: ch.title,
+              partTitle: ch.partTitle,
+              secId: `sec-${secIdx}`,
+              heading: cleanHeading,
+              buf: [],
+            };
+            continue;
+          }
+        }
+        cur.buf.push(s.replace(/[#>*]/g, " "));
+      }
+      flush();
+    });
+    sectionIndexCache = entries;
+    return entries;
+  }
+
+  function highlightMatches(text, tokens) {
+    let html = escapeHtml(text);
+    const uniq = Array.from(new Set(tokens.filter(Boolean))).sort((a, b) => b.length - a.length);
+    for (const tok of uniq) {
+      const esc = tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      try {
+        html = html.replace(new RegExp(`(${esc})`, "ig"), "<mark>$1</mark>");
+      } catch (_) {}
+    }
+    return html;
+  }
+
   function openSearch() {
     $("#search-modal").classList.remove("hidden");
     const inp = $("#search-input");
@@ -807,56 +1417,94 @@
     const q = query.trim().toLowerCase();
     const res = $("#search-results");
     if (!q) {
-      $("#search-stats").textContent = `全栈索引：${DATA.chapters.length} 章 · ${DATA.environVars.length} 个 DEEPINFER_* 变量 · ${DATA.symbolCatalog.length} 个 PTX/核心符号`;
-      res.innerHTML = `<div class="search-hit" data-lab-go="envptx"><div class="search-hit-title">⌘ 打开「环境变量 &amp; PTX 速查工作台」</div><div class="search-hit-sub">浏览全部 ${DATA.environVars.length} 个 DEEPINFER_* 配置与 ${DATA.symbolCatalog.length} 个 Kernel/PTX 符号</div></div>`;
-      res.querySelector("[data-lab-go]")?.addEventListener("click", () => { closeSearch(); openLab("envptx"); });
+      const secs = buildFullSectionIndex();
+      $("#search-stats").textContent = `全量小节检索：${DATA.chapters.length} 章 · ${secs.length} 个小节 · ${DATA.environVars.length} 个 DEEPINFER_* 变量 · ${(DATA.glossary || []).length} 条术语`;
+      res.innerHTML = `
+        <div class="search-hit" data-lab-go="tracer"><div class="search-hit-title">▸ 打开 Lab 5「单请求步进追踪器」</div><div class="search-hit-sub">逐阶段追踪 128K Prefill 与 EP64 Decode 的张量、带宽与源码</div></div>
+        <div class="search-hit" data-lab-go="whatif"><div class="search-hit-title">⇄ 打开 Lab 6「因果反事实沙盘」</div><div class="search-hit-sub">拨动 8 个架构开关，实时模拟 KV/3FS/HBM/吞吐连锁雪崩</div></div>
+        <div class="search-hit" data-lab-go="envptx"><div class="search-hit-title">⌘ 打开 Lab 4「环境变量 &amp; PTX 速查工作台」</div><div class="search-hit-sub">浏览全部 ${DATA.environVars.length} 个 DEEPINFER_* 配置与 ${DATA.symbolCatalog.length} 个 Kernel/PTX 符号</div></div>
+      `;
+      res.querySelectorAll("[data-lab-go]").forEach((el) => el.addEventListener("click", () => { closeSearch(); openLab(el.dataset.labGo); }));
       return;
     }
+    const tokens = q.split(/\s+/).filter(Boolean);
     const hits = [];
-    // Search env vars first
+
+    // 1. Env vars
     DATA.environVars.forEach((ev) => {
-      if (ev.name.toLowerCase().includes(q) || (ev.doc || "").toLowerCase().includes(q)) {
-        hits.push({ kind: "env", title: ev.name, sub: `环境变量 [${ev.category}] · 默认 ${ev.default}`, snip: ev.doc, ch: ev.chapters[0], url: ev.url });
+      const hay = (ev.name + " " + ev.category + " " + (ev.doc || "")).toLowerCase();
+      if (tokens.every((t) => hay.includes(t))) {
+        hits.push({ kind: "env", score: 25, title: ev.name, sub: `环境变量 [${ev.category}] · 默认 ${ev.default}`, snip: ev.doc || "", ch: ev.chapters[0], secId: null, url: ev.url });
       }
     });
-    // Search chapters
-    DATA.searchIndex.forEach((idx) => {
-      const hay = (idx.title + " " + idx.headings + " " + idx.symbols + " " + idx.body).toLowerCase();
-      const pos = hay.indexOf(q);
-      if (pos >= 0) {
-        const bodyPos = idx.body.toLowerCase().indexOf(q);
-        const snip = bodyPos >= 0 ? idx.body.slice(Math.max(0, bodyPos - 50), bodyPos + 120) : idx.headings.slice(0, 140);
-        const score = (idx.title.toLowerCase().includes(q) ? 10 : 0) + (idx.symbols.toLowerCase().includes(q) ? 6 : 0) + (idx.headings.toLowerCase().includes(q) ? 4 : 0);
-        hits.push({ kind: "ch", score, title: `${idx.label} — ${idx.title}`, sub: idx.partTitle, snip, ch: idx.id });
+
+    // 2. Glossary terms
+    (DATA.glossary || []).forEach((g) => {
+      if (g.kind === "env") return;
+      const hay = (g.term + " " + (g.aliases || []).join(" ") + " " + g.fullName + " " + g.definition).toLowerCase();
+      if (tokens.every((t) => hay.includes(t))) {
+        hits.push({ kind: "glossary", score: g.term.toLowerCase() === q ? 30 : 20, title: `术语 · ${g.term}`, sub: `${g.category}${g.fullName ? " · " + g.fullName : ""}`, snip: g.definition, ch: g.chapters[0], secId: null });
       }
     });
-    hits.sort((a, b) => (b.score || 8) - (a.score || 8));
-    $("#search-stats").textContent = `找到 ${hits.length} 条匹配（显示前 30 条）`;
-    res.innerHTML = hits.slice(0, 30).map((h, i) => `
+
+    // 3. Full-text section index (100% body coverage, direct sectionId jump)
+    const secEntries = buildFullSectionIndex();
+    secEntries.forEach((sec) => {
+      if (!tokens.every((t) => sec.lower.includes(t))) return;
+      const hLow = sec.heading.toLowerCase();
+      const tLow = sec.text.toLowerCase();
+      let score = 5;
+      if (hLow.includes(q)) score += 12;
+      else if (tokens.every((t) => hLow.includes(t))) score += 8;
+      if (sec.chTitle.toLowerCase().includes(q)) score += 4;
+      const firstPos = tLow.indexOf(tokens[0]);
+      const snip = firstPos >= 0
+        ? (firstPos > 45 ? "…" : "") + sec.text.slice(Math.max(0, firstPos - 45), firstPos + 130) + (firstPos + 130 < sec.text.length ? "…" : "")
+        : sec.heading;
+      hits.push({
+        kind: "sec",
+        score,
+        title: `${sec.chLabel} · ${sec.heading}`,
+        sub: sec.partTitle,
+        snip,
+        ch: sec.chId,
+        secId: sec.secId,
+      });
+    });
+
+    hits.sort((a, b) => b.score - a.score);
+    const shown = hits.slice(0, 40);
+    $("#search-stats").textContent = `全文小节检索：找到 ${hits.length} 条匹配（显示前 ${shown.length} 条）`;
+    res.innerHTML = shown.map((h, i) => `
       <div class="search-hit" data-idx="${i}">
-        <div class="search-hit-title">${escapeHtml(h.title)}</div>
+        <div class="search-hit-title">${highlightMatches(h.title, tokens)}</div>
         <div class="search-hit-sub">${escapeHtml(h.sub)}</div>
-        <div class="search-hit-snip">${escapeHtml(h.snip || "")}</div>
+        <div class="search-hit-snip">${highlightMatches(h.snip || "", tokens)}</div>
       </div>
     `).join("") || `<div style="padding:18px;color:var(--text-muted)">未找到匹配结果</div>`;
     res.querySelectorAll(".search-hit").forEach((el) => {
       el.addEventListener("click", () => {
-        const h = hits[Number(el.dataset.idx)];
+        const h = shown[Number(el.dataset.idx)];
         closeSearch();
-        if (h.ch) navigateToChapter(h.ch);
+        if (h.ch) navigateToChapter(h.ch, true, h.secId || null);
         else if (h.url) window.open(h.url, "_blank");
       });
     });
   }
 
-  // ---------- 4 Interactive AI Infra Labs ----------
-  function openLab(labId, pushHash = true) {
+  // ---------- 6 Interactive AI Infra Labs ----------
+  function openLab(labId, pushHash = true, initialStepId = null) {
+    stopTracerPlay();
+    hideGlossaryPopover();
     activeView = { type: "lab", id: labId };
     document.title = `${LAB_TITLES[labId] || labId} · ${BASE_TITLE}`;
     closeMobileSidebar();
     if (pushHash) {
       const nextHash = `lab:${labId}`;
-      if (location.hash.slice(1) !== nextHash) location.hash = nextHash;
+      if (location.hash.slice(1) !== nextHash) {
+        if (history.pushState) history.pushState(null, "", `#${nextHash}`);
+        else location.hash = nextHash;
+      }
     }
     updateActiveNav();
     $("#chapter-view").classList.add("hidden");
@@ -869,6 +1517,8 @@
     else if (labId === "kvcalc") renderLabKvCalc(lv);
     else if (labId === "roofline") renderLabRoofline(lv);
     else if (labId === "envptx") renderLabEnvPtx(lv);
+    else if (labId === "tracer") renderLabTracer(lv, initialStepId);
+    else if (labId === "whatif") renderLabWhatIf(lv);
     updateScrollState();
   }
 
@@ -1156,6 +1806,261 @@
     render();
   }
 
+  // ---------- Lab 5: End-to-End Request Stepper ----------
+  function renderLabTracer(root, initialStepId = null) {
+    const traces = DATA.requestTraces || {};
+    let scenarioKey = "decode_ep64";
+    if (initialStepId && traces.prefill_128k?.steps?.some((s) => s.id === initialStepId)) {
+      scenarioKey = "prefill_128k";
+    }
+    let stepIdx = 0;
+    if (initialStepId && traces[scenarioKey]) {
+      const found = traces[scenarioKey].steps.findIndex((s) => s.id === initialStepId);
+      if (found >= 0) stepIdx = found;
+    }
+
+    root.innerHTML = `
+      <div class="lab-header">
+        <h1>Lab 5 · 单请求 / 单 Token 全栈步进追踪器</h1>
+        <p>把全书统一的 <strong>128K 多模态 Agent 标本（S1–S16）</strong>拆成可单步调试的物理阶段：随时看清微观张量与源码锚点，同时不丢失它在整体系统中的位置与耗时权重。</p>
+      </div>
+      <div class="lab-card">
+        <div class="tracer-bar">
+          <div class="chip-bar" style="margin-bottom:0">
+            <button type="button" class="filter-pill" data-sc="prefill_128k">${escapeHtml(traces.prefill_128k?.label || "Prefill 128K")}</button>
+            <button type="button" class="filter-pill" data-sc="decode_ep64">${escapeHtml(traces.decode_ep64?.label || "Decode EP64")}</button>
+          </div>
+          <div class="tracer-controls">
+            <button type="button" class="btn-sm" id="tr-prev">← 上一步</button>
+            <button type="button" class="btn-sm" id="tr-play">▶ 自动播放</button>
+            <button type="button" class="btn-sm" id="tr-next">下一步 →</button>
+            <button type="button" class="btn-sm" id="tr-reset">⟲ 重置</button>
+          </div>
+        </div>
+        <div id="tr-subtitle" style="font-size:12px;color:var(--text-muted);margin-top:8px"></div>
+        <div id="tr-steps" class="tracer-steps"></div>
+      </div>
+      <div class="lab-card" id="tr-detail"></div>
+    `;
+
+    function draw() {
+      const sc = traces[scenarioKey];
+      if (!sc || !sc.steps?.length) return;
+      root.querySelectorAll("[data-sc]").forEach((b) => b.classList.toggle("active", b.dataset.sc === scenarioKey));
+      $("#tr-subtitle").textContent = sc.subtitle || "";
+      $("#tr-steps").innerHTML = sc.steps.map((st, i) => `
+        <button type="button" class="tracer-step-pill${i === stepIdx ? " active" : ""}" data-st="${i}">
+          <strong>${escapeHtml(st.id)} · ${escapeHtml(st.layerId)}</strong>
+          <span>${escapeHtml(st.title)}</span>
+        </button>
+      `).join("");
+      $("#tr-steps").querySelectorAll("[data-st]").forEach((b) => b.addEventListener("click", () => {
+        stopTracerPlay();
+        $("#tr-play").textContent = "▶ 自动播放";
+        stepIdx = Number(b.dataset.st);
+        draw();
+      }));
+
+      const st = sc.steps[stepIdx];
+      const layers = DATA.systemLayers || [];
+      const radar = layers.map((l) => `<span class="tracer-layer-badge${l.id === st.layerId ? " active" : ""}">${escapeHtml(l.short)}</span>`).join("");
+      const chLabel = chapterMap.get(st.chapterId)?.label || st.chapterId;
+      $("#tr-detail").innerHTML = `
+        <div class="tracer-radar">${radar}</div>
+        <h2 style="margin:0 0 12px;font-size:19px">${escapeHtml(st.id)} · ${escapeHtml(st.title)} <span class="meta-pill" style="margin-left:6px">${escapeHtml(st.phase)}</span></h2>
+        <div class="lab-grid-4" style="margin-bottom:14px">
+          <div class="kpi-card"><div class="kpi-label">张量 Shape / 数据格式</div><div class="kpi-value" style="font-size:14.5px">${escapeHtml(st.tensorShape)}</div><div class="kpi-sub">${escapeHtml(st.dtype)}</div></div>
+          <div class="kpi-card"><div class="kpi-label">显存 / 通信流量</div><div class="kpi-value" style="font-size:14.5px">${escapeHtml(st.memoryIo)}</div><div class="kpi-sub">统一 128K 标本账本</div></div>
+          <div class="kpi-card"><div class="kpi-label">耗时占比 / 瓶颈</div><div class="kpi-value" style="font-size:14.5px">${escapeHtml(st.latencyShare)}</div><div class="kpi-sub">官方 Pareto + 量级推导</div></div>
+          <div class="kpi-card"><div class="kpi-label">执行硬件单元</div><div class="kpi-value" style="font-size:14.5px">${escapeHtml(st.hardwareUnit)}</div><div class="kpi-sub">${escapeHtml(st.sourceRepo)}</div></div>
+        </div>
+        <div class="lab-grid-2">
+          <div class="kpi-card"><div class="kpi-label" style="color:var(--ev-c);font-weight:700">微观执行细节（Micro）</div><p style="margin:6px 0 0;font-size:13px">${escapeHtml(st.microDetail)}</p></div>
+          <div class="kpi-card"><div class="kpi-label" style="color:var(--ev-a);font-weight:700">在整体系统中的作用（Macro）</div><p style="margin:6px 0 0;font-size:13px">${escapeHtml(st.macroRole)}</p></div>
+        </div>
+        <div class="tracer-footer">
+          <button type="button" class="btn-primary" id="tr-go-ch">深入精读：${escapeHtml(chLabel)} →</button>
+          ${st.sourceUrl ? `<a class="btn-sm ext-link" href="${escapeHtml(st.sourceUrl)}" target="_blank" rel="noopener">查看真实源码：${escapeHtml(st.sourceRepo)}/${escapeHtml(st.sourcePath)}</a>` : ""}
+          <button type="button" class="btn-sm" id="tr-go-00b" style="margin-left:auto">查看 00B 全栈瀑布总账</button>
+        </div>
+      `;
+      $("#tr-go-ch")?.addEventListener("click", () => navigateToChapter(st.chapterId));
+      $("#tr-go-00b")?.addEventListener("click", () => navigateToChapter("00B_全栈因果地图与单请求解剖标本"));
+      $("#tr-prev").disabled = stepIdx === 0;
+      $("#tr-next").disabled = stepIdx >= sc.steps.length - 1;
+    }
+
+    root.querySelectorAll("[data-sc]").forEach((b) => b.addEventListener("click", () => {
+      stopTracerPlay();
+      $("#tr-play").textContent = "▶ 自动播放";
+      scenarioKey = b.dataset.sc;
+      stepIdx = 0;
+      draw();
+    }));
+    $("#tr-prev").addEventListener("click", () => { if (stepIdx > 0) { stepIdx--; draw(); } });
+    $("#tr-next").addEventListener("click", () => {
+      const len = traces[scenarioKey]?.steps?.length || 0;
+      if (stepIdx < len - 1) { stepIdx++; draw(); }
+    });
+    $("#tr-reset").addEventListener("click", () => {
+      stopTracerPlay();
+      $("#tr-play").textContent = "▶ 自动播放";
+      stepIdx = 0;
+      draw();
+    });
+    $("#tr-play").addEventListener("click", () => {
+      if (tracerTimer) {
+        stopTracerPlay();
+        $("#tr-play").textContent = "▶ 自动播放";
+        return;
+      }
+      $("#tr-play").textContent = "⏸ 暂停";
+      tracerTimer = setInterval(() => {
+        const len = traces[scenarioKey]?.steps?.length || 1;
+        stepIdx = (stepIdx + 1) % len;
+        draw();
+      }, 2400);
+    });
+    draw();
+  }
+
+  // ---------- Lab 6: Causal DAG & What-If Simulator ----------
+  function renderLabWhatIf(root) {
+    const SWITCHES = [
+      { id: "ced", label: "启用 CED 20+20 Prefill 截断", def: true, desc: "关闭 → Prefill 全量穿透 40L（激活 8B→16B，TTFT 近乎 2×）", ch: "02_CED与Attention", chain: "C1", ripple: "L20–L39 被迫处理全部 Prompt token，Prefill 算力与 TTFT 飙升约 2×，打破 8B/16B 非对称设计。" },
+      { id: "csa2_reuse", label: "启用 CSA2 跨层 KV 复用", def: true, desc: "关闭 → 40 层各自存独立 Global KV（槽位 2.5→40，~16× 膨胀）", ch: "02_CED与Attention", chain: "C1", ripple: "Global KV 暴涨至 16×，3FS 集群容量与 HBM 并发上限彻底击穿。" },
+      { id: "fp4_kv", label: "启用 FP4 E2M1 Main KV Cache", def: true, desc: "关闭 → 回退 FP8 Main KV（288B→576B，890→1,610 B/tok）", ch: "06_FlashMLA源码", chain: "C1", ripple: "FlashMLA 需切回 FP8 反量化路径，Global KV 与 3FS 读写流量同比增 +80.9%。" },
+      { id: "swa_replay", label: "启用 SWA Bounded Replay", def: true, desc: "关闭 → 全量 40L SWA 持久化落盘 3FS（1.35 MiB→2.58 GiB/seq）", ch: "12_KVCache与存储系统", chain: "C2", ripple: "SSD 写入从 0 B 飙升至每请求 2.58 GiB (128K)，3FS 写带宽与盘寿瞬间耗尽。" },
+      { id: "engram_dram", label: "Engram 183.11 GiB 驻留 CPU DRAM", def: true, desc: "关闭 → 迁入 GPU HBM（EP4 每卡 +45.78 GiB，EP64 每卡 +2.86 GiB）", ch: "04_Engram与mHC", chain: "C3", ripple: "相当于误开 DEEPINFER_ENGRAM_FORCE_GPU_STORAGE；EP4 单卡权重逼近/突破 180 GB HBM OOM。" },
+      { id: "dspark", label: "启用 DSpark 3L 投机解码 (τ≈3.25)", def: true, desc: "关闭 → 单步仅产 1 token，Decode 吞吐下跌 ~55%–65% [D]", ch: "05_DSpark推测解码", chain: "C7", ripple: "失去 Markov 草稿头与变长校验，每步 14.27 GB 权重带宽只换 1 token，TPOT 恶化 2×+。" },
+      { id: "wide_ep", label: "启用 Wide-EP64 (而非 EP8/TP)", def: true, desc: "关闭 → 退回 EP8 基线（官方消融：B=64 -19.5%，B=8 -27.9% [B]）", ch: "08_DeepEP源码", chain: "C6", ripple: "单卡路由权重从 4.20 GiB 涨至 33.62 GiB，Decode 低批算力/带宽严重受限。" },
+      { id: "batch_inv", label: "开启 DEEPINFER_BATCH_INVARIANT=1", def: false, desc: "开启 → 强互斥禁用 MTP_VARLEN，吞吐约 -10% [D]，换取 RL 确定性", ch: "11_DeepInfer推理引擎", chain: "C9", ripple: "5 处核路径强制固定归约序并禁用变长 MTP，适合异步 RL Rollout 与回归测试。" },
+    ];
+    const state = {};
+    SWITCHES.forEach((sw) => { state[sw.id] = sw.def; });
+
+    root.innerHTML = `
+      <div class="lab-header">
+        <h1>Lab 6 · 因果约束图谱 &amp; 反事实沙盘（What-If Simulator）</h1>
+        <p>拨动 DeepSeek-V4.1-Flash 的 <strong>8 个核心架构开关</strong>，实时计算对 <code>Global KV</code>、<code>3FS 持久化</code>、<code>单卡 HBM</code>、<code>Prefill/Decode 相对吞吐</code> 与 <code>RL 确定性</code> 的跨层连锁雪崩（对齐第 00B / 02 / 04 / 12 / 15 章公式）。</p>
+      </div>
+      <div class="lab-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">
+          <h3 style="margin:0">架构开关矩阵（默认 = V4.1-Flash 生产基线）</h3>
+          <button type="button" class="btn-sm" id="wi-reset">⟲ 恢复全部基线</button>
+        </div>
+        <div class="whatif-grid" id="wi-switches"></div>
+      </div>
+      <div class="lab-grid-4" id="wi-kpis" style="margin-bottom:16px"></div>
+      <div class="lab-card">
+        <h3 style="margin-top:0">连锁冲击分析（受波及的底层模块与章节）</h3>
+        <div id="wi-ripples"></div>
+      </div>
+      <div class="lab-card">
+        <h3 style="margin-top:0">全栈十条因果传导链速查表（C1–C10）</h3>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>链号</th><th>顶层约束 → 底层实现</th><th>破坏后果</th><th>关联章节</th></tr></thead>
+            <tbody id="wi-chains"></tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    function compute() {
+      // Base: Global KV 890 B/tok (2.5 * (288+68))
+      const mainKvBytes = state.fp4_kv ? 288 : 576;
+      const idxBytes = 68;
+      const slotsPerTok = state.csa2_reuse ? 2.5 : 40.0;
+      const kvBpt = slotsPerTok * (mainKvBytes + idxBytes);
+      const ctx = 131072;
+      const kvBatchGiB = (kvBpt * ctx * 64) / 1024 ** 3;
+      const swaPersistMiB = state.swa_replay ? (1415040 / 1024 ** 2) : (40 * 528 * ctx / 1024 ** 2);
+      const persistPerReqMiB = (kvBpt * ctx) / 1024 ** 2 + (state.swa_replay ? 0 : swaPersistMiB);
+      const routedEp64 = state.wide_ep ? (268.95 / 64) : (268.95 / 8);
+      const engramEp64 = state.engram_dram ? 0 : (183.11 / 64);
+      const engramEp4 = state.engram_dram ? 0 : (183.11 / 4);
+      const hbmEp64 = routedEp64 + 15.0 + (5.72 / 64) + engramEp64 + (kvBatchGiB / 64);
+      const hbmEp4 = (268.95 / 4) + 15.0 + (5.72 / 4) + engramEp4 + ((kvBpt * ctx) / 1024 ** 3);
+      const prefillMult = state.ced ? 1.0 : 0.52;
+      const decodeMult = (state.dspark ? 1.0 : 0.38) * (state.wide_ep ? 1.0 : 0.805) * (state.batch_inv ? 0.90 : 1.0) * (state.fp4_kv ? 1.0 : 0.86) * (state.csa2_reuse ? 1.0 : 0.45);
+      const baseKvBatch = (890 * ctx * 64) / 1024 ** 3;
+      const basePersist = (890 * ctx) / 1024 ** 2;
+      return { kvBpt, kvBatchGiB, swaPersistMiB, persistPerReqMiB, hbmEp64, hbmEp4, prefillMult, decodeMult, baseKvBatch, basePersist };
+    }
+
+    function draw() {
+      const m = compute();
+      const swBox = $("#wi-switches");
+      swBox.innerHTML = SWITCHES.map((sw) => {
+        const changed = state[sw.id] !== sw.def;
+        return `
+          <label class="whatif-item${changed ? " changed" : ""}">
+            <input type="checkbox" class="whatif-switch" data-sw="${sw.id}" ${state[sw.id] ? "checked" : ""} />
+            <div>
+              <div class="whatif-title">${escapeHtml(sw.label)}${changed ? `<span class="delta-tag warn">已偏离基线</span>` : ""}</div>
+              <div class="whatif-desc">${escapeHtml(sw.desc)}</div>
+            </div>
+          </label>
+        `;
+      }).join("");
+      swBox.querySelectorAll("[data-sw]").forEach((inp) => {
+        inp.addEventListener("change", () => {
+          state[inp.dataset.sw] = inp.checked;
+          draw();
+        });
+      });
+
+      const kvRatio = m.kvBpt / 890;
+      const pRatio = m.persistPerReqMiB / m.basePersist;
+      $("#wi-kpis").innerHTML = `
+        <div class="kpi-card"><div class="kpi-label">Global KV / token</div><div class="kpi-value">${m.kvBpt.toFixed(0)} B${kvRatio > 1.01 ? `<span class="delta-tag warn">${kvRatio.toFixed(1)}×</span>` : `<span class="delta-tag ok">基线</span>`}</div><div class="kpi-sub">128K×B64 合计 ${m.kvBatchGiB.toFixed(1)} GiB (基线 ${m.baseKvBatch.toFixed(1)})</div></div>
+        <div class="kpi-card"><div class="kpi-label">3FS 单请求落盘 (128K)</div><div class="kpi-value">${m.persistPerReqMiB >= 1024 ? (m.persistPerReqMiB / 1024).toFixed(2) + " GiB" : m.persistPerReqMiB.toFixed(1) + " MiB"}${pRatio > 1.05 ? `<span class="delta-tag warn">${pRatio.toFixed(1)}×</span>` : `<span class="delta-tag ok">SWA=0</span>`}</div><div class="kpi-sub">${state.swa_replay ? "Enc SWA 仅 1.35 MiB DRAM" : "含 2.58 GiB 全量 40L SWA!"}</div></div>
+        <div class="kpi-card"><div class="kpi-label">单卡粗估 HBM (EP64 / EP4)</div><div class="kpi-value" style="font-size:16.5px">${m.hbmEp64.toFixed(1)} / ${m.hbmEp4.toFixed(1)} GiB</div><div class="kpi-sub">${m.hbmEp4 > 140 ? "⚠ EP4 逼近/超出 B200 180GB 余量" : "静态权重+KV 粗估"}</div></div>
+        <div class="kpi-card"><div class="kpi-label">相对吞吐倍数 (P / D)</div><div class="kpi-value" style="font-size:16.5px">${m.prefillMult.toFixed(2)}× / ${m.decodeMult.toFixed(2)}×</div><div class="kpi-sub">RL 批不变性：${state.batch_inv ? "✓ 已开启 (禁用变长 MTP)" : "默认吞吐模式"}</div></div>
+      `;
+
+      const changedSw = SWITCHES.filter((sw) => state[sw.id] !== sw.def);
+      const rip = $("#wi-ripples");
+      if (!changedSw.length) {
+        rip.innerHTML = `<div style="color:var(--ok);font-size:13px">✓ 当前处于 DeepSeek-V4.1-Flash 生产最优基线。试着关闭任意开关（如取消 <strong>FP4 Main KV</strong> 或 <strong>Engram 放 CPU DRAM</strong>）观察跨层雪崩。</div>`;
+      } else {
+        rip.innerHTML = changedSw.map((sw) => `
+          <div class="ripple-card">
+            <strong>[${escapeHtml(sw.chain)}] ${escapeHtml(sw.label)} → ${state[sw.id] ? "已开启" : "已关闭"}：</strong>
+            ${escapeHtml(sw.ripple)}
+            <a href="#ch:${encodeURIComponent(sw.ch)}" data-wi-go="${escapeHtml(sw.ch)}" style="margin-left:8px">直达章节 →</a>
+          </div>
+        `).join("");
+        rip.querySelectorAll("[data-wi-go]").forEach((a) => a.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          navigateToChapter(a.dataset.wiGo);
+        }));
+      }
+
+      const chains = DATA.causalChains || [];
+      $("#wi-chains").innerHTML = chains.map((c) => `
+        <tr class="chain-row${focusedChainId === c.id ? " highlight" : ""}">
+          <td><code>${escapeHtml(c.id)}</code></td>
+          <td><strong>${escapeHtml(c.title)}</strong><div style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(c.modelMechanism)} → ${escapeHtml(c.kernelPtx)}</div></td>
+          <td style="font-size:12px">${escapeHtml(c.rippleFailure)}</td>
+          <td>${(c.chapters || []).map((cid) => `<a href="#ch:${encodeURIComponent(cid)}" data-wc-go="${escapeHtml(cid)}" style="margin-right:6px;white-space:nowrap">${escapeHtml(cid.split("_")[0])}</a>`).join("")}</td>
+        </tr>
+      `).join("");
+      $("#wi-chains").querySelectorAll("[data-wc-go]").forEach((a) => a.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        navigateToChapter(a.dataset.wcGo);
+      }));
+    }
+
+    $("#wi-reset").addEventListener("click", () => {
+      SWITCHES.forEach((sw) => { state[sw.id] = sw.def; });
+      focusedChainId = null;
+      draw();
+    });
+    draw();
+  }
+
   function handleRouteFromHash() {
     const h = location.hash.slice(1);
     if (h.startsWith("lab:")) {
@@ -1183,11 +2088,32 @@
       if (activeView.type === "chapter") navigateToChapter(activeView.id, false);
     });
     $("#btn-sidebar-toggle").addEventListener("click", toggleSidebar);
+    $("#btn-minimap-toggle")?.addEventListener("click", () => {
+      minimapCollapsed = !minimapCollapsed;
+      localStorage.setItem(STORAGE_MINIMAP, minimapCollapsed ? "1" : "0");
+      if (activeView.type === "chapter") {
+        const ch = chapterMap.get(activeView.id);
+        if (ch) renderSystemMinimap(ch);
+      }
+    });
+    $("#markdown-body")?.addEventListener("click", (e) => {
+      const termEl = e.target.closest?.(".glossary-term");
+      if (!termEl) return;
+      e.stopPropagation();
+      const g = glossaryMap.get(termEl.dataset.gkey);
+      if (g) showGlossaryPopover(termEl, g);
+    });
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest?.("#glossary-popover") && !e.target.closest?.(".glossary-term")) {
+        hideGlossaryPopover();
+      }
+    });
     $("#sidebar-backdrop")?.addEventListener("click", closeMobileSidebar);
     $("#btn-back-top")?.addEventListener("click", () => {
       $("#main-pane")?.scrollTo({ top: 0, behavior: "smooth" });
     });
     $("#main-pane")?.addEventListener("scroll", () => {
+      hideGlossaryPopover();
       if (scrollRafPending) return;
       scrollRafPending = true;
       requestAnimationFrame(() => {
@@ -1227,6 +2153,7 @@
         openSearch();
       } else if (e.key === "Escape") {
         closeSearch();
+        hideGlossaryPopover();
         $("#lightbox-modal").classList.add("hidden");
         closeMobileSidebar();
       } else if (!inInput && !e.metaKey && !e.ctrlKey && !e.altKey && e.key === "/") {

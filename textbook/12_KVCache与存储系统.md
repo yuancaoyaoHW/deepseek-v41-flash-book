@@ -16,6 +16,12 @@
 
 ---
 
+> **系统定位锚（Macro ↔ Micro）**  
+> - **全栈坐标与上下游**：`L3 · 推理引擎与存储` · 上游 [02 CED 与 Attention](./02_CED与Attention.md) · [11 DeepInfer](./11_DeepInfer推理引擎.md) → **本章** → 下游 [14 分布式与 EPD](./14_分布式推理与通信.md) · [15 Benchmark](./15_性能分析与Benchmark.md)  
+> - **服务的因果主链**：`C1`（3FS `10+2 EC` + `890 B/tok` 持久化）· `C2`（`StateBlock` + SWA 零落盘）  
+> - **128K 统一标本账单**：执行 `S2`（GDR 换入 `104.30 MiB` Global KV + `1.35 MiB` Enc SWA）与 `S8`（异步写回 3FS，SSD SWA 写入 **`0 B`**）`[A][B][D]`。  
+> - **反事实雪崩（缺省/写坏后果）**：若 `StateBlock` 切片偏移错位或 3FS 10+2 读策略退化，会出现前缀 HIT 后首 token 逻辑发散或单盘抖动引发全局 TTFT 长尾飙升。
+
 ## 1. 本章技术目标
 
 在 1M（1,048,576 tokens）长上下文 Agent 与多轮对话场景中，KV Cache 早已超越单机显存管理范畴，演化为横跨 **GPU HBM ↔ Host DRAM ↔ RDMA 网络 ↔ 分布式 SSD 存储集群（3FS）** 的端到端系统工程。DeepSeek-V4.1-Flash 将其推理存储系统锚定在三个核心目标之上 `[B]`（[`inference_deployment_qa.md#L7-L13`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L7-L13)）：支持多厂商加速器（NVIDIA GPU / Huawei Ascend NPU）、在通用 8 卡 Prefill 与 64–128 卡 Decode 超节点上解耦部署、以及 **将 KV Cache 保留时间拉长至 72 小时以上**（Agent 流量 3 天，Chatbot 流量 7 天）。
@@ -47,37 +53,29 @@
 ### 2.1 图 13：DeepSeek-V4.1-Flash KV Cache 全生命周期图
 
 ```mermaid
+%% arch: ch12-kv-bifurcation
 flowchart TB
-    subgraph P1["① 请求到达：查询前缀缓存"]
+    subgraph SPECIES["① 双物种物理分流（存储命运截然不同）"]
         direction LR
-        REQ["请求到达<br/>Prompt 长度 L"] --> CHECK["前缀哈希链式查询<br/>只查元数据"] --> HIT{"命中？"}
-        HIT --> FB["Global KV + SWA 都命中<br/>拉取后 GDR 逐层换入"]:::mem
-        HIT --> FG["仅 Global KV 命中<br/>命中长度回退 128"]:::mem
-        HIT --> NEW["都未命中<br/>从头 Prefill"]
+        GA["物种 A · Global KV · O(N) 线性<br/>890 B/tok · 128-tok 块 114,048 B<br/>HBM Buddy + 3FS 10+2 EC"]:::mem
+        SB["物种 B · SWA State · O(1) 定长<br/>Enc 134 tok ≈ 1.42 MiB/seq<br/>仅本机 DRAM（永不写 3FS）"]:::key
     end
 
-    subgraph P2["② Prefill 计算"]
+    subgraph CASES["② 三类前缀命中决策路径"]
         direction LR
-        ENC{"SWA 缺失？"} -->|"是"| ER["Encoder SWA 重放<br/>末尾 128 tok"]:::key --> PRE["Encoder Prefill<br/>算未缓存后缀"]:::model
-        ENC -->|"否"| PRE
-        PRE --> WR["写入 HBM<br/>Global 890 B/tok<br/>SWA 528 B/tok"]:::mem
+        C1["Case 1 · 双命中<br/>GDR + VLAN 拉取 · 0 重算"]:::mem
+        C2["Case 2 · 仅 Global 命中<br/>回退 128 tok 重建 Enc SWA"]:::key
+        C3["Case 3 · 冷启动未命中<br/>全量 Prefill → 异步分流落位"]:::model
     end
 
-    subgraph P3["③ 交给 Decode"]
-        direction LR
-        DR["Decoder SWA 重放<br/>末尾 128 tok，不入缓存"]:::key --> P2D["P → D 传输<br/>Global KV + StateBlock"]:::comm --> DEC["Decode 增量追加<br/>按 128 tok 边界拷贝 SWA"]:::model
-    end
-
-    subgraph P4["④ 请求结束：写回与回收"]
-        direction LR
-        FIN["请求结束<br/>BlockManager 引用归零回收"] --> WBG["Global KV 写回 3FS<br/>10+2 EC"]:::mem --> GC["3FS gc_worker<br/>LRU / TTL / 水位淘汰"]
-        FIN --> WBS["SWA 只留本机 DRAM<br/>1.42 MB/seq，不落 3FS"]:::mem --> EXP["分钟级 TTL 过期"]
-    end
-
-    P1 -->|"分配 HBM Block + StateBlock"| P2 --> P3 --> P4
+    GA -.-> C1
+    GA -.-> C2
+    SB -.-> C1
+    SB -.->|"TTL 过期"| C2
+    C3 -.-> GA
+    C3 -.-> SB
 
     classDef model fill:#3b82f622,stroke:#3b82f6
-    classDef comm fill:#f59e0b22,stroke:#f59e0b
     classDef mem fill:#10b98122,stroke:#10b981
     classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
 ```
@@ -92,33 +90,32 @@ flowchart TB
 ### 2.2 多级存储层级与 3FS `vnext` 系统拓扑
 
 ```mermaid
+%% arch: ch12-3fs-vnext-arch
 flowchart TB
-    subgraph COMP["① 计算集群 · EPD 分离：Prefill 8 卡 / Decode 64–128 卡"]
+    subgraph OLD["旧 main（已弃热路径）"]
+        O1["FUSE / USRBIO → MDS FDB 文件树锁"]:::muted
+    end
+
+    subgraph VNEXT["现行 3FS vnext 旁路（~300 节点 / 100 PiB）"]
         direction LR
-        HBM["L0：GPU / NPU HBM<br/>在途 KV + StateBlock"]:::mem <-->|"GDR / PCIe 逐层搬运"| DRAM["L1：本机 Host DRAM<br/>SWA 短期池 + 拉取缓冲"]:::mem <-->|"400G VLAN 跨机拉 SWA"| EP["Entrypoint<br/>SWA 目录 + 前缀 CHECK"]
+        SDK["libhf3fs_kvcache.so<br/>0x10..0x13 前缀隔离"]:::mem -->|"RDMA 直连 Chunk API"| EC["10+2 EC (1.2× 空间)<br/>ReadQuorum 发 11 取先到 10"]:::comm --> CE["ChunkEngine (Rust+RocksDB)<br/>io_uring + WriteBatch + gc_worker"]:::mem
+        MG["mgmtd + FDB<br/>退居控制面路由"]:::muted -.-> SDK
     end
 
-    subgraph NET["② RDMA / RoCE 网络 · 跨相邻机房约 400 Gbps / 8 卡"]
-        NIC["RDMA NIC"]:::comm
-    end
-
-    subgraph STO["③ 专用 3FS 集群 · 约 300 节点 / 100 PiB"]
-        direction LR
-        KVC["KvCacheClient SDK<br/>直连 Chunk API"] -->|"大块 10+2 EC / 小块 CR"| SS["storage_main<br/>20 × 30.73 TB SSD"]:::mem
-        KVC -.->|"路由与配置"| MG["mgmtd<br/>+ FoundationDB"]
-        GCW["gc_worker<br/>LRU / 水位淘汰"] -->|"条件 CAS 删除"| SS
-    end
-
-    COMP <-->|"异步拉取 / 写回"| NET <--> STO
+    OLD -.->|"绕过 FUSE/MDS"| VNEXT
 
     classDef comm fill:#f59e0b22,stroke:#f59e0b
     classDef mem fill:#10b98122,stroke:#10b981
+    classDef muted fill:#64748b14,stroke:#64748b,stroke-dasharray:4 3
 ```
 
 **为什么采用“专用 3FS 集群”而非每台计算节点本地分层缓存？** `[B]`（[`inference_deployment_qa.md#L173-L175`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L173-L175)）：
 - **消除前缀亲和与负载均衡的冲突**：任何 Prefill 引擎均可命中任意前缀，调度器可纯粹基于剩余计算配额拉取任务（pull 模式）；
 - **算存弹性解耦**：存储节点与计算节点独立扩缩容；
 - **故障域隔离**：计算节点故障率比存储节点高一个数量级以上，集中式存储保证计算节点宕机不会丢失已缓存的 Global KV。
+
+```widget:kv-3fs-ec
+```
 
 ---
 

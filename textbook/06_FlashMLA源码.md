@@ -10,6 +10,12 @@
 
 ---
 
+> **系统定位锚（Macro ↔ Micro）**  
+> - **全栈坐标与上下游**：`L2 · 底层算子与编译` · 上游 [02 CED 与 Attention](./02_CED与Attention.md) → **本章** → 下游 [11 DeepInfer](./11_DeepInfer推理引擎.md) · [13 GPU 硬件原理](./13_GPU硬件执行原理.md)  
+> - **服务的因果主链**：`C1`（`V41_FP4` 反量化 + `PRMT` 广播 + `SW128` 消 Bank Conflict）· `C8`（PDL 禁用 `__ldg`）  
+> - **128K 统一标本账单**：直接执行 `S13`（40L 稀疏注意力解码，估算占 Decode `t_step` **~19%** `[D]`）；SM100 开源版较内部手写 SASS 版单核慢 `5%–10%`（端到端 ≤5%）`[B]`。  
+> - **反事实雪崩（缺省/写坏后果）**：在 SM100 误用 Hopper SM90 构建分支或 `pybind11` 会直接 ABI/编译失败；在 PDL 重叠路径误开 `__ldg` 会触发 L1 缓存脏读导致静默精度错。
+
 ## 1. 本章技术目标
 
 读完本章后，读者应能够：
@@ -39,29 +45,28 @@
 ### 2.1 图 5：FlashMLA Kernel 执行图（SM100/SM103 实装主线 + SM90 历史对照）
 
 ```mermaid
+%% arch: ch06-sm90-vs-sm100-tmem
 flowchart TB
-    subgraph CALL["① 调用入口（DeepInfer / PyTorch）"]
+    subgraph SM90["Hopper SM90（2026.09.30 已移除 · ba89a346）"]
         direction LR
-        PY_DEC["flash_mla_with_kvcache<br/>Sparse Decode"]:::model ~~~ PY_PRE["flash_mla_sparse_fwd<br/>Sparse Prefill"]:::model ~~~ PY_FUS["fused_norm_rope_*<br/>融合 Prefill / Decode"]:::model ~~~ PY_DEN["flash_attn_varlen_func<br/>Dense MHA"]:::model
+        R90["统一 RF 65,536 regs<br/>WGMMA O 独占 32,768 (50%)"] --> SPILL["⚠ 叠加反量化/Softmax<br/>Register Spill → HBM"]:::key
     end
 
-    subgraph ABI["② Stable ABI 绑定与分发 · csrc/api/"]
+    subgraph SM100["Blackwell SM100 / SM103（现行主线 · 零 Spill）"]
         direction LR
-        REG["STABLE_TORCH_LIBRARY<br/>abi3，跨 CPython 3.10+"] --> DISP["ImplBase 分发器<br/>识别 KV Cache 格式"] -->|"topk > 640"| SCHED["get_mla_metadata_kernel<br/>单 Warp 贪心切分"]
+        TMEM["独立 TMEM 512 列<br/>O:[0..256) · Q:[256..384) · P:[400..464)"]:::mem
+        WG["3-WG 动态寄存器重配<br/>WG0:224 · WG1:72 · WG2:208"]:::kernel
+        DUAL["Dual-GEMM 双轨 64 头折叠<br/>64× 摊销 KV 搬运与反量化"]:::model
+        TMEM ~~~ WG ~~~ DUAL
     end
 
-    subgraph KER["③ SM100 / SM103 Kernel"]
-        direction LR
-        DEC["Sparse Decode<br/>3 WG · 384 线程"]:::key -->|"Split-KV · PDL 重叠"| COMB["Combine 归约<br/>→ BF16 O"]:::kernel
-        FUS["Fused Kernel<br/>4 WG · CLC 持久化"]:::kernel
-        DEN["Dense FMHA<br/>CUTLASS SM100"]:::kernel
-        SM90["Hopper SM90 旧实现<br/>2026.09.30 移除 · ba89a346"]:::muted
-    end
+    BND["跨仓边界：Lightning Indexer / Top-K 不在本仓，由 DeepInfer + DeepSelect 传入 indices"]:::muted
 
-    CALL --> ABI -->|"按 head64 / fused_* / dense_* 分发"| KER
+    SM90 -->|"架构代差：tcgen05 + TMEM"| SM100 -.-> BND
 
     classDef model fill:#3b82f622,stroke:#3b82f6
     classDef kernel fill:#a855f722,stroke:#a855f7
+    classDef mem fill:#10b98122,stroke:#10b981
     classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
     classDef muted fill:#64748b14,stroke:#64748b,stroke-dasharray:4 3
 ```
@@ -69,19 +74,19 @@ flowchart TB
 上图中 Sparse Decode Kernel 的内部分工：一个 CTA 内 5 个 Warp 角色组成流水线，共享片上存储。
 
 ```mermaid
-
+%% arch: ch06-sm100-pipeline
 flowchart TB
-    subgraph PIPE["Sparse Decode · head64 · CTA 内流水线"]
+    subgraph PIPE["SM100 head64 Sparse Decode · 5 角色并发软件流水（Iter k / k+1 / k+2 重叠）"]
         direction LR
-        W7["Warp 7<br/>索引转换 + valid_mask"] --> W5["Warp 5 · TMA<br/>gather4 抓取 KV 行"]:::mem --> WG2["WG2<br/>KV 反量化 → BF16"]:::kernel --> W4["Warp 4 · UMMA<br/>QKᵀ 与 SV"]:::key --> WG0["WG0<br/>online softmax<br/>+ Epilogue"]:::kernel
+        W7["Warp 7 (72r)<br/>block_table → tma_coord"] -->|"bar_coord_ready"| W5["Warp 5 (72r) · TMA<br/>gather4 (4×288B=1152B)"]:::mem -->|"bar_raw_ready"| WG2["WG2 (128T·208r)<br/>PRMT+cvt → SW128 STS.128"]:::kernel -->|"bar_dequant_ready"| W4["Warp 4 (72r) · tcgen05<br/>QKᵀ→P · PV→O"]:::key --> WG0["WG0 (128T·224r)<br/>滞后 rescale_O + PDL"]:::mem
     end
 
-    subgraph HW["片上存储"]
+    subgraph HW["片上存储预算（零溢出门禁）"]
         direction LR
-        SMEM["SMEM ≤ 227 KB<br/>BF16 Tile · mbarrier 环"]:::mem ~~~ TMEM["TMEM 512 列<br/>O 0–256 · Q 256–384 · P 400–464"]:::mem ~~~ REGS["寄存器文件<br/>零溢出检查"]:::mem
+        SMEM["SMEM 218.0 / 227 KiB<br/>union 复用 200 KiB Q/O 与 KV"]:::mem ~~~ TMEM["TMEM 512 cols<br/>O:0–256 · Q:256–384 · P:400–464"]:::mem
     end
 
-    PIPE -.->|"各角色经 SMEM / TMEM 交换数据"| HW
+    PIPE -.->|"mbarrier 环无锁交接"| HW
 
     classDef kernel fill:#a855f722,stroke:#a855f7
     classDef mem fill:#10b98122,stroke:#10b981
@@ -100,6 +105,9 @@ flowchart TB
    - **Dense MHA/FMHA (`flash_attn_varlen_*`)**：保留了 NVIDIA 贡献的 CUTLASS SM100 稠密前向/反向核，仅实例化 `(head_dim_qk, head_dim_vo) ∈ {(192, 128), (128, 128)}` 且仅限 BF16 `[A]`。
 3. **跨模块边界（Lightning Indexer / CSA2）**：
    - **FlashMLA 仓库内部不包含 Lightning Indexer 或 CSA2 打分/Top-K 选择算子**（全库检索无相关实现）`[A]`。在 DeepSeek-V4.1-Flash 推理链路中，Indexer（`MQA`、`FP4_INDEX_KV_FORMAT`）位于 `DeepInfer/deepinfer/model_executor/models/v4_modules/index_attn.py` 中，通过 `deep_gemm` 计算 `relu(q@k) * weights` 并经 `deep_select.interface.topk` 选出压缩 KV 索引，再转换为 paged 偏移量传入 FlashMLA 的 `indices` / `extra_indices` 参数 `[A]`。
+
+```widget:flashmla-layout
+```
 
 ---
 
