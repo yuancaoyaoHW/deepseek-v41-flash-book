@@ -1327,6 +1327,7 @@ svg.arch-svg { display: block; width: 100%; height: auto; max-width: 100%; }
 .w-tok-acc { border-color: var(--ok); background: var(--ev-a-bg); }
 .w-tok-rej { border-color: var(--danger); background: rgba(248, 81, 73, 0.14); }
 .w-tok-drop, .w-tok-skip { opacity: 0.55; border-style: dashed; }
+.markdown-body:has([data-widget="flashmla-layout"]) th:first-child { min-width: calc(2em + 22px); }
 .w-bank-wrap { overflow-x: auto; margin: 8px 0; }
 .w-bank-grid { display: grid; grid-template-columns: repeat(8, minmax(36px, 1fr)); gap: 4px; }
 .w-bank-cell {
@@ -1372,6 +1373,7 @@ svg.arch-svg { display: block; width: 100%; height: auto; max-width: 100%; }
 .w-byte-strip.flex1 { flex: 1; margin: 0; }
 .w-byte-seg.static { cursor: default; opacity: 0.88; }
 .w-byte-seg.pad { border-style: dashed; }
+.markdown-body:has([data-widget="flashmla-layout"]) :is(p, li, h3, h4) code,
 .markdown-body:has([data-widget="engram-lookup"]) :is(p, li, h3, h4) code { overflow-wrap: anywhere; }
 .markdown-body:has([data-widget="engram-lookup"]) .ch04-note a { overflow-wrap: anywhere; }
 [data-widget="engram-mhc"] .w-ctrl { flex-wrap: wrap; }

@@ -656,8 +656,8 @@
     const H = 458;
     let s = svgOpen(id, 920, H, "SM90 vs SM100 微架构代差与 TMEM 512 列切分");
 
-    s += txt(24, 30, "图 5a · 为何弃用 Hopper SM90 全面转向 Blackwell SM100：TMEM 512 列卸载与 Dual-GEMM", { size: 13.5, weight: 700 });
-    s += txt(24, 49, "SM90 已于 2026.09.30（ba89a346）从 FlashMLA 主线移除；SM100 用独立 TMEM + 3-WG 动态寄存器达成零 Spill", { size: 11, fill: "var(--text-muted)" });
+    s += txt(24, 30, "图 5a · 同一个输出累加器，在两代 GPU 上放在哪里？", { size: 13.5, weight: 700 });
+    s += txt(24, 49, "左侧估算用寄存器存放 O 的开销，右侧展示 Blackwell 如何在 TMEM 中分配 O、Q 和 P。", { size: 11, fill: "var(--text-muted)" });
 
     // LEFT: Hopper SM90 (x=24..342)
     s += box(24, 68, 318, 326, { fill: "var(--bg-panel)", stroke: "var(--danger)", sw: 1.4, rx: 9 });
@@ -671,24 +671,24 @@
     s += txt(111, 162, "32,768 regs (50%)", { size: 9.2, anchor: "middle", mono: true, fill: "var(--text)" });
     s += box(183, 126, 143, 46, { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", rx: 4 });
     s += txt(254, 146, "反量化 + Softmax", { size: 9.8, weight: 700, anchor: "middle", fill: "var(--ev-d)" });
-    s += txt(254, 162, "+ 地址/流水挤爆！", { size: 9.2, anchor: "middle", fill: "var(--danger)" });
+    s += txt(254, 162, "地址与流水线状态", { size: 9.2, anchor: "middle", fill: "var(--danger)" });
 
     // Spill arrow
     s += line(183, 174, 183, 212, { stroke: "var(--danger)", sw: 2.2, arrow: `${id}-arr-r` });
     s += box(40, 216, 286, 78, { fill: "rgba(248,81,73,0.12)", stroke: "var(--danger)", dash: "5 3", rx: 7 });
-    s += txt(183, 240, "⚠ Register Spill → Local Mem (HBM)", { size: 11, weight: 700, anchor: "middle", fill: "var(--danger)" });
-    s += txt(183, 260, "无法同时驻留 64×512 FP32 O 矩阵与", { size: 10, anchor: "middle", fill: "var(--text-muted)" });
-    s += txt(183, 276, "FP4 反量化流水 → 带宽/延迟雪崩", { size: 10, anchor: "middle", fill: "var(--text-muted)" });
+    s += txt(183, 240, "寄存器压力来自哪里？", { size: 11, weight: 700, anchor: "middle", fill: "var(--danger)" });
+    s += txt(183, 260, "若 64 × 512 个 FP32 输出全放在寄存器里，", { size: 10, anchor: "middle", fill: "var(--text-muted)" });
+    s += txt(183, 276, "仅 O 就占去一半寄存器，其他步骤共享余量。", { size: 10, anchor: "middle", fill: "var(--text-muted)" });
 
     s += box(40, 310, 286, 68, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
     s += txt(54, 332, "• 缺失 tcgen05 与独立 256 KiB TMEM", { size: 10, fill: "var(--text-muted)" });
     s += txt(54, 350, "• 缺失硬件级 2-CTA / CLC 持久调度", { size: 10, fill: "var(--text-muted)" });
-    s += txt(54, 368, "• 2026.09.30 移出主线以精简内核矩阵", { size: 10, fill: "var(--text-dim)" });
+    s += txt(54, 368, "• 2026.09.30 起主线移除 SM90 支持", { size: 10, fill: "var(--text-dim)" });
 
     // RIGHT: Blackwell SM100 (x=362..896)
     s += box(362, 68, 534, 326, { fill: "var(--bg-panel)", stroke: "var(--ev-a)", sw: 1.6, rx: 9 });
     s += txt(380, 92, "Blackwell SM100 / SM103（现行主线）", { size: 11.8, weight: 700, fill: "var(--ev-a)" });
-    s += pill(738, 75, 142, 20, "✓ Zero Register Spill", { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", color: "var(--ev-a)" });
+    s += pill(738, 75, 142, 20, "构建时检查寄存器溢出", { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", color: "var(--ev-a)" });
 
     // TMEM 512 cols exact bar (x=380, w=496 -> ~0.96875 px/col)
     const tx = 380, tw = 496;
@@ -710,7 +710,7 @@
     // O [0..256)
     s += box(colX(0), tY, colX(256) - colX(0), tH, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 1.4, rx: 4 });
     s += txt((colX(0) + colX(256)) / 2, tY + 23, "O (FP32, 64×512)", { size: 10.8, weight: 700, anchor: "middle", mono: true, fill: "var(--ev-a)" });
-    s += txt((colX(0) + colX(256)) / 2, tY + 40, "[0..256) · 彻底移出 RF!", { size: 9.4, anchor: "middle", fill: "var(--text-muted)" });
+    s += txt((colX(0) + colX(256)) / 2, tY + 40, "[0..256) · 输出累加器", { size: 9.4, anchor: "middle", fill: "var(--text-muted)" });
 
     // Q [256..384)
     s += box(colX(256), tY, colX(384) - colX(256), tH, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", sw: 1.4, rx: 4 });
@@ -740,7 +740,7 @@
     }
 
     // 3-WG dynamic register reallocation
-    s += txt(tx, 214, "3-Warpgroup 动态寄存器重配（setmaxnreg，总 384 线程）", { size: 10.4, weight: 700 });
+    s += txt(tx, 214, "普通 head64 解码的寄存器配额（仅上方 TMEM 布局随页签切换）", { size: 10.4, weight: 700 });
     s += box(tx, 224, 212, 34, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", rx: 5 });
     s += txt(tx + 106, 245, "WG0 Softmax: 224 regs/T", { size: 9.9, weight: 700, anchor: "middle", mono: true, fill: "var(--ev-a)" });
     s += box(tx + 218, 224, 80, 34, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", rx: 5 });
@@ -755,11 +755,11 @@
     s += txt(tx + 128, 326, "lane 0..63 → Rail 0 (偶 chunk 0|2|4|6)", { size: 9.4, anchor: "middle", mono: true, fill: "var(--text)" });
     s += box(tx + 254, 308, 228, 28, { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", rx: 4 });
     s += txt(tx + 368, 326, "lane 64..127 → Rail 1 (奇 chunk 1|3|5|7)", { size: 9.4, anchor: "middle", mono: true, fill: "var(--text)" });
-    s += txt(tx + 14, 358, "同一 Token 的 64 个 Q 头共享 1 份 KV block → TMA 抓取与 FP4 反量化成本摊薄 64×！", { size: 9.8, fill: "var(--text-muted)" });
+    s += txt(tx + 14, 358, "同一头的两路部分点积相加，得到完整的 512 维点积。", { size: 9.8, fill: "var(--text-muted)" });
 
     // Bottom module boundary bar
     s += box(24, 408, 872, 34, { fill: "var(--bg-panel)", stroke: "var(--ev-d)", sw: 1.2, rx: 6 });
-    s += txt(460, 429, "跨仓边界：FlashMLA 不含 Lightning Indexer / Top-K 选择器 — 由 DeepInfer(index_attn.py) + DeepSelect 算出 indices 后传入本核", { size: 10.2, weight: 600, anchor: "middle", fill: "var(--ev-d)" });
+    s += txt(460, 429, "DeepInfer 和 DeepSelect 先选出位置。FlashMLA 根据传入的索引读取 KV，再为每个查询头计算权重。", { size: 10.2, weight: 600, anchor: "middle", fill: "var(--ev-d)" });
 
     s += "</svg>";
     return s;
@@ -775,7 +775,7 @@
 
     let s = svgOpen(id, 920, H, "SM100 head64 Sparse Decode 5 角色并发流水线与 mbarrier 接力");
     s += txt(24, 30, "图 5b · SM100 head64 Sparse Decode：5 角色 Warp 特化 + SMEM 218/227 KiB + mbarrier 环流水", { size: 13.5, weight: 700 });
-    s += txt(24, 49, "点击上方角色按钮聚焦专属数据通路、寄存器配额与同步屏障（所有缓冲区在单一 CTA 内 3 阶段软件流水）", { size: 11, fill: "var(--text-muted)" });
+    s += txt(24, 49, "依次选中五个角色，查看一块 KV 怎样从索引变成输出。Warp 4 在 Softmax 前后各发起一次矩阵乘法。", { size: 11, fill: "var(--text-muted)" });
 
     // Top chip datapath (y=72..252)
     // Memory stage backgrounds
@@ -795,12 +795,12 @@
     s += `<g opacity="${op("w7")}">`;
     s += box(34, 104, 114, 54, { fill: "var(--bg-code)", stroke: "var(--text-muted)", sw: 1.4 });
     s += txt(91, 125, "Warp 7 (72r)", { size: 10.2, weight: 700, anchor: "middle", mono: true });
-    s += txt(91, 141, "block_table 查页", { size: 9.2, anchor: "middle", fill: "var(--text-muted)" });
+    s += txt(91, 141, "物理槽号转坐标", { size: 9.2, anchor: "middle", fill: "var(--text-muted)" });
     s += line(148, 131, 184, 131, { stroke: "var(--text-muted)", sw: 1.5, arrow: `${id}-arr-n` });
     s += box(186, 104, 112, 54, { fill: "var(--bg-code)", stroke: "var(--border)", sw: 1.3 });
     s += txt(242, 123, "tma_coord[4][64]", { size: 9.1, weight: 700, anchor: "middle", mono: true });
-    s += txt(242, 138, "+ valid_mask[4]", { size: 9, anchor: "middle", mono: true, fill: "var(--text-muted)" });
-    s += txt(242, 152, "bar_coord_ready", { size: 8.4, anchor: "middle", mono: true, fill: "var(--ev-d)" });
+    s += txt(242, 138, "+ 有效位掩码", { size: 9, anchor: "middle", mono: true, fill: "var(--text-muted)" });
+    s += txt(242, 152, "坐标就绪", { size: 8.4, anchor: "middle", mono: true, fill: "var(--ev-d)" });
     s += `</g>`;
 
     // Role 2: Warp 5 (TMA gather4)
@@ -826,7 +826,7 @@
     s += txt(420, 166, "SW128 XOR STS.128 写回", { size: 9.6, anchor: "middle", fill: "var(--text-muted)" });
     s += box(334, 178, 172, 42, { fill: "var(--bg-panel)", stroke: "var(--ev-c)", rx: 5 });
     s += txt(420, 196, "dequant[0..1] · 64 KiB × 2", { size: 9.3, weight: 700, anchor: "middle", mono: true, fill: "var(--ev-c)" });
-    s += txt(420, 212, "bar_dequant_ready", { size: 8.5, anchor: "middle", mono: true, fill: "var(--ev-d)" });
+    s += txt(420, 212, "BF16 向量就绪", { size: 8.5, anchor: "middle", mono: true, fill: "var(--ev-d)" });
     s += `</g>`;
 
     // Role 4: Warp 4 (UMMA tcgen05)
@@ -838,7 +838,7 @@
     s += box(572, 158, 134, 28, { fill: "var(--bg-panel)", stroke: "var(--danger)", rx: 4 });
     s += txt(639, 176, "QKᵀ → TMEM P", { size: 9.5, weight: 700, anchor: "middle", mono: true });
     s += box(572, 192, 134, 28, { fill: "var(--bg-panel)", stroke: "var(--danger)", rx: 4 });
-    s += txt(639, 210, "PV → TMEM O (FP32)", { size: 9.5, weight: 700, anchor: "middle", mono: true });
+    s += txt(639, 210, "SV → TMEM O (FP32)", { size: 9.5, weight: 700, anchor: "middle", mono: true });
     s += `</g>`;
 
     // Role 5: WG0 (Online Softmax + PDL)
@@ -848,15 +848,15 @@
     s += txt(821, 126, "WG0 (128T·224r)", { size: 9.9, weight: 700, anchor: "middle", mono: true, fill: "var(--ev-a)" });
     s += txt(821, 146, "Online Softmax", { size: 9.8, weight: 600, anchor: "middle" });
     s += txt(821, 162, "滞后 rescale_O", { size: 9.2, anchor: "middle", mono: true, fill: "var(--ev-a)" });
-    s += txt(821, 178, "(隐藏 exp2 延迟)", { size: 8.8, anchor: "middle", fill: "var(--text-muted)" });
+    s += txt(821, 178, "将 S 交还 Warp 4", { size: 8.8, anchor: "middle", fill: "var(--text-muted)" });
     s += box(768, 190, 106, 30, { fill: "var(--bg-panel)", stroke: "var(--ev-a)", sw: 1.1, rx: 6 });
-    s += txt(821, 203, "PDL 提前唤醒", { size: 8.8, weight: 700, anchor: "middle", fill: "var(--ev-a)" });
+    s += txt(821, 203, "分片时用 PDL", { size: 8.8, weight: 700, anchor: "middle", fill: "var(--ev-a)" });
     s += txt(821, 215, "Combine 核", { size: 8.8, weight: 700, anchor: "middle", fill: "var(--ev-a)" });
     s += `</g>`;
 
     // Bottom: 5-lane concurrent software pipeline Gantt (y=266..446)
     s += box(24, 266, 872, 182, { fill: "var(--bg-panel)", stroke: "var(--border)", rx: 9 });
-    s += txt(42, 289, "并行节拍图：同一时刻 5 个硬件角色处于不同迭代 k / k+1 / k+2（通过 mbarrier 环无锁交接）", { size: 11, weight: 700 });
+    s += txt(42, 289, "并行示意图 · 虚线穿过的色块对应同一时刻正在处理的数据块", { size: 11, weight: 700 });
 
     const lanes = [
       { id: "w7", y: 304, lbl: "Warp 7 (索引)", col: "var(--text-muted)", bg: "var(--bg-code)", off: 0 },
@@ -1505,31 +1505,31 @@
           id: "dec",
           label: "head64 Decode (1-CTA)",
           render: (id) => renderCh06Tmem(id, "dec"),
-          takeaway: "<b>一眼看懂：</b>SM100 把 <code>O (64×512 FP32)</code> 搬出寄存器文件放进独立 <b>TMEM [0..256)</b>，配合 3-WG 动态寄存器重配达成零 Spill，并由 Dual-GEMM 双轨把搬运摊薄 64×。",
+          takeaway: "先看右上角的 <b>O</b>。它占 TMEM 的前 256 列，跨块累加输出。Q 跟在 O 后面，P 保存当前块的部分点积。",
         },
         {
           id: "f1",
           label: "fused 1-CTA (双缓冲 P₀/P₁)",
           render: (id) => renderCh06Tmem(id, "f1"),
-          takeaway: "<b>空间巧思：</b>1-CTA fused（B=64）刚好把尾部 128 列拆成 <b>P₀ [384..448) + P₁ [448..512)</b> 双缓冲，彻底免除 <code>bar_tP_empty</code> 等待。",
+          takeaway: "单 CTA 融合核每块占 64 列。<b>P₀ 和 P₁</b> 各用一半剩余空间，读写可以交替进行。",
         },
         {
           id: "f2",
           label: "fused 2-CTA (B=96 单缓冲)",
           render: (id) => renderCh06Tmem(id, "f2"),
-          takeaway: "<b>取舍权衡：</b>2-CTA（B=96）更大 tile 需要 96 列 <code>P₀ [384..480)</code>，无法双缓冲，只能留 32 列空闲并依赖 <code>bar_tP_empty</code> 显式同步。",
+          takeaway: "双 CTA 融合核每块占 96 列，剩下的 32 列放不下第二块。下一次写 P 之前，要等待 <code>bar_tP_empty</code>。",
         },
       ],
     },
     "ch06-sm100-pipeline": {
       title: "图 5b · SM100 head64 5 角色并发流水线与 mbarrier 接力",
       tabs: [
-        { id: "all", label: "全流水并发", render: (id) => renderCh06Pipe(id, "all"), takeaway: "<b>一眼看懂：</b>同一周期内 5 个角色各跑不同迭代 <code>k / k+1 / k+2</code>，靠 <code>mbarrier</code> 环无锁交接，把 HBM 访存与 FP4 反量化藏在 UMMA 背后。" },
-        { id: "w7", label: "Warp 7 索引", render: (id) => renderCh06Pipe(id, "w7"), takeaway: "<b>Warp 7 (72r)：</b>查 <code>block_table</code> 转换物理页号写入 <code>tma_coord[4][64]</code> 与 <code>valid_mask</code>，发射 <code>bar_coord_ready</code>。" },
+        { id: "all", label: "全流水并发", render: (id) => renderCh06Pipe(id, "all"), takeaway: "沿虚线看，WG0 在算第 k 块的权重，WG2 已经在还原第 k+1 块，Warp 5 则在搬第 k+2 块。" },
+        { id: "w7", label: "Warp 7 索引", render: (id) => renderCh06Pipe(id, "w7"), takeaway: "<b>Warp 7</b> 把上游传入的物理槽号换算成 <code>tma_coord</code>，写入 <code>is_token_valid</code>，再通过 <code>bar_valid_coord_ready</code> 通知搬运和 Softmax 线程。" },
         { id: "w5", label: "Warp 5 TMA", render: (id) => renderCh06Pipe(id, "w5"), takeaway: "<b>Warp 5 (72r)：</b><code>tma_gather4</code> 一次抓 4 行（<code>V41_FP4: 4×288B=1152B</code>，天然 128B 对齐零 padding）进 <code>raw_quant</code> 双缓冲。" },
         { id: "wg2", label: "WG2 反量化", render: (id) => renderCh06Pipe(id, "wg2"), takeaway: "<b>WG2 (128T·208r)：</b><code>PRMT + cvt.rn.bf16x2</code> 原生转换并用 <code>SW128 XOR STS.128</code> 零冲突写回 <code>dequant[0..1]</code>。" },
-        { id: "w4", label: "Warp 4 UMMA", render: (id) => renderCh06Pipe(id, "w4"), takeaway: "<b>Warp 4 (72r)：</b>单线程异步发射 <code>tcgen05</code> 的 <code>QKᵀ → TMEM P</code> 与 <code>PV → TMEM O</code>，不占用 WG0/WG2 寄存器。" },
-        { id: "wg0", label: "WG0 Softmax+PDL", render: (id) => renderCh06Pipe(id, "wg0"), takeaway: "<b>WG0 (128T·224r)：</b>Online Softmax + 滞后 <code>rescale_O</code> 隐藏 <code>exp2</code> 延迟，末尾用 PDL 提前唤醒 Combine 核。" },
+        { id: "w4", label: "Warp 4 UMMA", render: (id) => renderCh06Pipe(id, "w4"), takeaway: "<b>Warp 4</b> 先算 <code>QKᵀ</code>，等 WG0 根据点积生成权重 S 后，再算 <code>SV</code> 并累加到 O。" },
+        { id: "wg0", label: "WG0 Softmax+PDL", render: (id) => renderCh06Pipe(id, "wg0"), takeaway: "<b>WG0</b> 负责 Online Softmax、按需缩放 O 并写回结果。启用 Split-KV 时，Combine 核可以借助 PDL 提前做准备。" },
       ],
     },
     "ch12-kv-bifurcation": {

@@ -143,7 +143,7 @@ CHAPTER_SYSTEM_META = {
     },
     "06_FlashMLA源码": {
         "layerId": "L2",
-        "role": "SM100/SM103 稀疏注意力核、FP4 反量化、TMEM 与 STABLE_TORCH_LIBRARY",
+        "role": "稀疏注意力、FP8/FP4 双缓存、Blackwell 与 Ascend 950 的执行流程",
         "upstream": ["02_CED与Attention", "10_DeepSelect源码"],
         "downstream": ["11_DeepInfer推理引擎", "13_GPU硬件执行原理"],
         "causalChains": ["C1", "C8"],

@@ -31,7 +31,7 @@
 - [05 DSpark 推测解码](./textbook/05_DSpark推测解码.md)（图 10 DSpark 执行 · `block_size=5` · Markov 头 · 置信度调度）
 
 ### 第二篇：底层算子库源码解剖篇（06–10）
-- [06 FlashMLA 源码](./textbook/06_FlashMLA源码.md)（图 5 Kernel 执行 · SM100/SM103 · `STABLE_TORCH_LIBRARY` · FP4/FP8 反量化）
+- [06 FlashMLA 源码](./textbook/06_FlashMLA源码.md)（双缓存与 Online Softmax · 图 5 Blackwell 执行流程 · Ascend 950 的 Cube 与 Vector 分工 · FP8/FP4 反量化）
 - [07 DeepGEMM 源码](./textbook/07_DeepGEMM源码.md)（图 6 Tensor Core 计算 · `tcgen05`+UTCCP · Mega-MoE · DeepJIT · Ascend）
 - [08 DeepEP 源码](./textbook/08_DeepEP源码.md)（图 7 EP 通信 · V2.6 NCCL GIN `GDAKI` · Hybrid Dispatch · `engram_fetch`）
 - [09 TileLang 与 TileKernels](./textbook/09_TileLang与TileKernels.md)（DSL→TIR→CUDA/PTX 编译管线 · 4 大算子逐行导读 · 对比矩阵）

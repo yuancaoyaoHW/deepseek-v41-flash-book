@@ -117,7 +117,7 @@ flowchart TB
 
 #### 7 天冲刺 Checklist（抓住 SM100 四大核武器）
 
-- [ ] **Day 1**：精读 [./13_GPU硬件执行原理.md](./13_GPU硬件执行原理.md) 与 [./06_FlashMLA源码.md](./06_FlashMLA源码.md) §1–§2，搞清 SM100 `tcgen05`、TMEM（`512` 列/SM）与 Warp 专职化角色划分。
+- [ ] **Day 1**：精读 [./13_GPU硬件执行原理.md](./13_GPU硬件执行原理.md) 与 [./06_FlashMLA源码.md](./06_FlashMLA源码.md) §4.1–4.3，搞清 SM100 `tcgen05`、TMEM（`512` 列/SM）与 Warp 专职化角色划分。
 - [ ] **Day 2**：精读 `FlashMLA` 解码核主干与共享内存计划：[head64/config.h#L54-L165](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/config.h#L54-L165)、[head64/kernel.cuh#L75-L190](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L75-L190) 及 [head64/kernel.cuh#L725-L744](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L725-L744)。
 - [ ] **Day 3**：手推无 Bank Conflict 步长：`576 B`（FP8）与 `288 B`（FP4），精读 [dequant_utils.cuh#L27-L85](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/dequant_utils.cuh#L27-L85)。
 - [ ] **Day 4**：精读 `DeepGEMM` PTX 封装：[tcgen05.cuh#L17-L110](https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/deep_gemm/include/deep_gemm/ptx/tcgen05.cuh#L17-L110)，对照 [./07_DeepGEMM源码.md](./07_DeepGEMM源码.md) 理解 `cta_group::1/2` 与 `kind::mxf8f6f4.block_scale`。
@@ -419,7 +419,7 @@ flowchart TB
 <details>
 <summary>点击查看完整推导与源码锚点</summary>
 
-- **跨章与源码锚点**：[./06_FlashMLA源码.md](./06_FlashMLA源码.md) §4–§5 · [head64/config.h#L54-L85](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/config.h#L54-L85) · [dequant_utils.cuh#L43-L63](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/dequant_utils.cuh#L43-L63) · [head64/kernel.cuh#L83](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L83) · [head64/kernel.cuh#L734](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L734) `[A]`。
+- **跨章与源码锚点**：[./06_FlashMLA源码.md](./06_FlashMLA源码.md) §7.4、§8.1、§8.4 · [head64/config.h#L54-L85](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/config.h#L54-L85) · [dequant_utils.cuh#L43-L63](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/dequant_utils.cuh#L43-L63) · [head64/kernel.cuh#L83](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L83) · [head64/kernel.cuh#L734](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L734) `[A]`。
 - **解析与推导**：
   1. **无 Bank Conflict 步长**（32 个 4-Byte SMEM Bank = 128 B 周期）：
      - **FP8**：`512 raw + 16 scales = 528 B`，按 `QUANT_BYTES + 64` 补 48 B padding 得 **`576 B`**；`576 mod 128 = 64 B`（错开半个周期 = 16 banks），且 `4 × 576 mod 128 = 0`（满足 `static_assert` 对 TMA 4 行对齐的要求）；

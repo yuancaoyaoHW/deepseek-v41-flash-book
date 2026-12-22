@@ -1,62 +1,137 @@
-# 第 06 章 FlashMLA 源码导读：Blackwell SM100/SM103 稀疏注意力与 FP8/FP4 融合内核
+# 第 06 章 FlashMLA 源码导读
 
-> **证据分级说明**：本章所有结论均按证据可靠性标注：`[A]` 源码直接验证（附精确 GitHub Commit SHA 永久链接与核实过的行号范围）；`[B]` 官方 README / 仓库技术报告；`[C]` 基于开源源码与硬件手册的工程推演；`[D]` 社区实现参考；`[U]` 当前仓库未公开或缺少直接实测数据。
->
-> **源码基线**：
-> - `FlashMLA`：`98cea9223f942d0dac14e19a7151da860207d169`（2026-09-30 之后版本，**已移除 Hopper SM90 与 V3/V3.2/V4.0 支持，专攻 NVIDIA SM100/SM103 与华为昇腾 Ascend 950**）`[A]`
-> - `DeepInfer`：`cdd32f0ce5827ccdb817745d961d27c5353ec61e` `[A]`
->
-> **版本演进特别提示**：根据 [`README.md#L3`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/README.md#L3) 与 [`README.md#L25-L27`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/README.md#L25-L27)，2026.09.30 版本移除了 NVIDIA Hopper（SM90）架构和前代模型支持，并重构了 FP8/FP4 KV Cache 格式（若需查看旧版 Hopper `WGMMA` / 656 B 格式请切回历史 commit `ba89a3466e9470ad08ab39738d4e7bb66989e1e7`）。本章严格以当前 `98cea9223f94` 的 **SM100/SM103 (`tcgen05` / UMMA / TMEM / TMA gather4 / CLC)** 实现为主线，并在原理对照中结合仓库保留的历史文档分析 SM90 `WGMMA` → SM100 `UMMA` 的架构跃迁。
+生成下一个 token 时，模型从滑动窗口里找到一条近期记录，又从压缩缓存里找回一条更早的记录。**两条记录分开存，注意力权重该怎么算？**
 
----
+FlashMLA 按两份位置列表读出键值向量（KV），用当前查询逐一打分。关键在最后一步，**两份缓存里的有效记录共用一个分母**。
 
-> **系统定位锚（Macro ↔ Micro）**  
-> - **全栈坐标与上下游**：`L2 · 底层算子与编译` · 上游 [02 CED 与 Attention](./02_CED与Attention.md) → **本章** → 下游 [11 DeepInfer](./11_DeepInfer推理引擎.md) · [13 GPU 硬件原理](./13_GPU硬件执行原理.md)  
-> - **服务的因果主链**：`C1`（`V41_FP4` 反量化 + `PRMT` 广播 + `SW128` 消 Bank Conflict）· `C8`（PDL 禁用 `__ldg`）  
-> - **128K 统一标本账单**：直接执行 `S13`（40L 稀疏注意力解码，估算占 Decode `t_step` **~19%** `[D]`）；SM100 开源版较内部手写 SASS 版单核慢 `5%–10%`（端到端 ≤5%）`[B]`。  
-> - **反事实雪崩（缺省/写坏后果）**：在 SM100 误用 Hopper SM90 构建分支或 `pybind11` 会直接 ABI/编译失败；在 PDL 重叠路径误开 `__ldg` 会触发 L1 缓存脏读导致静默精度错。
+前 3 节讲计算过程。熟悉稀疏注意力的读者可以直接看 [Blackwell SM100 / SM103](#ch:06_FlashMLA源码@sec-8) 或 [Ascend 950](#ch:06_FlashMLA源码@sec-15)，再读[第 6 节的融合实现](#ch:06_FlashMLA源码@sec-20)。
 
-## 1. 本章技术目标
+## 1. 两份缓存，一次注意力
 
-读完本章后，读者应能够：
+先看一个查询头。它给两条记录打出的分数分别是 $0$ 和 $\ln 3$。Softmax 先对分数取指数，得到 1 和 3，再分别除以总和 4。
 
-1. **掌握 FlashMLA 在 DeepSeek-V4.1-Flash 中的工程边界与完整调用链**：厘清 Python API (`flash_mla_interface.py`、`fused_norm_rope_attn_rope_cast.py`) → PyTorch Stable C++ ABI (`STABLE_TORCH_LIBRARY(flash_mla, m)`) → C++ 特征分发器 (`ImplBase` + `dispatch_kv_formats`) → SM100/SM103 CUDA Kernel（及 Ascend 950 NPU 分支）的全栈路径 `[A]`。
-2. **精确区分两套仓库的 KV Cache 格式命名与物理布局**：对照 FlashMLA 的 `ModelType::V41` / `ModelType::V41_FP4` 与 DeepInfer 的 `V41_FORMAT` / `V41_FP4_FORMAT` / `FP4_INDEX_KV_FORMAT`，彻底理清为什么 FP4 主缓存 (`288 B/token`) **只能作为 `extra_k_cache`** 搭配 FP8 SWA 缓存 (`528 B/token`) 使用，而 `FP4_INDEX_KV_FORMAT` (`68 B/token`) 属于上游 Indexer 而不进入 FlashMLA `[A]`。
-3. **穿透 Blackwell SM100/SM103 硬件执行模型**：理解 `Warpgroup` 角色特化、Tensor Memory (`TMEM`, 512 列)、`tcgen05` UMMA (`utcmma_ts` / `utcmma_ss`)、`SM100_UTCCP_128dp256bit_1cta`、Dual-GEMM 折叠、`tma_gather4`、Cluster Launch Control (`CLC`) 动态持久化调度、Programmatic Dependent Launch (`PDL`) 以及零寄存器溢出（Register Spill Gate）编译约束 `[A]`。
-4. **读懂三大核心 CUDA 源码**：逐行解剖 (a) FP8/FP4 原生转换与无 Bank Conflict 反量化器 `KVBlockDequantizer`；(b) `head64` 稀疏解码核 `flash_fwd_splitkv_mla_fp8_sparse_kernel_devfunc`；(c) 单 Warp 贪心 Split-KV 调度器 `get_mla_metadata_kernel`（及 PDL Combine 与权重预排列核） `[A]`。
-5. **理解融合算子 `fused_norm_rope_attn_rope_cast` 的系统级收益与代价**：说明为何在 CUDA 端需要预先执行 `permute_q_b_proj` 与 `permute_wv_proj` 才能消除 Q-Norm、Q-RoPE、O-RoPE 和 FP8 Cast 四个独立小算子，以及 DeepInfer `attention_backend.py` 与 `v4_modules/attn.py` 如何无缝接入 `[A]`。
+假设两个值向量在第 0 维分别是 2 和 6。先忽略舍入，关闭可选的 `attn_sink`，算出输出的第 0 维。
 
-> ### Infra 工程师 60 秒速查卡（Architecture Cheat Sheet）
->
-> | 维度 | 核心事实 / 工程不变量 |
-> | :--- | :--- |
-> | **目标硬件与架构不变量** | 仅编译 NVIDIA **`sm_100a` / `sm_103a`**（Blackwell `tcgen05` UMMA / TMEM / TMA `gather4` / CLC；禁用族级 `sm_100f`，依赖 `.scaled::n2::ue8m0` 等特化指令）与华为昇腾 **`dav-3510`**（Ascend 950DT）；已移除 Hopper SM90（旧版见 commit `ba89a346`）`[A]` |
-> | **ABI / Binding 层** | PyTorch 2.10+ Stable C++ ABI **`STABLE_TORCH_LIBRARY(flash_mla, m)`** + CPython Limited API (`abi3`)；暴露 8 个算子，单 wheel 跨 CPython 3.10+ 免重编 `[A]` |
-> | **KV Cache 格式双轨** | **`ModelType::V41` (FP8)**：`528 B/token`（512 B `e4m3` + 16 B `ue8m0`, tile=32）；**`ModelType::V41_FP4` (FP4)**：`288 B/token`（256 B `e2m1` + 32 B `e4m3`, tile=16，**仅允许作为 `extra_k_cache`** 搭配 FP8 `k_cache`）`[A]` |
-> | **Warpgroup 非对称寄存器重配** | `head64` Decode（384T / 3 WG）：**`224 / 72 / 208`**（WG0 Softmax+Epilogue / WG1 MMA+TMA+Indices / WG2 Dequant）；`fused`（512T / 4 WG）：1-CTA Prefill **`256 / 56 / 72 / 128`**，2-CTA / Decode **`184 / 128 / 72 / 128`**（严格守恒 `4 × 128 = 512 regs/CTA`）`[A]` |
-> | **关键编译参数与运行时开关** | `CUDA_ARCHS=["sm_100a", "sm_103a"]`；`-DTORCH_TARGET_VERSION=0x020a000000000000`；`NVCC_THREADS`（默认 32）；`FLASH_MLA_SKIP_REG_SPILL_CHECK`（应急跳过门禁，线上禁开）；`SM100_HAS_NATIVE_BF16X2_CVT`（CUDA 13.2+ 原生转换）；`COMPACT_PER_JOB_CODE = IS_DECODE`（防 Decode I-Cache 抖动）；Split-KV 阈值 `topk + extra_topk > 640 && !enable_batch_invariant` `[A]` |
-> | **主瓶颈象限** | **Sparse / Fused Prefill**：Compute-bound（B200 实测 `1350–1460 TFlops` `[B]`）；**Fused Decode**：**I-Cache 压力**（展开时 82.7% → 折叠后 89.6% `[A]`）与 **`tma_gather4` 元数据发射**（靠 `NUM_RAW_BARS=2` 隐藏 `[A]`）；**历史 Hopper**：Dequant-bound（已被 Blackwell 原生 `cvt.rn.bf16x2.*` 解除 `[B]`） |
-> | **Top-3 核心源码（锁定 SHA）** | 1. [`decode/sparse/head64/kernel.cuh#L45-L742`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L45-L742)（3-WG Decode 流水线）<br>2. [`sm100/dequant_utils.cuh#L32-L114`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/dequant_utils.cuh#L32-L114)（无 Bank Conflict 反量化器）<br>3. [`core_attn/config.h#L86-L356`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/core_attn/config.h#L86-L356)（Fused 核 SMEM/TMEM/I-Cache 约束） |
+| 来源 | 指数值 | 权重 | 输出贡献 |
+| :--- | ---: | ---: | ---: |
+| 近期窗口 | 1 | 1/4 | 2 × 1/4 = 0.5 |
+| 压缩历史 | 3 | 3/4 | 6 × 3/4 = 4.5 |
 
----
+输出是 **5**。如果先在每份缓存里分别做完 Softmax，再把两个结果平均，就会得到 4。这样做丢掉了两边权重总量的差别。
 
-## 2. 架构图与文字解读
+解码接口还会返回一个数 `lse`，即各项指数之和的自然对数。这里它等于 $\ln 4$。后面把一行注意力拆给多个线程块算时，每块都要留住自己的权重总量，才能还原这个 5。
 
-### 2.1 图 5：FlashMLA Kernel 执行图（SM100/SM103 实装主线 + SM90 历史对照）
+## 2. 从 DeepInfer 找到两条记录
+
+### 2.1 谁选位置，谁算权重
+
+模型把最近一段上下文保存在滑动窗口里，直接按窗口范围取位置。压缩历史的位置则由 Indexer 打分，DeepSelect 选出 Top-K，DeepInfer 再把选中的逻辑位置换成缓存里的物理槽号。详见 [index_attn.py](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/index_attn.py#L480-L511) 和[第 10 章 DeepSelect](./10_DeepSelect源码.md)。`[A]`
+
+**检索分数决定读哪几行，注意力分数决定每行贡献多少。** FlashMLA 得到的是位置列表，它用查询向量和选中的 KV 重新打分，才得到第 1 节的 1/4 和 3/4。
+
+例如每页有 64 个槽，物理页 3 的第 5 号槽写成 `3 × 64 + 5 = 197`（从 0 计）。调用方传入 197。`head64` 根据页大小和实际步长把它换成搬运坐标。这个版本的普通解码接口保留了 `block_table` 和 `cache_seqlens` 两个旧参数，传入的值会被忽略。[接口说明](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/flash_mla/flash_mla_interface.py#L78-L118) `[A]`
+
+### 2.2 为什么压缩主缓存叫 extra
+
+读 [V4Attention._decode_attention](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L687-L729) 时，先找到 `if self.use_swa`。在这个分支里，DeepInfer 把滑动窗口（SWA）放进第一个参数，把压缩历史放进第二个参数。下表按普通解码的 Python 参数名对照。`[A]`
+
+| 用途 | DeepInfer 中的缓存 | FlashMLA 中的缓存和索引 |
+| :--- | :--- | :--- |
+| 近期窗口 | `swa_cache` | `k_cache` 和 `indices` |
+| 压缩历史 | `ca_cache` | `extra_k_cache` 和 `extra_indices_in_kvcache` |
+
+DeepInfer 说的“主”描述这份缓存保存什么。FlashMLA 说的 `extra` 描述它排在第几个参数。关闭 SWA 时，`ca_cache` 可以排到第一位，仍须满足第一位的格式要求。
+
+**第一份缓存要用 FP8，第二份才可以选 FP4。** [C++ 分发器](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/sparse_decode.cpp#L289-L296) 读取缓存的最后一维来判断格式，拒绝把 288 字节的行放进第一份缓存。两份缓存各自用自己的索引，两边相同的槽号可以指向完全不同的向量。`[A]`
+
+| 一行的用途 | 数据和缩放因子（scale） | 占用 |
+| :--- | :--- | ---: |
+| 注意力 FP8，`V41_FORMAT` | 512 个值，每 32 维一个 scale | 512 + 16 = **528 B** |
+| 注意力 FP4，`V41_FP4_FORMAT` | 512 个值，每 16 维一个 scale | 256 + 32 = **288 B** |
+| 检索 FP4，`FP4_INDEX_KV_FORMAT` | 128 个值，每 32 维一个 scale | 64 + 4 = **68 B** |
+
+前两行把每个 token 的数据和 scale 紧挨着存。第三行在一个块里分开存放数据和 scale，只供 Indexer 选位置。[DeepInfer 格式定义](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cache_common.py#L95-L120) `[A]`
+
+### 2.3 一次查询的输入和输出
+
+在 [decode_mla_mqa_sparse](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/attention_backend.py#L103-L139) 里先看 `fused_norm_rope_cast_kwargs`。有融合参数时函数直接走 `.decode` 并返回。这里先沿另一条分支进入 `flash_mla_with_kvcache`，这样可以单独观察注意力的输入和输出。`[A]`
+
+把第 1 节的例子放进真实的张量维度。设一个请求、一个查询位置、64 个查询头，给两份索引各预留 64 个位置。每份只填一个有效槽号，余下填 `-1`。
+
+| 普通解码接口 | 例子中的形状 | 怎么读 |
+| :--- | :--- | :--- |
+| `q` | `[1, 1, 64, 512]` | 每个头有一个 512 维查询 |
+| 两份索引 | 各 `[1, 1, 64]` | 64 个头共用同一组位置 |
+| `out` | `[1, 1, 64, 512]` | 第 1 节算的是其中一个分量 |
+| `lse` | `[1, 64, 1]` | 每个头和查询位置各有一个数 |
+
+两个 64 含义不同。即使把索引宽度扩到 512，查询头数仍是 64。这 64 个头共享一个 KV 头，各自用自己的查询算出一组权重。这就是多查询注意力（MQA）。
+
+[Python 包装层](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/flash_mla/flash_mla_interface.py#L124-L182) 检查调度信息后调用 `sparse_decode_fwd`。[C++ 入口](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/sparse_decode.cpp#L176-L448) 根据头数、格式和索引宽度选择内核。例子里宽度之和是 128，无需拆分，一个 CUDA 线程块就能算完这次查询。`[A]`
+
+## 3. 分块后怎样共用一个分母
+
+### 3.1 Online Softmax 的累加机制
+
+回到两条记录。先读窗口，留下分子 2、分母 1。再读压缩历史，分子加上 $3 \times 6$，分母加上 3。最后用 20 除以 4，仍然得到 5。**只需保留累加值，无需存下每一项分数。**
+
+真正的实现还要防止指数溢出。它给一行分数选一个共同的参考值 $m$，让分子和分母都除以 $2^m$，比值不变。先以 CUDA 的 `exp2f` 写法为例，把每个有效位置的分数换到以 2 为底的刻度。$q$ 是当前头的查询，$k_j$ 是第 $j$ 个候选的键，$v_j$ 是对应的值。`[A]`
+
+$$
+p_j = (q \cdot k_j)\,\mathrm{sm\_scale}\,\log_2 e
+$$
+
+设旧的分子向量为 $O$，分母为 $\ell$。读入新块 $B$ 时，若参考值改成 $m'$，旧结果也要换到这个刻度。先计算换算因子 $r$ 和当前块的权重 $s_j$，再更新两项累加值。
+
+$$
+r=2^{m-m'}, \qquad s_j=2^{p_j-m'}
+$$
+
+$$
+\begin{aligned}
+\ell' &= r\ell + \sum_{j\in B}s_j \\
+O' &= rO + \sum_{j\in B}s_j v_j
+\end{aligned}
+$$
+
+举例说，第二条记录进来时，如果把参考值调高到 $\log_2 3$，原来的两项就一起除以 3。结果变成 $(2/3 + 6)/(1/3 + 1)$，仍然是 5。
+
+### 3.2 哪些位置算进分母
+
+对一行查询，普通解码的每份索引都有两个限制。先按该请求的 `topk_length` 或 `extra_topk_length` 截取前缀，省略长度时使用整行。再排除其中的 `-1`。内核不会替调用方检查正索引的上界，越界值必须在传入前处理。[CUDA 的掩码处理](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L550-L595) `[A]`
+
+可选的 `attn_sink` 可以看成一个只参与分母、贡献向量为零的位置。设某个头的 sink 分数是 $a$，只要有一条有效记录，普通解码就按下式返回结果。
+
+$$
+\mathrm{lse}=m\ln 2+\ln\ell,\qquad
+\mathrm{out}=\frac{O}{\ell+2^{a\log_2 e-m}} .
+$$
+
+关闭 sink 相当于令 $a=-\infty$。如果打开它并设 $a=0$，第 1 节的分母从 4 变成 5，输出从 5 变成 **4**，返回的 `lse` 仍然是 $\ln 4$。如果整行没有有效记录，普通解码约定 `out = 0`、`lse = +∞`。[写回逻辑](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L283-L330) `[A]`
+
+## 4. Blackwell 如何算完 64 个头
+
+### 4.1 哪些数据值得留在片上
+
+如果每个头都单独从显存读一遍相同的 KV，就会重复搬运和反量化。Blackwell SM100 / SM103 的普通解码核 `head64` 让一个线程块（CTA）负责 64 个头。它把查询 **Q** 留在片上，每次取回一块 KV，让所有头共享。处理完一块，只要更新输出累加值 **O** 和少量归一化统计量，下一块就可以复用原来的空间。
+
+考虑两种片上存储。共享内存（SMEM）暂存刚搬来的字节和还原后的向量。张量内存（TMEM）保留反复使用的 Q、当前块的点积 **P** 和跨块累加的 O。光是 O 就有 `64 × 512` 个 FP32 数，占 128 KiB。[head64 配置](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/config.h#L48-L85) `[A]`
+
+读图 5a 时先看右侧默认的 `head64 Decode`，找到 Q、P、O 三段。左侧是旧版 Hopper 的寄存器压力示意。其余两个页签的融合核留到第 6 节再看。
 
 ```mermaid
 %% arch: ch06-sm90-vs-sm100-tmem
 flowchart TB
     subgraph SM90["Hopper SM90（2026.09.30 已移除 · ba89a346）"]
         direction LR
-        R90["统一 RF 65,536 regs<br/>WGMMA O 独占 32,768 (50%)"] --> SPILL["⚠ 叠加反量化/Softmax<br/>Register Spill → HBM"]:::key
+        R90["统一 RF 65,536 regs<br/>WGMMA O 独占 32,768 (50%)"] --> SPILL["反量化和 Softmax<br/>共享剩余寄存器"]:::key
     end
 
-    subgraph SM100["Blackwell SM100 / SM103（现行主线 · 零 Spill）"]
+    subgraph SM100["Blackwell SM100 / SM103（普通解码）"]
         direction LR
         TMEM["独立 TMEM 512 列<br/>O:[0..256) · Q:[256..384) · P:[400..464)"]:::mem
         WG["3-WG 动态寄存器重配<br/>WG0:224 · WG1:72 · WG2:208"]:::kernel
-        DUAL["Dual-GEMM 双轨 64 头折叠<br/>64× 摊销 KV 搬运与反量化"]:::model
+        DUAL["Dual-GEMM 双轨 64 头折叠<br/>64 个头共享同一块 KV"]:::model
         TMEM ~~~ WG ~~~ DUAL
     end
 
@@ -71,14 +146,24 @@ flowchart TB
     classDef muted fill:#64748b14,stroke:#64748b,stroke-dasharray:4 3
 ```
 
-上图中 Sparse Decode Kernel 的内部分工：一个 CTA 内 5 个 Warp 角色组成流水线，共享片上存储。
+### 4.2 从物理槽号到加权和
+
+一个 CTA 有 384 个线程，分成三个线程组（Warpgroup，简称 WG）。每组有四个 32 线程的 Warp。下面按**同一块 KV 的数据依赖**读，几块 KV 可以同时处在不同步骤。[线程分工](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/config.h#L48-L64) `[A]`
+
+1. **找行。** WG1 的 Warp 7 读取物理槽号，算出搬运坐标，并标记哪些位置有效。
+2. **搬运。** WG1 的 Warp 5 用 `tma_gather4` 每次取四行，把量化数据连同 scale 搬进 SMEM。
+3. **还原。** WG2 按 FP8 或 FP4 格式解码，再乘以 scale。两种输入到这里都变成同样布局的 BF16 向量。
+4. **打分。** WG1 的 Warp 4 发起第一次矩阵乘法 $QK^\mathsf{T}$，WG0 合并部分点积、屏蔽无效位置、计算指数权重 **S**。
+5. **累加。** Warp 4 再发起 $SV$。同一份向量在打分时当 K，在累加时当 V，切换读取视图就能再用一次。WG0 最后完成归一化和写回。
+
+图 5b 下半部分沿一列看并行，沿同一个 `Iter` 看一块数据经过哪些角色。上半部分把两次矩阵乘法画在一起，二者之间还有一次 WG0 与 Warp 4 的交接。[矩阵乘法与同步](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L473-L505) `[A]`
 
 ```mermaid
 %% arch: ch06-sm100-pipeline
 flowchart TB
     subgraph PIPE["SM100 head64 Sparse Decode · 5 角色并发软件流水（Iter k / k+1 / k+2 重叠）"]
         direction LR
-        W7["Warp 7 (72r)<br/>block_table → tma_coord"] -->|"bar_coord_ready"| W5["Warp 5 (72r) · TMA<br/>gather4 (4×288B=1152B)"]:::mem -->|"bar_raw_ready"| WG2["WG2 (128T·208r)<br/>PRMT+cvt → SW128 STS.128"]:::kernel -->|"bar_dequant_ready"| W4["Warp 4 (72r) · tcgen05<br/>QKᵀ→P · PV→O"]:::key --> WG0["WG0 (128T·224r)<br/>滞后 rescale_O + PDL"]:::mem
+        W7["Warp 7 (72r)<br/>槽号 → 搬运坐标"] -->|"坐标就绪"| W5["Warp 5 (72r) · TMA<br/>gather4 (4×288B=1152B)"]:::mem -->|"bar_raw_ready"| WG2["WG2 (128T·208r)<br/>PRMT+cvt → SW128 STS.128"]:::kernel -->|"向量就绪"| W4["Warp 4 (72r) · tcgen05<br/>QKᵀ → P"]:::key --> WG0["WG0 (128T·224r)<br/>算权重 S · 调整 O"]:::mem --> SV["Warp 4<br/>SV → O"]:::key
     end
 
     subgraph HW["片上存储预算（零溢出门禁）"]
@@ -93,242 +178,175 @@ flowchart TB
     classDef key fill:#ef444422,stroke:#ef4444,stroke-width:2px
 ```
 
-### 2.2 架构图文字解读
+### 4.3 为什么一次点积要分两路
 
-1. **为什么图 5 以 SM100/SM103 为中心，同时标出 SM90 为“历史参考”？**
-   - 当前仓库（`98cea9223f94`）的 `setup.py#L29` 仅编译 `CUDA_ARCHS = ["sm_100a", "sm_103a"]`（并附带华为昇腾 `dav-3510` 后端），不再包含 Hopper SM90 的 `WGMMA` `.cu` 文件 `[A]`。
-   - **SM90 → SM100 的核心微架构代差**：在 SM90（Hopper）上，`WGMMA` 要求累加器矩阵 $O$（$64 \times 512$ FP32 = 32,768 个 32-bit 寄存器）必须驻留寄存器文件，挤爆了每 SM 65,536 个寄存器上限，迫使 FlashMLA 在历史版本采用 Seesaw 双缓冲调度与 DSMEM Crossover 跨 CTA 共享反量化结果 `[B]`。而在 SM100（Blackwell）上，新增了独立的 **Tensor Memory (`TMEM`)** 硬件（每 SM 128 行 × 512 列 32-bit），将 $O$（256 列）、$Q$（128 列）与 $P$（64 列）全部卸载到 TMEM 中，释放出大量寄存器给 **Warp Specialization**（独立反量化 Warpgroup、独立 Softmax Warpgroup、轻量 MMA/TMA 发射 Warp）与多级软件流水线 `[A]`。
-2. **四种算子路径各自承担不同的工作负载特征**：
-   - **Sparse Decode (`flash_mla_with_kvcache`)**：针对 paged 量化 KV Cache（`V41` FP8 / `V41_FP4` FP4），`h_q=64` 走单 CTA 专用核 `sm100::decode::sparse::head64`（384 线程 / 3 WG）；`h_q=128` 复用 2-CTA Cluster 核 `sm100::prefill::sparse_fwd_for_small_topk::head128`（512 线程 / 4 WG），均在 `topk + extra_topk > 640 && !enable_batch_invariant` 时启用 Split-KV 与 PDL Combine `[A]`。
-   - **Sparse Prefill (`flash_mla_sparse_fwd`)**：处理非分页 BF16 KV 张量，`h_q=64` 走单 CTA CLC 持久化核 `sm100::prefill::sparse_fwd::head64`（`NUM_BUFS=3` 槽位）；`h_q=128` 走 2-CTA Cluster 核 `fwd_for_small_topk::head128` `[A]`。
-   - **Fused Kernel (`fused_norm_rope_attn_rope_cast`)**：DeepSeek-V4.1 推理生产环境的**主力推荐路径**，将可选 Q-Norm、Q-RoPE、核心稀疏注意力、共轭 O-RoPE 和按 32 通道分组的 FP8 E4M3 + Packed UE8M0 量化融合进单个持久化 CLC 内核，消除 4 次独立 Kernel Launch 与中间 HBM 读写 `[A][B]`。
-   - **Dense MHA/FMHA (`flash_attn_varlen_*`)**：保留了 NVIDIA 贡献的 CUTLASS SM100 稠密前向/反向核，仅实例化 `(head_dim_qk, head_dim_vo) ∈ {(192, 128), (128, 128)}` 且仅限 BF16 `[A]`。
-3. **跨模块边界（Lightning Indexer / CSA2）**：
-   - **FlashMLA 仓库内部不包含 Lightning Indexer 或 CSA2 打分/Top-K 选择算子**（全库检索无相关实现）`[A]`。在 DeepSeek-V4.1-Flash 推理链路中，Indexer（`MQA`、`FP4_INDEX_KV_FORMAT`）位于 `DeepInfer/deepinfer/model_executor/models/v4_modules/index_attn.py` 中，通过 `deep_gemm` 计算 `relu(q@k) * weights` 并经 `deep_select.interface.topk` 选出压缩 KV 索引，再转换为 paged 偏移量传入 FlashMLA 的 `indices` / `extra_indices` 参数 `[A]`。
+每个头有 512 维。按 64 维分成 8 段后，一路算第 0、2、4、6 段，另一路算第 1、3、5、7 段。这样，64 个头的两组数据正好排进 TMEM 的 128 行。源码把这种做法叫作 Dual-GEMM。`[A]`
 
-```widget:flashmla-layout
-```
+例如某个头对某条记录的两路部分点积是 3 和 5，合起来是 8。WG0 通过 `p_exchange_buf` 交换并相加，再缩放、取指数。这里拆开的是**同一对向量的维度**。[点积归约](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L196-L225) `[A]`
 
----
+### 4.4 为什么可以推迟缩放
 
-## 3. 原理解释
+`head64` 还会**推迟缩放**。每个头改写一次 O 要读写 512 个分量，代价比调整一个分母大。第 3 节的参考值 $m$ 在源码中叫 `mi`。WG0 用 `__any_sync` 在 Warp 内投票，只有出现 `cur_pi_max - mi > 6` 才进入缩放分支，届时各行再分别更新参考值。否则保留旧值，即 $r=1$。回到第 3 节，$\log_2 3$ 本身达不到这个阈值。[WG0 的缩放判断](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L221-L276) `[A]`
 
-### 3.1 从 MQA 视图到“单 CTA 64 头 / 双 CTA 128 头”的硬件映射
+### 4.5 什么时候启用 Split-KV
 
-在 DeepSeek-V4.1 的 MLA/DSA 推理阶段（参见[第 02 章 CED 与 Attention](./02_CED与Attention.md)），每个 KV Token 共享单一 Key/Value 潜向量（`h_kv = 1`, `d_qk = d_v = 512`），因此核心注意力在数学上退化为 **MQA（Multi-Query Attention）**。
+到这里，一个 CTA 已经能逐块算完任意长的候选列表。问题在于，如果只有少数查询，每条却要读很多块，其余计算单元可能闲着。**Split-KV 把同一个查询的候选区间分给多个线程块，再合并结果。**
 
-这一结构带来了两个决定性的算子设计自由度：
-- **极高的计算访存比提升空间**：同一 query token 的 64 或 128 个 Q 头共同复用同一份 gather 进来的 KV block（`B_TOPK` 个 token），因此 TMA 抓取和反量化成本被所有 Q 头摊销 `[A][B]`。
-- **Dual-GEMM（双轨多头折叠）**：Blackwell 的 SM100 `tcgen05` / TMEM 原生面向 128 行（lanes）设计（`SM100_MMA_F16BF16_WS_TS_NOELECT` 等指令在单 CTA `M=64` 时只占半数 lane 宽度）。FlashMLA 将一个 $64 \times 512$ 的 $Q$ 矩阵沿 $D$ 维度拆成偶奇两半（8 个 64-dim chunk 分为 `|0|2|4|6|` 和 `|1|3|5|7|`），**叠放在 TMEM 的 128 行中**（`lane 0..63` 与 `lane 64..127`），从而用单次 `utcmma_ts(M=64, N=2*B_TOPK)` 并行完成前后两半 $D$ 维度的点积，得到两份部分结果 $P^{(0)}$ 与 $P^{(1)}$ 存放在 TMEM 的不同行区间，最后由 Softmax Warpgroup 经 `p_exchange_buf` 共享内存相加归约 `[A]`。
+普通 CUDA 解码在 `topk + extra_topk > 640` 且 `enable_batch_invariant=False` 时启用这条路径。这里比较的是两份索引张量的**预留宽度**。进入调度器后，才用每个请求的**有效长度**分配工作。[开关条件](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/sparse_decode.cpp#L207-L229) [调度入口](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/sparse_decode.cpp#L386-L442) `[A]`
 
-### 3.2 为什么 `V41_FP4` 只能作为 `extra_k_cache`？
+| 预留宽度（窗口 + 历史） | 关闭 batch invariant | 开启 batch invariant |
+| :--- | :--- | :--- |
+| 128 + 512 = 640 | 普通执行 | 普通执行 |
+| 128 + 576 = 704 | 启用 Split-KV 调度 | 普通执行 |
 
-对比两个仓库的源码可以清晰还原这一设计动机：
-- 在 `DeepInfer` 中，注意力层同时维护 **SWA 滑动窗口缓存** (`kv_cache.swa_cache`) 与 **压缩主 KV 缓存** (`kv_cache.ca_cache`)（[`attn.py#L699-L712`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L699-L712)）。
-- 滑动窗口近期 Token 精度更敏感，因此 `swa_cache` 固定采用 FP8 (`V41_FORMAT`, `528 B/token`)；远端压缩主 KV `ca_cache` 可进一步压缩为 FP4 (`V41_FP4_FORMAT`, `288 B/token`) 以节约显存与 HBM 带宽 `[A][C]`。
-- 因此在 FlashMLA 的 C++ 分发器中，显式拒绝主 `kv` 为 `V41_FP4`，仅允许 `(V41, V41)` 与 `(V41, V41_FP4)` 两种格式对 (`is_valid_kv_format_pair`) `[A]`。
-- 更精妙的是：**同一套 `KernelTemplate` 通过 `for_each_kv_block<OrigKVFormat, ExtraKVFormat>`** 在编译期特化两个独立循环，避免了混合格式分支导致的寄存器生命周期重叠（live range overlap），且 `KVBlockDequantizer` 将 FP8 与 FP4 统一反量化到同一个 **SW128 K-major BF16 shared-memory tile**，后续 `utcmma_ts` 与 `utcmma_ss` 完全感知不到格式差异 `[A]`。
+启用调度后，某个请求仍可能完整地分给一个分区。只有实际拆开的请求才需要把多份局部输出合起来。融合解码有自己的一套调度规则，见第 6 节。
 
-### 3.3 原生 `cvt.rn.bf16x2` 与软件流水线的协同
+### 4.6 Combine 为什么不能直接求平均
 
-- 在 Hopper 时代（见 `docs/20250929-hopper-fp8-sparse-deep-dive.md#L21-L27`），因硬件缺乏 `e4m3 -> bf16` 直转指令，反量化 1 个 token 需要 `e4m3 -> f16 -> f32 -> bf16` 再乘 scale，每 token 耗费约 50 cycles，超过 MMA 本身的 34 cycles，导致 **dequantization-bound** `[B]`。
-- 在 **Blackwell + CUDA 13.2+**（PTX ISA 9.2）环境下，FlashMLA 在 [`helpers.h#L42-L46`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/helpers.h#L42-L46) 定义 `SM100_HAS_NATIVE_BF16X2_CVT`，直接发射：
-  - `cvt.rn.bf16x2.e4m3x2`（FP8 数据 & FP4 的 E4M3 scale）
-  - `cvt.rn.bf16x2.e2m1x2`（FP4 原始数据，按 `.B0-.B3` 选择器避免 `PRMT`）
-  - `cvt.rn.bf16x2.ue8m0x2`（FP8 的 UE8M0 scale）
-  再配一次 `__hmul2` 即可**精确无损**得到 BF16（因为 `e2m1` 尾数 2-bit 与 `e4m3` 尾数 4-bit 乘积完全落在 BF16 的 8-bit 有效位内！）`[A]`。
-- 而在 CUDA 13.1 上，代码回退为单块内联 PTX 串行化的 `f16x2 -> f32 -> bf16x2` 路径，避免中间寄存器同时存活撑爆寄存器配额 `[A]`。
-- 之所以必须使用 `sm_100a` / `sm_103a`（架构特化而非族级 `sm_100f`），是因为内核使用了 `.scaled::n2::ue8m0` 等特化指令，且 `sm_103a` 能为 `exp` 生成更优指令（并在 `core_attn/kernel.cuh#L20-L24` 启用 `IS_TMEM_LD_WITH_RED_AVAILABLE`）`[A]`。
+假设两条记录各自属于一个分片，局部输出是 2 和 6，局部权重总量是 1 和 3。合并时从局部 LSE 取回这两个总量的比例，就得到 $2\times 1/4+6\times 3/4=5$。这里是手算分片，原来两个宽度为 64 的索引不会触发 Split-KV。
 
-### 3.4 零溢出编译门禁与 4-Warpgroup 动态寄存器重配
-
-`setup.py#L161-L185` 在 CUDA 扩展编译完成后自动调用 `check_kernel_reg_spill_in_artifact` 扫描产物 `.so`：除上游 CUTLASS FMHA (`_ZN7cutlass*`) 豁免外，**FlashMLA 自研的任意核函数一旦发生 Register Spill 直接构建失败** `[A]`。为此各核函数使用 `cutlass::arch::warpgroup_reg_alloc` / `warpgroup_reg_dealloc` 进行非对称寄存器配额分配（例如 `head64` 解码核：WG0 分配 224 regs、WG1 降至 72 regs、WG2 分配 208 regs；`fused` 核：1-CTA prefill 为 `256/56/72/128`，2-CTA / decode 为 `184/128/72/128`，严格守恒 $4 \times 128 = 512$ regs/CTA 总预算）`[A]`。
-
-### 3.5 动态与静态相结合的双层 Tile 调度
-
-1. **Sparse Decode 的静态贪心 Split-KV 调度器 (`get_mla_metadata_kernel`)**：
-   - 仅启动 **1 个 CTA、1 个 Warp（32 线程）**，读取所有请求的 `topk_length` / `extra_topk_length`，将每个请求按 `block_size_topk = 64` 向上对齐为块数，并给每个请求附加 `fixed_overhead_num_blocks`（`head64` 为 `5`，`head128` 为 `3`）作为启停/写回代价模型 `[A]`。
-   - 按 `payload = ceil_div(total_num_blocks, num_sm_parts) + fixed_overhead_num_blocks` 执行贪心装箱，生成长度 `num_sm_parts` 的 32-byte `DecodingSchedMeta` 数组与长度 `b + 1` 的前缀数组 `num_splits_ptr` `[A]`。
-   - `head64` 取 `num_sm_parts = max(num_sms / s_q, 1)`，`head128`（2-CTA Cluster）取 `num_sm_parts = max(num_sms / s_q / 2, 1)` `[A]`。
-2. **Sparse Prefill 与 Fused 核的硬件级 CLC 持久化调度**：
-   - 通过 PTX `clusterlaunchcontrol.try_cancel.async.shared::cta.mbarrier::complete_tx::bytes.b128`（2-CTA 时加 `.multicast::cluster::all`），在当前 `s_q_idx` 仍在计算时异步向硬件调度器“抢占”下一个未发射的 CTA ID 作为新 job，消除 wave quantization 与尾效应，同时隐藏 Kernel 间启动延迟 `[A]`。
-3. **PDL（Programmatic Dependent Launch）跨 Kernel 重叠**：
-   - Decode 主核在最后一个 batch 进入 Epilogue 前调用 `cudaTriggerProgrammaticLaunchCompletion()`，紧随其后的 Combine 核以 `cudaLaunchAttributeProgrammaticStreamSerialization` 发射并在读 `o_accum` 前执行 `cudaGridDependencySynchronize()`，让 Combine 的 Prologue 与 Decode 的尾声写回在硬件层面重叠 `[A]`。
-
-### 3.6 权重预排列消除 Online RoPE/Quant 写回开销
-
-在 `fused_norm_rope_attn_rope_cast` 中，为了让 WG0 直接以向量化合并方式从 `q` 读取 Q、并将 O-RoPE + FP8 Cast 后的输出直接写给 `deep_gemm.fp8_einsum`：
-- **Q 端 (`permute_q_b_proj`)**：将 `q_b_proj` 行从 `[h_q, d_q]` 重排为按 16 维切块的交错布局：`[(h0, d0..15), (h1, d0..15), ..., (h_{H-1}, d0..15), (h0, d16..31), ...]`，对应输出行映射 `out_row_idx = (d % 16) + h * 16 + (d / 16) * (h_q * 16)` `[A]`。
-- **O/Wv 端 (`permute_wv_proj`)**：对每个 `wv_group` 内的 `[wv_group_size, d_o]` 输入通道按 `CHUNK_SIZE = 32` 打包后做 `(head_idx, chunk_idx)` 转置：`output_chunk = chunk_idx * wv_group_size + head_idx`，同时重排 `per-32` scale factor 字节，使 FP8 Cast 输出零拷贝直喂 `deep_gemm.fp8_einsum("bhr,hdr->bhd", ..., recipe=(1,1,32))` `[A]`。
-
----
-
-## 4. 数学公式与张量维度演进
-
-### 4.1 稀疏注意力（含 Optional `attn_sink` 与 `topk_length`）
-
-设单个 Query Token $q_t \in \mathbb{R}^{H_q \times D_{qk}}$（$D_{qk}=D_v=512$），KV 集合 $K = V \in \mathbb{R}^{S_{kv} \times D_{qk}}$，稀疏索引 $I_t \in \mathbb{Z}^{K_{\text{top}}}$，有效掩码：
+源码中间值 `lse_accum` 用以 2 为底的对数。设每片的值为 $L_i$，对应已在片内归一化的输出为 $O_i$。Combine 先取最大值 $M$，再算整行的对数总量 $L$。`[A]`
 
 $$
-m_{t,j} = \mathbf{1}\!\left[0 \le I_{t,j} < S_{kv} \;\land\; j < L_t\right]
+M=\max_i L_i,\qquad L=M+\log_2\sum_i 2^{L_i-M}
 $$
 
-其中 $L_t$ 为 `topk_length[t]`（未提供时为 $K_{\text{top}}$）。注意在 Decode 模式下，由于索引已是 paged 物理行号，内核**仅检测 `idx != -1`** 且不做上界越界检查 `[A]`。
+关闭 sink 时，输出为 $\sum_i 2^{L_i-L} O_i$。如果有 sink，在整行合并时只给分母加一次，权重公式中的 $L$ 换成 $L+\log_2(1+2^{a\log_2 e-L})$。两种情况返回的 `lse` 都是原来的 $L\ln 2$。[Combine 的归约和写回](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/smxx/decode/combine/combine.cu#L100-L167) `[A]`
 
-打分矩阵（预计算 $\alpha = \text{sm\_scale} \cdot \log_2 e$ 以直接调用硬件 `exp2f`）：
+## 5. Ascend 950 如何算同一次注意力
 
-$$
-P_{t,h,j} = \begin{cases}
-\alpha \cdot \langle q_{t,h}, k_{I_{t,j}} \rangle, & m_{t,j} = 1 \\
--\infty, & m_{t,j} = 0
-\end{cases}
-$$
+沿用第 1 节的例子。窗口记录用 FP8，压缩记录用 FP4。取回两条记录后，谁负责打分、归一化和加权求和？
 
-**Online Softmax + Lazy Rescale 阈值优化**：
-为避免每个 KV 块都执行昂贵的 TMEM 读→乘→写 (`rescale_O`)，FlashMLA 在 `head64` 解码与 prefill 核中设置了 **6.0（以 2 为底，即 $e^{6\ln 2}=64$）** 的滞后缩放门控：
+**一个 Cube 核做两次矩阵乘法，两个 Vector 核准备数据、算 Softmax 并处理输出。** 第一次乘法用查询 Q 和键 K 算分数，第二次用指数权重 S 乘值向量 V，累加到输出 O。源码入口用 `__mix__(1, 2)` 指定这个组合，技术报告称为 1C2V。[内核入口](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L2414-L2429) [设计取舍](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/docs/20260930-ascend-prefill-deep-dive-zh.md#L132-L144) `[A]` `[B]`
 
-$$
-\text{should\_scale\_o} = \text{any\_warp}\!\left(\max_j P^{(b)}_{t,h,j} - m^{(b-1)}_{t,h} > 6.0\right)
-$$
+### 5.1 Cube 和 Vector 怎么分工
 
-仅当局部最大值超过历史最大值超过 6 个 log2 单位时才更新 $m^{(b)} = \max(m^{(b-1)}, \max_j P^{(b)})$ 并缩放旧 $O$ 与 $l$，否则复用旧 $m^{(b-1)}$ 直接累加 `[A]`：
+把一个块的点积排成 64 × 64 的矩阵，行是查询头，列是候选位置。注意两个 Vector 核分工的变化。**取数时各搬 32 个候选，算 Softmax 时各管 32 个头，每个头都能看到全部 64 列。** [分块配置](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/config.h#L30-L38) [每个 Vector 的工作量](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/config.h#L70-L87) `[A]`
 
-$$
-s^{(b)}_j = 2^{P^{(b)}_j - m^{(b)}}, \quad l^{(b)} = l^{(b-1)} \cdot 2^{m^{(b-1)} - m^{(b)}} + \sum_j s^{(b)}_j, \quad O^{(b)} = O^{(b-1)} \cdot 2^{m^{(b-1)} - m^{(b)}} + s^{(b)} V^{(b)}
-$$
+| 步骤 | 执行单元 | 数据去向 |
+| :--- | :--- | :--- |
+| 取数 | Vector | 发起 MTE2 搬运，从全局内存 GM 读到向量核的本地缓冲区 UB |
+| 重排 | Vector | 在 UB 中还原数值、重排为矩阵块，送到 L1 |
+| 打分 | Cube | 计算 $QK^\mathsf{T}$，通过 FixPipe 把点积从累加区 L0C 送到两个 UB |
+| 权重 | Vector | 屏蔽无效位置，更新每行的最大值与指数和，把权重 S 送回 L1 |
+| 累加 | Cube → Vector | 执行 $SV$，按需移出部分和，最后归一化并写回 |
 
-**Optional `attn_sink` 最终归一化**（仅影响 `out`，不影响返回的 `lse` 和 `max_logits`）：
+读代码时可以跟两个信号。Cube 写好分数后发出 `UBUF_P_FULL`。Vector 等到这个信号才读 P，算好 S 后发出 `L1_S_FULL`，Cube 就能做第二次乘法。[送出 P](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L2212-L2246) [计算并送回 S](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L1597-L1637) [累加 O](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L2334-L2389) `[A]`
 
-$$
-\text{LSE}_{t,h} = m_{t,h} \ln 2 + \ln l_{t,h}, \qquad O^{\text{out}}_{t,h} = \frac{O_{t,h}}{l_{t,h} + 2^{\text{sink}_h \log_2 e - m_{t,h}}}
-$$
+如果有 128 个查询头，同一查询交给两个 AI Core，各管 64 个头。每个头仍然看完整的候选列表，因此两个 AI Core 之间无需合并同一头的 Softmax 分母。[按头划分任务](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L1218-L1225) `[A]`
 
-若整行无任何有效索引（`real_mi == -inf`），约定返回 `max_logits = -inf`, `lse = +inf`, `out = 0`（而非 `NaN`）`[A]`。
+### 5.2 Prefill 和 Decode 在哪里分开
 
-**Split-KV Combine 跨分片归约**（分片索引 $s \in [0, S_b)$，核内以 $\log_2$ 域计算）：
+虽然文件放在 `ascend_kernels/prefill/sparse/` 下，[预填充](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/sparse_prefill.cpp#L62-L79) 和[解码](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/sparse_decode.cpp#L125-L171) 都调用 `run_sparse_fwd_kernel`。区分二者要看模板参数 `FWD_MODE`。`[A]`
 
-$$
-M = \max_s \tilde{\text{LSE}}_s, \quad \text{LSE}_{\text{global}} = M + \log_2 \sum_s 2^{\tilde{\text{LSE}}_s - M}, \quad \text{LSE}_{\text{final}} = \text{LSE}_{\text{global}} + \log_2\!\left(1 + 2^{\text{sink}\cdot \log_2 e - \text{LSE}_{\text{global}}}\right)
-$$
+- **Prefill** 直接读取连续 BF16 张量中的选定行。向量核把逐行布局 ND 转成 Cube 需要的分块布局 NZ，数据的数值不变。
+- **Decode** 从分页缓存取行。向量核先根据当前块属于哪份缓存选 FP8 或 FP4，在还原为 BF16 的同时排成 NZ。两条路径从写入 L1 开始共享后续的矩阵计算。[两条路径的交汇处](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L1513-L1541) `[A]`
 
-$$
-O_{\text{final}} = \sum_s 2^{\tilde{\text{LSE}}_s - \text{LSE}_{\text{final}}} \cdot O_s
-$$
+**为什么把数据和 scale 放在一起？** 稀疏索引指向的两行可以相距很远。`gather2` 用起点和两行的地址差描述一次双行搬运。把每行的 scale 紧接在数据后面，取这一行时就能一起取到 scale。配对发生在同一份缓存内，窗口记录和压缩记录各走各的搬运请求。[搬运循环](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L1451-L1509) [布局设计](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/docs/20260930-ascend-prefill-deep-dive-zh.md#L214-L220) `[A]` `[B]`
 
-### 4.2 FP8 与 FP4 KV Cache 量化/反量化公式
+以 288 B 的 FP4 行为例，向量核先读末尾 32 个 E4M3 scale，再用 `asc_e2m1x22bfloat16` 解开前 256 B 的数值，按每 16 维一个 scale 做乘法。到达 Cube 时，窗口和压缩历史都已经是 512 维 BF16 向量。[FP4 与 FP8 反量化](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L331-L461) `[A]`
 
-严格对照 [`tests/quant.py#L72-L189`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/tests/quant.py#L72-L189)：
+### 5.3 为什么先算下一块的点积
 
-1. **`ModelType::V41` (FP8, 528 B/token, tile size $T=32$, 16 tiles)**：
-   - 对每个 32 维切片 $x_k \in \mathbb{R}^{32}$（**包括最后 64 维 RoPE**）：
-     $$
-     s_k = 2^{\lceil \log_2(\max(\|x_k\|_\infty / 448.0, 10^{-4})) \rceil} \in \text{UE8M0}, \qquad \hat{x}_k = \text{cast}_{\text{E4M3}}(x_k / s_k)
-     $$
-   - 反量化：$x_k^{\text{bf16}} = \text{cast}_{\text{bf16}}(\hat{x}_k) \cdot \text{cast}_{\text{bf16}}(s_k)$。
-2. **`ModelType::V41_FP4` (FP4, 288 B/token, tile size $T=16$, 32 tiles)**：
-   - 对每个 16 维切片 $x_k \in \mathbb{R}^{16}$：
-     $$
-     s_k = \text{cast}_{\text{E4M3}}\!\left(\text{clip}\!\left(\frac{\|x_k\|_\infty}{6.0},\, 2^{-9},\, 448.0\right)\right), \qquad \hat{x}_k = \text{cvt\_rn\_satfinite\_e2m1}(x_k / \text{fp32}(s_k))
-     $$
-   - 打包规则：每字节存 2 个 4-bit `e2m1`（幅值表 `{0, 0.5, 1, 1.5, 2, 3, 4, 6}`，bit 3 为符号），**偶数下标位于低 nibble (`0x0F`)，奇数下标位于高 nibble (`>> 4`)**；NaN 通过将对应 `e4m3` scale 置 `NaN`（`0x7f`）保留 `[A]`。
-   - 反量化：$x_k^{\text{bf16}} = \text{bf16}(\hat{x}_k) \cdot \text{bf16}(s_k)$（精确乘法，零舍入误差）`[A]`。
+第 2 节的例子每份索引预留 64 个位置，只有一个有效。昇腾内核为分阶段写回给第一份索引至少安排两块，第二份另占一块。因此会调度三块，掩码保证只有两条记录参与归一化。[块数计算](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L1238-L1253) `[A]`
 
-### 4.3 关键入口张量维度演进表
-
-| 算子入口 | 输入张量与 Shape / Dtype | 输出张量与 Shape / Dtype | 备注 |
-| :--- | :--- | :--- | :--- |
-| `flash_mla_with_kvcache` | `q: [b, s_q, h_q, 512]` bf16<br>`k_cache: [num_blocks, page_bs, 1, 528]` fp8/i8/u8<br>`indices: [b, s_q, topk]` i32<br>`extra_k_cache: [..., 1, 528\|288]` (可选) | `out: [b, s_q, h_q, 512]` bf16<br>`lse: [b, h_q, s_q]` fp32 (**转置**) | `block_table`/`cache_seqlens` 已忽略；`h_q ∈ {64, 128}` `[A]` |
-| `flash_mla_sparse_fwd` | `q: [s_q, h_q, 512]` bf16<br>`kv: [s_kv, 1, 512]` bf16<br>`indices: [s_q, 1, topk]` i32 (`topk % 64 == 0`) | `out: [s_q, h_q, 512]` bf16<br>`max_logits: [s_q, h_q]` fp32<br>`lse: [s_q, h_q]` fp32 | 无 batch 维，需展平处理 `[A]` |
-| `fused_norm_rope_attn_rope_cast.prefill` | 经 `permute_q_b_proj` 的 `q: [s_q, h_q, 512]` bf16<br>`kv: [s_kv, 1, 512]` bf16<br>`token_positions: [s_q]` i32<br>`cos_sin_cache: [pos, 64]` fp32 | `out_fp8: [s_q, n_wv, g*512]` fp8_e4m3<br>`out_sf: [s_q, n_wv, g*512/128]` i32 (packed ue8m0, `stride(0)==1`)<br>`max_logits, lse: [s_q, h_q]` fp32 | `g = h_q / n_wv`, `num_per_channels=32`, 非 neox RoPE `[A]` |
-| `fused_norm_rope_attn_rope_cast.decode` | `q: [s_q, h_q, 512]` bf16 (固定 `b=1`)<br>`k_cache: [..., 1, 528]`<br>`indices_in_kvcache: [s_q, topk]` i32<br>可选 `extra_k_cache` (`528\|288`) | `out_fp8, out_sf, lse` | **不支持 Split-KV**（融合 Epilogue 无法跨分片合并）`[A]` |
-| `flash_attn_varlen_func` | `q, k: [tot, h, 128\|192]` bf16<br>`v: [tot, h, 128]` bf16<br>`cu_seqlens_{qo,kv}: [b+1]` i32 | `out: [tot, h, 128]` bf16<br>`lse: [tot, h]` fp32 (`stride(0)==1`) | 仅 SM100 CUDA，反向不支持 GQA 与 deterministic `[A]` |
-
----
-
-## 5. 真实源码定位
-
-### 5.1 完整目录结构与核心文件职责
+如果 Cube 算完第 0 块的点积就等待 S，它会在 Vector 算 Softmax 时空闲。实际循环先算第 1 块的点积，再回来做第 0 块的加权求和。省略跨查询预取后，[Cube 主循环](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L2392-L2409) 在这个例子中按以下顺序执行。`[A]`
 
 ```text
-repos/FlashMLA/
-├── setup.py                          # 构建脚本：自动探测 CUDA/ASCEND，SM100a/103a + Zero Register Spill 检查
-├── flash_mla/                        # Python 封装层
-│   ├── __init__.py                   # 加载 _build_info.py 与 .so/.npu，触发 STABLE_TORCH_LIBRARY 注册
-│   ├── flash_mla_interface.py        # get_mla_metadata, flash_mla_with_kvcache, flash_mla_sparse_fwd, flash_attn_varlen_*
-│   └── fused_norm_rope_attn_rope_cast.py  # prefill, decode, permute_q_b_proj, permute_wv_proj
-├── csrc/
-│   ├── params.h                      # ModelType, SparseAttnFwdMode, DecodingSchedMeta, SparseAttn*Params
-│   ├── api/                          # PyTorch Stable ABI 绑定与特征分发器
-│   │   ├── api.cpp                   # STABLE_TORCH_LIBRARY(flash_mla, m) 算子签名注册
-│   │   ├── common.h                  # Arch, DISPATCH_*, detect_kv_cache_format_for_headdim_512, ImplBase
-│   │   ├── sparse_decode.cpp         # SparseDecode_Sm100_Head64/Head128_Impl 与 split-KV 决策
-│   │   ├── sparse_prefill.cpp        # SparseFwd_Sm100_Head64/Head128_Small_TopK_Impl
-│   │   ├── fused_norm_rope_attn_rope_cast_fwd.cpp  # 融合核 prefill/decode 参数校验与 SF 分配
-│   │   └── dense_fwd.cpp / dense_bwd.cpp           # CUTLASS Dense FMHA 入口
-│   ├── cuda_kernels/
-│   │   ├── defines.h                 # bf16, fp8_e4m3, transac_bar_t, NamedBarrier 别名
-│   │   ├── kv_cache_format.h         # KVCacheFormat<MT>, KVCachePart<F, NUM_CTAS, CTA>, KVFormatPair
-│   │   ├── smxx/decode/
-│   │   │   ├── get_decoding_sched_meta/get_decoding_sched_meta.cu  # 单 Warp 贪心 Split-KV 调度核
-│   │   │   └── combine/combine.cu    # PDL Split-KV 归约核
-│   │   └── sm100/
-│   │       ├── helpers.h             # 原生 cvt.rn.bf16x2.* 与 CUDA 13.1 回退
-│   │       ├── dequant_utils.cuh     # KVBlockDequantizer 无 Bank Conflict 反量化器
-│   │       ├── kv_cache_utils.cuh    # for_each_kv_block, make_kv_quant_part_tensor_map
-│   │       ├── common_subroutine.h   # load_indices_and_generate_mask, retrieve_mask_and_reduce_p, rescale_O
-│   │       ├── decode/sparse/head64/ # h_q=64 稀疏解码核 (config.h, kernel.cuh, instantiations/v41*.cu)
-│   │       ├── prefill/sparse/
-│   │       │   ├── fwd/head64/       # h_q=64 CLC 持久化稀疏预填充核
-│   │       │   ├── fwd_for_small_topk/head128/  # h_q=128 2-CTA Cluster 核 (兼管 decode & prefill!)
-│   │       │   └── fused_norm_rope_attn_rope_cast_fwd/
-│   │       │       ├── core_attn/    # 融合核心核 (config.h, kernel.cuh, 12 个实例化 .cu)
-│   │       │       ├── permute_q_b_proj/kernel.cu
-│   │       │       └── permute_wv_proj/kernel.cu
-│   │       └── prefill/dense/        # CUTLASS SM100 Dense FMHA fwd/bwd
-│   ├── ascend_kernels/prefill/sparse/# 华为昇腾 Ascend 950 .asc 核 (24 个实例化)
-│   └── 3rdparty/kerutils/            # 自研底层封装 (tma_gather4, utcmma_ts/ss, CLC query, TMEM load/store)
-├── docs/                             # 历史 Hopper 文档 (20250422 / 20250929) 与 Ascend 文档 (20260930)
-└── tests/                            # quant.py, test-sparse-*.py, test-fused-*.py, test_fmha_sm100.py
+QK(0)   窗口的第一个块
+QK(1)   此时 Vector 可以处理块 0
+SV(0)   使用块 0 的权重
+QK(2)   读取压缩历史
+SV(1)   块 1 全部被屏蔽，贡献为零
+SV(2)   累加压缩历史的贡献
 ```
 
-### 5.2 Python → C++ Binding → CUDA Kernel 调用链
+Vector 侧也有自己的流水线。[当前版本的调度表](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L1917-L1984) 用 8 个槽位保存不同进度的任务。同一轮里，偏移 7 的任务准备索引和搬运，偏移 5 的任务做布局转换，偏移 3 的任务算 Softmax。这些偏移标识块在流水线里的位置。`[A]`
 
-binding 层摒弃旧式 pybind11，改为 **PyTorch 2.10+ Stable C++ ABI (`STABLE_TORCH_LIBRARY`) + CPython Limited API (`abi3`)**，使单次编译的 CUDA wheel 可跨 CPython 3.10+ 与 PyTorch 2.10+ 免重编复用 `[A][B]`。
+**什么时候才把 O 搬出来？** L0C 擅长累加矩阵，逐行乘不同的缩放因子要借助 Vector。每搬出一次 O 都要占用 FixPipe 和 UB。于是两个 Vector 核各自报告是否需要重缩放。只要有一方需要，Cube 就在下一次累加前送出旧的部分和，Vector 负责合并和缩放。否则可以继续在 L0C 累加，最后一块再送出。[同步标志](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L1675-L1711) [Cube 的判断](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L2354-L2389) `[A]`
 
-1. `import flash_mla` 执行 [`flash_mla/__init__.py#L32`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/flash_mla/__init__.py#L32) 的 `torch.ops.load_library(_extension_path)`，静态注册 [`csrc/api/api.cpp#L3-L14`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/api.cpp#L3-L14) 中的 `sparse_decode_fwd`、`sparse_prefill_fwd`、`dense_prefill_fwd`、`dense_prefill_bwd`、`fused_norm_rope_attn_rope_cast_fwd`、`fused_norm_rope_attn_rope_cast_decode`、`permute_q_b_proj`、`permute_wv_proj` 共 8 个算子 `[A]`。
-2. Python 侧 [`flash_mla_with_kvcache`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/flash_mla/flash_mla_interface.py#L55-L182) 校验 `FlashMLASchedMeta` 一致性后，调用 `torch.ops.flash_mla.sparse_decode_fwd(...)` `[A]`。
-3. C++ 侧 [`sparse_decode_fwd`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/sparse_decode.cpp#L176-L448) 完成：
-   - 架构检查（`arch.is_sm100f()`）与 `enable_split_kv = !enable_batch_invariant && !(topk + extra_topk <= 640)`（`#L229`）`[A]`；
-   - `detect_kv_cache_format_for_headdim_512(kv.size(3))` 识别 `528 -> V41` / `288 -> V41_FP4`，强制校验 `model_type != ModelType::V41_FP4`（`#L291-L294`）`[A]`；
-   - 若 `enable_split_kv` 且 `tile_scheduler_metadata` 为空，懒调用 `smxx::decode::run_get_decoding_sched_meta_kernel`（`#L388-L408`）`[A]`；
-   - 分发到 `SparseDecode_Sm100_Head64_Impl` 或 `SparseDecode_Sm100_Head128_Impl`，随后若启用 Split-KV 则发射 `run_flash_mla_combine_kernel`（`#L437-L442`）`[A]`。
-4. 模板实例化通过 `instantiations/*.cu` 显式拆分编译（见 [`setup.py#L40-L71`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/setup.py#L40-L71)），`NVCC_THREADS` 默认 32 线程并行编译 `[A]`。
+回到两条记录。第一条为分母贡献 1，第二条贡献 3。Vector 最后用总量 4 做归一化，手算输出仍为 5。[写回前的归一化](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L915-L932) 先算 `lse`，再把可选的 sink 加进分母。不同设备的舍入和累加顺序可能不同，这个算例只核对数学关系。`[A]`
 
-### 5.3 核心源码索引表
+### 5.4 两端都出现 640，含义有什么不同
 
-| 模块 | 文件与精确永久链接 | 关键符号 |
+CUDA 普通解码用 640 判断是否开启分片。昇腾用它表示每次准备的索引数量。
+
+在 [Ascend 实例](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/instantiations/v41fp4_h64_decode_nosink.asc#L5-L9) 里，`Decode, 64, 640` 依次表示模式、头数、每组索引数。对照 [Config 字段](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel.h#L8-L17)，第三项是 `INDEX_BLOCK_SIZE`。每块 64 个位置，640 个索引够连续处理 10 块。超过一组就继续读取，[Ascend 分支](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/sparse_decode.cpp#L226-L230) 关闭了 Split-KV。`[A]`
+
+| 普通 64 头解码 | Blackwell SM100 / SM103 | Ascend 950 |
 | :--- | :--- | :--- |
-| KV 格式定义 | [`kv_cache_format.h#L7-L59`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/kv_cache_format.h#L7-L59) | `KVCacheFormat`, `KVCachePart`, `is_valid_kv_format_pair` |
-| 原生转换指令 | [`helpers.h#L42-L180`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/helpers.h#L42-L180) | `fp8x2_to_bf16x2_with_scale`, `fp4x8_to_bf16x2x4`, `ue8m0_to_bf16x2` |
-| 反量化器 | [`dequant_utils.cuh#L32-L114`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/dequant_utils.cuh#L32-L114) | `KVBlockDequantizer` |
-| TMA 映射工具 | [`kv_cache_utils.cuh#L11-L62`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/kv_cache_utils.cuh#L11-L62) | `for_each_kv_block`, `make_kv_quant_part_tensor_map` |
-| 解码公用子程 | [`common_subroutine.h#L74-L187`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/common_subroutine.h#L74-L187) | `retrieve_mask_and_reduce_p`, `rescale_O` |
-| `head64` 稀疏解码 | [`decode/sparse/head64/kernel.cuh#L45-L742`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L45-L742) | `flash_fwd_splitkv_mla_fp8_sparse_kernel_devfunc` |
-| `head64` 稀疏预填充 | [`prefill/sparse/fwd/head64/phase1.cuh#L70-L678`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fwd/head64/phase1.cuh#L70-L678) | `sparse_attn_fwd_kernel_devfunc` |
-| `head128` 2-CTA 核 | [`fwd_for_small_topk/head128/config.h#L19-L152`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fwd_for_small_topk/head128/config.h#L19-L152) | `KernelTemplate`, `TiledMMA_P`, `TiledMMA_O` |
-| 融合核心核配置 | [`core_attn/config.h#L86-L356`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/core_attn/config.h#L86-L356) | `WG0_REGS..WG3_REGS`, `tmem_cols`, `SharedMemoryPlan` |
-| 权重预排列 | [`permute_q_b_proj/kernel.cu#L23-L63`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/permute_q_b_proj/kernel.cu#L23-L63) / [`permute_wv_proj/kernel.cu#L33-L95`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/permute_wv_proj/kernel.cu#L33-L95) | `permute_q_b_proj_kernel`, `permute_wv_proj_kernel` |
-| 调度元数据 | [`get_decoding_sched_meta.cu#L26-L146`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/smxx/decode/get_decoding_sched_meta/get_decoding_sched_meta.cu#L26-L146) | `get_mla_metadata_kernel` |
-| Split-KV Combine | [`combine.cu#L43-L238`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/smxx/decode/combine/combine.cu#L43-L238) | `flash_fwd_mla_combine_kernel` |
-| DeepInfer 调用层 | [`attention_backend.py#L25-L139`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/attention_backend.py#L25-L139) | `prefill_attn_varlen_sparse`, `decode_mla_mqa_sparse` |
+| 块内搬运 | TMA 每次取 4 行 | MTE2 每次可取 2 行 |
+| FP8 从缓存到片上 | 528 B → SMEM 行距 576 B | 528 B → UB 行距 544 B |
+| FP4 从缓存到片上 | 288 B → 288 B | 288 B → 288 B |
+| 宽度 128 + 576，允许分片 | 704 超过阈值，启用 Split-KV 调度 | 两份索引分别分组，按头分工 |
+| 延迟缩放的阈值 6 | 用以 2 为底的刻度比较 | 用自然指数的刻度比较 |
 
----
+昇腾的 544 来自把 528 向上对齐到 32 B 的倍数，实际缓存每行仍然只占 528 B。阈值虽然都写成 6，CUDA 使用 `exp2f`，昇腾使用 `asc_exp`，两边触发缩放的时刻可能不同。[UB 行距](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/config.h#L61-L68) [分组取索引](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L1362-L1406) [缩放条件](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L686-L725) `[A]`
 
-## 6. 逐行中文源码注释与深度解剖
+## 6. 回到模型，哪些工作会一起做
 
-### 6.1 核心片段一：FP8/FP4 原生反量化器 `KVBlockDequantizer`
+### 6.1 DeepInfer 如何选择融合核
 
-源码位置：[`csrc/cuda_kernels/sm100/dequant_utils.cuh#L32-L114`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/dequant_utils.cuh#L32-L114) `[A]`
+前面单独看了注意力。现在回到 [attn.py 的入口判断](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L88-L100)。先看层和请求，再看此处的查询头数。`[A]`
+
+- 如果当前层使用稀疏检索，或没有压缩 KV（packed KV），它就具备融合条件。其他层只有在 Prompt 引擎上关闭 batch invariant 才具备该条件。
+- 头数还要属于 `8、16、24、32、40、48、56、64、128`。选中后，[融合参数](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L184-L199) 随查询传给后端。
+
+这是 DeepInfer 的选择条件。FlashMLA 当前[融合解码入口](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/fused_norm_rope_attn_rope_cast_fwd.cpp#L351-L359) 只接受 64 或 128 头，不能据此认定所有较小的头数都能直接调用。以开启稀疏检索、头数为 64 的层为例，模型会进入融合分支。第 1 节两份缓存共同归一化的原则仍成立，CUDA 普通解码的三组线程分工和分片条件不适用于融合核。
+
+### 6.2 融合的起点和终点
+
+从 `q_b_proj` 产生查询，到 `wv_proj` 接收注意力结果，中间还要处理位置编码和输出量化。融合核把这些工作和注意力放在一次调用里。沿着数据看，差别出现在输入和输出两端。[融合核说明](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/core_attn/config.h#L1-L37) `[A]`
+
+| 阶段 | 普通解码 | 融合解码 |
+| :--- | :--- | :--- |
+| 接收 Q | 已做旋转位置编码（RoPE） | 核内对末尾 64 维做 RoPE |
+| 计算注意力 | 对选中的 KV 计算加权和 | 仍对选中的 KV 计算加权和 |
+| 交还结果 | 返回 BF16，由外层做共轭 RoPE 和量化 | 核内做共轭 RoPE，直接交出 FP8 和 scale |
+| 拆分一个查询 | 仅 CUDA 可选 Split-KV | 当前实现不支持 Split-KV |
+
+函数名 `fused_norm_rope_attn_rope_cast` 还包含 Norm。这个接口支持可选的 Q-Norm，[官方说明](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/README.md#L43-L49) 指出 V4.1 不使用这一项。`[B]`
+
+沿 [_wv_and_o_proj](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L201-L240) 往下看，若拿到的是 `(context_fp8, context_sf)`，DeepInfer 可以直接使用这对张量。通用路径把它们交给 `deep_gemm.fp8_einsum` 做分组投影，再送往 `out_proj`。这就是与[第 7 章 DeepGEMM](./07_DeepGEMM源码.md) 的连接处。`[A]`
+
+### 6.3 为什么加载权重时就要换顺序
+
+CUDA 融合核希望按小段连续读取不同头的数据。与其每生成一个 token 就重排激活，可以在初始化时把两端的权重排成对应的顺序。`[A]`
+
+- **输入端**按 16 维切分各头。先排所有头的第 0～15 维，再排所有头的第 16～31 维。[permute_q_b_proj](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L119-L128) 只处理注意力的行，尾部拼接的 Indexer 权重保持原样。
+- **输出端**在每个 Wv 组内按 32 维切分，把原来按头排列的块改为按块排列，同步移动 scale。[permute_wv_proj](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L130-L157) 让下一次投影能读懂融合核写出的布局。
+
+融合解码的 Python 接口把批次维固定为 1，用 `s_q` 表示要处理的查询行数，允许同次调用有多行。在 CUDA 实现里，每个线程块有四个 WG。WG0 处理输入和输出，WG1 还原 KV，WG2 负责矩阵指令、索引和调度，WG3 计算 Softmax。用 Cluster Launch Control（CLC）领取下一个查询，和 Split-KV 拆分一个查询是两种不同的并行方式。[融合核执行流程](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/core_attn/config.h#L38-L66) `[A]`
+
+### 6.4 Ascend 950 的融合接口有什么不同
+
+昇腾沿用第 5 节的 1C2V 内核，通过 `HAVE_Q_O_ROPE_AND_O_CAST` 打开位置编码和输出量化，`HAVE_Q_NORM` 单独控制归一化。[融合解码分发](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/fused_norm_rope_attn_rope_cast_fwd.cpp#L527-L557) 同样区分 FP8 和 FP4 的第二份缓存。`[A]`
+
+先看行数。比如 Python 端传入形状为 `[8, 64, 512]` 的 Q，[昇腾绑定层](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/fused_norm_rope_attn_rope_cast_fwd.cpp#L457-L466) 把 8 行变成 `b=8, s_q=1`，每个任务处理一行。这样既能接收展平的多个查询，又满足解码内核每个任务只有一个查询位置的要求。`[A]`
+
+再看权重和输出。两端每 32 个值都产生一个 UE8M0 scale。一组 512 个值对应 16 个 scale，共 16 字节。接口差异在打包方式。[scale 分配](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/fused_norm_rope_attn_rope_cast_fwd.cpp#L28-L51) `[A]`
+
+| 需要核对的地方 | CUDA | Ascend 950 |
+| :--- | :--- | :--- |
+| 加载时重排 Q 和 Wv 权重 | 按第 6.3 节预排列 | 两个函数原样返回权重和 scale |
+| 16 个输出 scale | 4 个 `int32` | 8 个 `int16` |
+| 每个 Wv 组的输出宽度为 D 时 | `out_sf` 末维为 D/128 | `out_sf` 末维为 D/64 |
+
+移植时可以分别在 [Q 权重返回处](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/fused_norm_rope_attn_rope_cast_fwd.cpp#L688-L696)、[Wv 权重返回处](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/fused_norm_rope_attn_rope_cast_fwd.cpp#L757-L764) 和 [out_sf 分配处](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/fused_norm_rope_attn_rope_cast_fwd.cpp#L443-L455) 核对这三项。这里的 scale 跟随**输出**交给下一个投影，与第 2 节保存在 KV 缓存的 scale 用途不同。
+
+**总结一下这次解码。** 上游选位置，FlashMLA 读出两份缓存里的向量。即使它们的精度、存放位置和计算顺序不同，两条记录仍然共用同一个分母，手算结果为 5。最后由输出投影接收这个向量。
+
+按需查阅 [CUDA 代码](#ch:06_FlashMLA源码@sec-25)、[内存布局](#ch:06_FlashMLA源码@sec-33)、[性能数据](#ch:06_FlashMLA源码@sec-38)、[排障步骤](#ch:06_FlashMLA源码@sec-41)和[接口速查卡](#ch:06_FlashMLA源码@sec-45)。
+
+## 7. CUDA 代码导读
+
+下面的代码是带中文注释的节选，省略了部分模板和初始化。建议按数据去向读。先跟一行 KV 从字节变成向量，再跟一个块从向量变成输出。最后看长请求如何分工。
+
+### 7.1 一行 KV 如何还原成 BF16
+
+打开 [KVBlockDequantizer](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/dequant_utils.cuh#L32-L114)，先找 `raw_offset`、`scale_offset` 和 `dst_offset`。三个地址分别指向原始数值、这一组共用的 scale，以及还原后的向量。每 8 个线程负责一行，每个线程一次处理 8 个值。`[A]`
+
+读 FP4 分支时可以跟踪第 0、1 号线程。两者各读 4 字节，合计得到 16 个 FP4 值，恰好共享一个 scale。`__byte_perm`（PRMT）把这个 scale 复制到两个字节，供成对乘法使用。FP8 分支则是 4 个线程共享一个 scale。
 
 ```cuda
 template<typename F, int D, int B_TOPK, int RAW_TOKEN_SMEM_STRIDE, int SCALE_SMEM_STRIDE>
@@ -390,9 +408,9 @@ struct KVBlockDequantizer {
                 const int scale_idx_base = local_col_idx * ELEMS_PER_STEP / F::QUANT_TILE_SIZE;
                 ku::nvbf16x2 data_bf16[4];
                 if constexpr (F::IS_FP4) {
-                    // 1 条内联 PTX 将 uint32_t 中 8 个 e2m1 转为 4 个 bf16x2 (CUDA 13.2+ 用 cvt.rn.bf16x2.e2m1x2)
+                    // 转换函数将 uint32_t 中 8 个 e2m1 转为 4 个 bf16x2 (CUDA 13.2+ 用 cvt.rn.bf16x2.e2m1x2)
                     fp4x8_to_bf16x2x4(data, data_bf16);
-                    // 编译期常量偏移读取 4B scale word，保证 scales_row 100% 驻留寄存器
+                    // 编译期常量偏移读取 4B scale word，便于编译器将 scales_row 保留在寄存器中
                     const uint32_t scale_word = *(const uint32_t*)(scales_row + scale_idx_base);
                     // 单条 PRMT (__byte_perm) 复制出 (s, s) 并转为 bf16x2
                     ku::nvbf16x2 scale = e4m3x2_to_bf16x2(__byte_perm(scale_word, 0, scale_prmt_sel11));
@@ -408,7 +426,7 @@ struct KVBlockDequantizer {
                     }
                 }
                 if (local_row_idx == 0 && local_col_idx == 0) {
-                    before_first_store(); // 延迟同步：让等待目标 tile 空闲的开销与首步 LDS+CVT 重叠
+                    before_first_store(); // 可选的写回前回调，head64 解码传入空函数
                 }
                 // 使用 st.weak.shared::cta.b128 (STS.128) 一次性写回 8 个 BF16 到 swizzle 后位置
                 asm volatile ("st.weak.shared::cta.b128 [%0], %1;\n"
@@ -421,98 +439,15 @@ struct KVBlockDequantizer {
 };
 ```
 
-**深度解剖**：
-1. **为什么 `head64` 解码核把 FP8 `RAW_TOKEN_SMEM_STRIDE` 设为 `576 B` 而不是 `528 B`？**
-   见 [`decode/sparse/head64/config.h#L54-L60`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/config.h#L54-L60)：`512 raw + 16 scales + 48 padding = 576 B`。一方面 `576 % 128 == 64` 使相邻两行起始 bank 错开 64B，消除 `LDS.64` bank conflict；另一方面 `4 * 576 = 2304` 满足 `tma_gather4` 目标地址 **128 B 对齐**的硬约束！而 FP4 的 `288 B` 天然满足 `288 % 64 == 32` 与 `4 * 288 % 128 == 0`，**零额外 padding** `[A]`。
-2. **寄存器零溢出的关键技巧**：`scales_row` 通过编译期常量 `scale_idx_base` 索引，使 `ptxas` 将其完全提升为标量寄存器；`before_first_store()` 把等待 `bar_sv_done` 推迟到第一次 `STS.128` 之前，把屏障等待隐藏在首行反量化计算内 `[A]`。
+`SM100_HAS_NATIVE_BF16X2_CVT` 决定具体的转换指令。CUDA 13.2 起可用 `cvt.rn.bf16x2.e4m3x2` 和 `cvt.rn.bf16x2.e2m1x2`。较早的工具链要经过 FP16 和 FP32。这里的“精确”只指已经量化的值能准确转到 BF16，原始向量在写入低精度缓存时已经有量化误差。[转换实现](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/helpers.h#L37-L151) `[A]`
 
----
+### 7.2 一块 KV 怎样在线程间传递
 
-### 6.2 核心片段二：SM100 `head64` 稀疏解码核（3-Warpgroup 特化流水线）
+`head64/kernel.cuh` 按线程组编号写分支。这里按一块 KV 的经过顺序看。遇到 `wait` 时，找哪个角色发出了对应的 `arrive`。下面三个分支并发运行。`[A]`
 
-源码位置：[`csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh)（节选三段核心主循环：`#L196-L281`、`#L473-L535`、`#L622-L658`）`[A]`
+#### 搬运和矩阵乘法共用 WG1
 
-#### (a) WG0（128 线程，224 Regs）：Online Softmax + 滞后 `rescale_O`
-
-```cuda
-// 节选自 kernel.cuh#L196-L281
-CUTE_NO_UNROLL
-for (int block_idx = args.start_block_idx; block_idx < args.end_block_idx; ++block_idx) {
-    // 保证上一轮对 p_exchange_buf 和 rowwise_max_buf 的读写全部结束
-    NamedBarrier::arrive_and_wait(128, NamedBarriers::wg0_sync);
-    plan.bar_valid_coord_ready[rs.index_buf_idx].wait(rs.index_bar_phase); // 等待 Warp 7 生成有效位掩码
-    plan.bar_qk_done[rs.buf_idx].wait(rs.bar_phase);                       // 等待 Warp 4 的 QK^T UMMA 完成
-    ku::tcgen05_after_thread_sync();                                       // 确保 TMEM 读可见性
-
-    float p[NUM_ELEMS_PER_THREAD]; // NUM_ELEMS_PER_THREAD = 64 / 2 = 32
-    // 从 TMEM[400..464] 读出 Dual-GEMM 的上下两份 P，按 bitmask 填入 -inf，再经 p_exchange_buf 归约
-    retrieve_mask_and_reduce_p<
-        MMA_M, NUM_ELEMS_PER_THREAD,
-        NamedBarriers::wg0_warp02_sync, NamedBarriers::wg0_warp13_sync
-    >(
-        tmem_cols::P, plan.is_token_valid[rs.index_buf_idx],
-        warp_idx, lane_idx, [&]() {}, plan.s_p.p_exchange_buf, p
-    );
-
-    float cur_pi_max = get_max<NUM_ELEMS_PER_THREAD>(p);
-    cur_pi_max *= params.sm_scale_div_log2;
-
-    // 同一 head 行由 (thread i) 与 (thread i^64) 分管左右各 32 个 token，通过 smem 交换最大值
-    plan.rowwise_max_buf[idx_in_warpgroup] = cur_pi_max;
-    NamedBarrier::arrive_and_wait(128, NamedBarriers::wg0_sync); // 同时隔离读 p_exchange_buf 与写 S
-    plan.bar_valid_coord_free[rs.index_buf_idx].arrive();        // 及时释放索引槽位给 Warp 7
-    cur_pi_max = max(cur_pi_max, plan.rowwise_max_buf[idx_in_warpgroup^64]);
-    real_mi = max(real_mi, cur_pi_max);
-    // 滞后缩放判断：只有单行最大 logit 超出历史 mi 超过 6.0 (log2 域) 才重缩放 O!
-    bool should_scale_o = __any_sync(0xffffffff, cur_pi_max - mi > 6.0f);
-
-    float new_max, scale_for_old;
-    if (!should_scale_o) {
-        scale_for_old = 1.0f;
-        new_max = mi;
-    } else {
-        new_max = max(cur_pi_max, mi);
-        scale_for_old = exp2f(mi - new_max);
-    }
-    mi = new_max;
-
-    // 用 fma.rn.f32x2 + exp2f 计算权重并同步转为 bf16x2
-    __nv_bfloat162 s[NUM_ELEMS_PER_THREAD/2];
-    float2 neg_new_max = float2 {-new_max, -new_max};
-    float2 cur_sum = float2 {0.0f, 0.0f};
-    CUTE_UNROLL
-    for (int i = 0; i < NUM_ELEMS_PER_THREAD/2; i += 1) {
-        float2 d = ku::float2_fma(float2{p[i*2], p[i*2+1]}, scale, neg_new_max);
-        d.x = exp2f(d.x);
-        d.y = exp2f(d.y);
-        cur_sum = ku::float2_add(cur_sum, d);
-        s[i] = __float22bfloat162_rn(d);
-    }
-    li = fma(li, scale_for_old, (cur_sum.x + cur_sum.y));
-
-    // 将 BF16 S 矩阵向量化写入共享内存 (s_p.s 与 p_exchange_buf 复用同一块 union!)
-    CUTE_UNROLL
-    for (int i = 0; i < NUM_ELEMS_PER_THREAD/8; i += 1) {
-        *(uint128_t*)(sS_base + MMA_M*8*i) = *(uint128_t*)(s + i*4);
-    }
-
-    // 仅当非首块且触发滞后阈值时，原地读改写 TMEM[0..256] 中的 O 累加器
-    if (block_idx != args.start_block_idx && should_scale_o) {
-        ku::tcgen05_after_thread_sync();
-        rescale_O<D_V / (128/MMA_M), 64, tmem_cols::O>(scale_for_old);
-        ku::tcgen05_before_thread_sync();
-    }
-
-    fence_view_async_shared(); // 保证 S 写入对异步 UMMA 引擎可见
-    plan.bar_so_ready[rs.buf_idx].arrive(); // 通知 Warp 4 可以发射 O += S @ V
-
-    if (block_idx != args.end_block_idx-1) {
-        rs.update(); // 末轮不推进 rs，供主循环外 wait bar_sv_done 使用
-    }
-}
-```
-
-#### (b) WG1（Warp 4 MMA 发射 + Warp 5 `tma_gather4` 搬运，72 Regs）
+先读下面代码的后半段。Warp 5 等 Warp 7 提供坐标，发出搬运，完成后由 `bar_raw_ready` 通知 WG2。前半段的 Warp 4 需要等 WG2 还原完向量才能计算点积。[Warp 4 和 Warp 5](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L473-L535)
 
 ```cuda
 // 节选自 kernel.cuh#L473-L535
@@ -574,7 +509,9 @@ for_each_kv_block<OrigKVFormat, ExtraKVFormat>(args.start_block_idx, args.end_bl
     });
 ```
 
-#### (c) WG2（128 线程，208 Regs）：格式特化反量化
+#### WG2 等待可以覆盖的槽位
+
+`bar_raw_ready` 表示新字节到了，`bar_sv_done` 表示上一次乘 V 已结束。两个条件都满足，WG2 才能向同一个 BF16 槽位写新向量。这里在 `dequant->run` 前就已等待，传入的 `before_first_store` 回调为空。[WG2](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L622-L658)
 
 ```cuda
 // 节选自 kernel.cuh#L622-L658
@@ -588,7 +525,7 @@ const uint32_t dst_1 = cute::cast_smem_ptr_to_uint(plan.u.kv.dequant[1].quant_pa
 
 run_main_loop([&](const MainLoopArgs &args) {
     plan.bar_q_utccp.wait(args.bar_phase_batch_rel); // 等 Q 搬入 TMEM 后才可覆盖 q 与 dequant 共享的 union
-    // 编译期分拆 [orig 块] 与 [extra 块] 两个独立循环，零运行时分支、零寄存器 live-range 膨胀
+    // 编译期分拆 [orig 块] 与 [extra 块] 两个独立循环，以便为不同格式分别生成代码
     for_each_kv_block<OrigKVFormat, ExtraKVFormat>(args.start_block_idx, args.end_block_idx, args.num_orig_kv_blocks,
         [&]<typename F>(int, bool) {
             plan.bar_raw_ready[rs.buf_idx].wait(rs.bar_phase);  // 等 TMA gather4 落盘
@@ -606,15 +543,97 @@ run_main_loop([&](const MainLoopArgs &args) {
 });
 ```
 
-**深度解剖**：
-- **Union 内存复用的艺术**：`SharedMemoryPlan`（[`config.h#L141-L157`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/config.h#L141-L157)）把 `{q, o_buf / o_accum_buf}` 与 `{dequant[2], raw_quant[2]}` 叠放在同一个 `union` 中，并通过 `static_assert(sizeof(dequant) >= sizeof(bf16) * (MMA_M*D_Q))` 保障 Q 永不覆盖 `raw_quant`！`bar_q_utccp` 与 `bar_last_store_done` 两个 barrier 严格把 Prologue(Q)/Epilogue(O) 与 Mainloop(KV) 在时间上错开，压入 **227 KB** SMEM 硬件上限 `[A]`。
-- **PDL 注意事项**：注意 `kernel.cuh#L734` 的源码注释 `// NOTE Don't use PDL because of potential compiler bugs!`，实际是 **Decode 主核触发 `cudaTriggerProgrammaticLaunchCompletion()`，仅 Combine 核使用 `cudaLaunchKernelEx` 启用 PDL 属性**，且 Combine 核内刻意禁用 `__ldg`（因与 PDL 不兼容，`combine.cu#L97`）`[A]`。
+#### WG0 算权重，再把任务交回 Warp 4
 
----
+从 `bar_qk_done` 读到 `bar_so_ready`。前一个信号说明点积已就绪，后一个说明权重 S 和旧输出 O 的缩放都已准备好。中间的 `mi`、`li`、`scale_for_old` 就是第 3 节的 $m$、$\ell$、$r$。[WG0](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L196-L281)
 
-### 6.3 核心片段三：单 Warp 贪心 Split-KV 调度器 `get_mla_metadata_kernel`
+```cuda
+// 节选自 kernel.cuh#L196-L281
+CUTE_NO_UNROLL
+for (int block_idx = args.start_block_idx; block_idx < args.end_block_idx; ++block_idx) {
+    // 保证上一轮对 p_exchange_buf 和 rowwise_max_buf 的读写全部结束
+    NamedBarrier::arrive_and_wait(128, NamedBarriers::wg0_sync);
+    plan.bar_valid_coord_ready[rs.index_buf_idx].wait(rs.index_bar_phase); // 等待 Warp 7 生成有效位掩码
+    plan.bar_qk_done[rs.buf_idx].wait(rs.bar_phase);                       // 等待 Warp 4 的 QK^T UMMA 完成
+    ku::tcgen05_after_thread_sync();                                       // 确保 TMEM 读可见性
 
-源码位置：[`csrc/cuda_kernels/smxx/decode/get_decoding_sched_meta/get_decoding_sched_meta.cu#L26-L122`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/smxx/decode/get_decoding_sched_meta/get_decoding_sched_meta.cu#L26-L122) `[A]`
+    float p[NUM_ELEMS_PER_THREAD]; // NUM_ELEMS_PER_THREAD = 64 / 2 = 32
+    // 从 TMEM[400..464] 读出 Dual-GEMM 的上下两份 P，按 bitmask 填入 -inf，再经 p_exchange_buf 归约
+    retrieve_mask_and_reduce_p<
+        MMA_M, NUM_ELEMS_PER_THREAD,
+        NamedBarriers::wg0_warp02_sync, NamedBarriers::wg0_warp13_sync
+    >(
+        tmem_cols::P, plan.is_token_valid[rs.index_buf_idx],
+        warp_idx, lane_idx, [&]() {}, plan.s_p.p_exchange_buf, p
+    );
+
+    float cur_pi_max = get_max<NUM_ELEMS_PER_THREAD>(p);
+    cur_pi_max *= params.sm_scale_div_log2;
+
+    // 同一 head 行由 (thread i) 与 (thread i^64) 分管左右各 32 个 token，通过 smem 交换最大值
+    plan.rowwise_max_buf[idx_in_warpgroup] = cur_pi_max;
+    NamedBarrier::arrive_and_wait(128, NamedBarriers::wg0_sync); // 同时隔离读 p_exchange_buf 与写 S
+    plan.bar_valid_coord_free[rs.index_buf_idx].arrive();        // 及时释放索引槽位给 Warp 7
+    cur_pi_max = max(cur_pi_max, plan.rowwise_max_buf[idx_in_warpgroup^64]);
+    real_mi = max(real_mi, cur_pi_max);
+    // 滞后缩放判断：Warp 内任一行超过阈值，就进入按行更新参考值的分支
+    bool should_scale_o = __any_sync(0xffffffff, cur_pi_max - mi > 6.0f);
+
+    float new_max, scale_for_old;
+    if (!should_scale_o) {
+        scale_for_old = 1.0f;
+        new_max = mi;
+    } else {
+        new_max = max(cur_pi_max, mi);
+        scale_for_old = exp2f(mi - new_max);
+    }
+    mi = new_max;
+
+    // 用 fma.rn.f32x2 + exp2f 计算权重并同步转为 bf16x2
+    __nv_bfloat162 s[NUM_ELEMS_PER_THREAD/2];
+    float2 neg_new_max = float2 {-new_max, -new_max};
+    float2 cur_sum = float2 {0.0f, 0.0f};
+    CUTE_UNROLL
+    for (int i = 0; i < NUM_ELEMS_PER_THREAD/2; i += 1) {
+        float2 d = ku::float2_fma(float2{p[i*2], p[i*2+1]}, scale, neg_new_max);
+        d.x = exp2f(d.x);
+        d.y = exp2f(d.y);
+        cur_sum = ku::float2_add(cur_sum, d);
+        s[i] = __float22bfloat162_rn(d);
+    }
+    li = fma(li, scale_for_old, (cur_sum.x + cur_sum.y));
+
+    // 将 BF16 S 矩阵向量化写入共享内存 (s_p.s 与 p_exchange_buf 复用同一块 union!)
+    CUTE_UNROLL
+    for (int i = 0; i < NUM_ELEMS_PER_THREAD/8; i += 1) {
+        *(uint128_t*)(sS_base + MMA_M*8*i) = *(uint128_t*)(s + i*4);
+    }
+
+    // 仅当非首块且触发滞后阈值时，原地读改写 TMEM[0..256] 中的 O 累加器
+    if (block_idx != args.start_block_idx && should_scale_o) {
+        ku::tcgen05_after_thread_sync();
+        rescale_O<D_V / (128/MMA_M), 64, tmem_cols::O>(scale_for_old);
+        ku::tcgen05_before_thread_sync();
+    }
+
+    fence_view_async_shared(); // 保证 S 写入对异步 UMMA 引擎可见
+    plan.bar_so_ready[rs.buf_idx].arrive(); // 通知 Warp 4 可以发射 O += S @ V
+
+    if (block_idx != args.end_block_idx-1) {
+        rs.update(); // 末轮不推进 rs，供主循环外 wait bar_sv_done 使用
+    }
+}
+```
+
+这样就能串起一次完整交接。Warp 4 发起点积，WG0 做 Softmax，Warp 4 再发起加权求和。直到 `bar_sv_done` 到达，WG2 才能复用这块数据所在的槽位。
+
+### 7.3 长请求怎样分给多个线程块
+
+打开 [get_mla_metadata_kernel](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/smxx/decode/get_decoding_sched_meta/get_decoding_sched_meta.cu#L26-L122)。这段代码在需要新分片计划时先于解码主核运行。一个 Warp 统计每个请求的块数，再由一个线程逐个填充分区。`[A]`
+
+1. **计数。** 以 64 个位置为一块。有第二份缓存时，先把第一份的有效长度向上补到整块，再算第二份。主长度为零时也保留一次循环。
+2. **分配。** 每个请求额外计入固定成本。`head64` 计 5 块，`head128` 计 3 块。分区数分别为 `max(num_sms / s_q, 1)` 和 `max(num_sms / s_q / 2, 1)`，使用整数除法。[两种头数的配置](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/sparse_decode.cpp#L59-L118)
+3. **写表。** `DecodingSchedMeta` 记录分区从哪个请求的哪一块开始、到哪里结束。`num_splits_ptr` 记录各请求的分片前缀和。相邻两项相减，就是这个请求有几片。
 
 ```cuda
 // Grid: [1, 1, 1], Block: [32, 1, 1] — 仅使用 1 个 Warp 极低开销生成全 batch 分片表
@@ -711,52 +730,80 @@ get_mla_metadata_kernel(__grid_constant__ const GetDecodeSchedMetaParams params)
 }
 ```
 
-**易错警告**：正如 [`flash_mla_interface.py#L88-L93`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/flash_mla/flash_mla_interface.py#L88-L93) 的文档所强调，**运行时不会检查 `topk_length` / `extra_topk_length` 的数值是否改变**！如果复用了旧的 `FlashMLASchedMeta` 但实际有效长度已变更，会静默使用过期的 Split-KV 分片元数据，导致精度错误或漏算 `[A]`。
+**复用调度信息前要检查有效长度。** [Python 接口](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/flash_mla/flash_mla_interface.py#L88-L93) 不会逐项比较 `topk_length` 和 `extra_topk_length` 的数值。即使张量形状相同，只要有效长度变了，也应重新生成调度信息。`[A]`
 
----
+### 7.4 Combine 什么时候可以读结果
 
-## 7. 执行流程与内存布局
+PDL（Programmatic Dependent Launch）允许下一个内核提前开始准备。数据依赖仍需单独同步。对照这三个位置，就能区分“开始运行”和“可以读结果”。`[A]`
 
-### 7.1 DeepInfer 如何调用 FlashMLA
+- [主核启动处](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L728-L736) 使用普通启动方式。[最后一个 batch](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L310-L316) 触发 `cudaTriggerProgrammaticLaunchCompletion()`。
+- [Combine 启动处](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/smxx/decode/combine/combine.cu#L195-L238) 使用 `cudaLaunchAttributeProgrammaticStreamSerialization`。
+- [Combine 读结果前](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/smxx/decode/combine/combine.cu#L87-L107) 先调用 `cudaGridDependencySynchronize()`。刚写出的 `o_accum` 用普通 `float4` 加载。源码里对只读参数 `attn_sink` 仍会使用 `__ldg`，两种读取的依赖关系不同。
 
-在 [`DeepInfer/deepinfer/model_executor/models/v4_modules/attn.py`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py) 与 [`attention_backend.py`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/attention_backend.py) 中，调用链路分为四步：
+## 8. CUDA 内存布局与量化细节
 
-1. **初始化阶段权重预排列**：
-   - `V4AttentionBase._permute_q_b_proj_for_fused()`（[`attn.py#L119-L128`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L119-L128)）对 `q_b_proj` 前 `num_heads * 512` 行调用 `fused_norm_rope_attn_rope_cast.permute_q_b_proj`（注意后半部分拼接了 Indexer 的 `index_q_b`，不会被 permute）`[A]`。
-   - `V4AttentionBase._init_wv_o_proj()`（[`attn.py#L130-L157`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L130-L157)）先将 `wv_sf` 按 `recipe=(1, 1, 32)` 转换为 DeepGEMM 布局，再调用 `fused_norm_rope_attn_rope_cast.permute_wv_proj` `[A]`。
-2. **启用条件判定**：
-   - `self.use_fused_norm_rope_attn_rope_cast`（[`attn.py#L91-L95`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L91-L95)）在非 batch-invariant 的 prompt、稀疏层或无 packed KV 层且 `num_heads ∈ (8, 16, 24, 32, 40, 48, 56, 64, 128)` 时启用；否则回退到独立 `fused_norm_rope_cast_store_kvcache` + 非融合 FlashMLA `[A]`。
-3. **非融合路径的 Head Padding 适配**：
-   - 当 TP 切分后 `num_heads < 64`（或 `64 < num_heads < 128`）时，`attention_backend.py#L6-L22` 中的 `_pad_attention_heads` 将 Q 和 `attn_sink` 补零对齐到 `64` 或 `128`，调用完毕后再切片 `[:, :num_heads]` 返回 `[A]`。
-4. **双缓存映射（SWA + Compressed Main KV）**：
-   - `V4Attention._decode_attention()`（[`attn.py#L699-L728`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L699-L728)）在 `use_swa=True` 时，将 `kv_cache.swa_cache` (`V41_FORMAT` FP8, 528 B) 作为 `key_cache`，将 `kv_cache.ca_cache` (`V41_FORMAT` FP8 或 `V41_FP4_FORMAT` FP4, 288 B) 作为 `key_cache_extra`，并按 `self.sched_meta_key` 复用 `FlashMLASchedMeta` `[A]`。
+### 8.1 同一条 FP8 记录为什么有 528 B 和 576 B
 
-### 7.2 跨仓库 KV Cache 格式权威对照表
+**528 B 是缓存中一行实际占的空间，576 B 是普通 head64 解码在共享内存中为它留的行距。** 后者多出的 48 B 只用于片上排布。按 token 估算显存用量时，应当用 528 B。
 
-| 格式标识 | 所属仓库与文件 | 原始数据 / Token | Scale / Token | 每 Token 总字节 | 物理排布 | 是否传入 FlashMLA |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `ModelType::V41` / `V41_FORMAT` | FlashMLA `params.h#L44`<br>DeepInfer `cache_common.py#L95` | `512 × fp8_e4m3` (512 B, 含 RoPE) | `16 × ue8m0` (16 B, tile=32) | **528 B** | Token 交错 `[data \| scale]` | 是（`k_cache` 或 `extra_k_cache`）`[A]` |
-| `ModelType::V41_FP4` / `V41_FP4_FORMAT` | FlashMLA `params.h#L45`<br>DeepInfer `cache_common.py#L104` | `512 × fp4_e2m1` (256 B, 含 RoPE) | `32 × fp8_e4m3` (32 B, tile=16) | **288 B** | Token 交错 `[data \| scale]` | 是（**仅限 `extra_k_cache`**）`[A]` |
-| `FP4_INDEX_KV_FORMAT` | DeepInfer `cache_common.py#L113` | `128 × fp4_e2m1` (64 B) | `4 × ue8m0` (4 B, tile=32) | **68 B** | Block 内分离 `[all data \| all scales]` | **否**（仅供 `index_attn.py`）`[A]` |
-| 历史 Hopper V3.2 格式（已移除） | `docs/20250929-hopper-fp8-sparse-deep-dive.md#L9` | `512 × fp8_e4m3` + `64 × bf16` RoPE | `4 × fp32` (16 B, tile=128) | **656 B** | 旧版交错格式 | 已于 2026.09.30 移除 `[B]` |
-
-### 7.3 内存布局与 TMEM / Shared Memory 分配对比
-
-| 维度 | `head64` Sparse Decode | `head128` Sparse Decode/Prefill | `fused_norm_rope_attn_rope_cast` |
-| :--- | :--- | :--- | :--- |
-| Cluster 规模 | 1 CTA (`384T`, 3 WG) | 2-CTA Cluster (`512T/CTA`, 4 WG) | `H_Q=64`: 1 CTA; `H_Q=128`: 2-CTA (`512T/CTA`) |
-| `B_TOPK` | `64` | `64` | 1-CTA: `64`; 2-CTA: `96` |
-| TMEM 列划分 (`0..512`) | `O: [0..256)`<br>`Q: [256..384)`<br>`P: [400..464)` | `O: [0..256)`<br>`Q: [256..384)`<br>`P: [384..448)` | `O: [0..256)`<br>`Q: [256..384)`<br>`P_0: [384..448)`, 1-CTA 双缓冲 `P_1: [448..512)` |
-| 关键 SMEM 技巧 | `{Q, O}` 与 `{dequant[2], raw[2]}` 复用 `union`；FP8 行填充至 576 B | Decode 时 CTA0 分离加载 scale（`SCALE_STAGE_OFFSET`），CTA1 随 TMA 一次抓全 | Decode **原地反量化**（`raw` 写入 `kv_slots` 开头再覆盖写回 BF16），`RAW_KV_GROUP_BYTES` 128 B 对齐 |
-| `NUM_BUFS` / `NUM_KV_SLOTS` | `2` (dequant/raw), `4` (index) | Decode: `3` K / `2` raw / `4` index; Prefill: `4` K | `3` KV slots, `4` indices bufs, `2` raw bars |
-| 寄存器分配 (per thread) | WG0: 224, WG1: 72, WG2: 208 | 见 `phase1.cuh` `[A]` | 1-CTA Prefill: `256/56/72/128`<br>其他: `184/128/72/128` |
-
-#### (1) FlashMLA SM100 `head64` Sparse Decode：SMEM 227 KiB 物理布局图
-
-以下字节偏移严格依据 [`head64/config.h#L141-L172`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/config.h#L141-L172) 核验（`MMA_M=64, D_Q=D_V=D_FP8=512, B_TOPK=64, NUM_BUFS=2, NUM_INDEX_BUFS=4`，`static_assert(sizeof(SharedMemoryPlan) <= 227*1024)`）`[A]`：
+看 [行距定义](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/config.h#L54-L62)。FP8 行距模 128 等于 64，相邻行的起点错开 16 个 4 字节的存储单元（bank）。FP4 行距直接用 288 B。两种行距都保证连续四行的总长度是 128 B 的倍数，便于下一次 `tma_gather4` 对齐写入。`[A]`
 
 ```text
-SharedMemoryPlan (alignas(1024), sizeof = 223,232 B = 218.0 KiB, 上限 227 KiB = 232,448 B)
+[V41 FP8] 物理 KV 每行 528 B → SMEM 行步长 RAW_TOKEN_SMEM_STRIDE = 512 + 64 = 576 B
+字节偏移: 0                                         512       528                576
+         ┌─────────────────────────────────────────┬──────────┬──────────────────┐
+row r    │  512 × fp8_e4m3 (含 64 维 RoPE, 512 B)  │ 16×ue8m0 │  48 B padding    │
+         └─────────────────────────────────────────┴──────────┴──────────────────┘
+bank 偏移: 576 mod 128 = 64 B → 相邻两行起点相差 64 B (16 个 4B bank)，LDS.64 零冲突!
+gather4:   4 × 576 B = 2,304 B, 2,304 mod 128 = 0 → 满足 tma_gather4 128 B 硬对齐!
+
+[V41_FP4] 物理 KV 每行 288 B → SMEM 行步长 RAW_TOKEN_SMEM_STRIDE = 288 B (零 padding!)
+字节偏移: 0                         256       288
+         ┌─────────────────────────┬──────────┐
+row r    │ 512 × fp4_e2m1 (256 B)  │ 32×e4m3  │
+         └─────────────────────────┴──────────┘
+bank 偏移: 288 / 4 mod 16 = 8 (288 mod 64 = 32 B) → 连续 4 行落入 4 个不同 bank quarter，LDS.32 零冲突!
+gather4:   4 × 288 B = 1,152 B, 1,152 mod 128 = 0 → 满足 tma_gather4 128 B 硬对齐!
+
+dequant 写回目标 (SW128 K-major BF16 atom, 8 行 × 128 B):
+  每个 Warpgroup 128 线程 = 16 groups × 8 lanes/row; 每步覆盖 8×8 = 64 elems (128 B)
+  dst_offset = (group_idx / 8) * (8 * 128) + row_in_atom * 128 + (idx_in_group ^ row_in_atom) * 16
+  → 单条 st.weak.shared::cta.b128 (STS.128) 写回，直接对齐 UMMA Layout_K_SW128_Atom!
+```
+
+下面的交互可以分两次看。先切到物理布局，点 224 B、32 B、28 B 和 4 B 四段，核对它们怎样组成 288 B。再看 SW128，比较同一列的八个起始 bank。这个小例子解释了为什么写回地址要用行号做异或。
+
+```widget:flashmla-layout
+```
+
+### 8.2 两种格式怎样选 scale
+
+第 7 节从缓存读数，这里反过来看写入。令 $x$ 为一组原始值，$a=\max_i |x_i|$。两种格式都先求 scale，再量化 $x/s$。下面按 [tests/quant.py](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/tests/quant.py#L58-L189) 的参考实现写出有限输入的计算。`[A]`
+
+**FP8 每 32 维一组。** scale 用 UE8M0 表示，向上取到 2 的整数次幂。数据用 E4M3 表示，末尾 64 维 RoPE 也一起量化。
+
+$$
+s=2^{\lceil\log_2(\max(a/448,10^{-4}))\rceil},
+\qquad \hat{x}=\mathrm{E4M3}(x/s)
+$$
+
+**FP4 每 16 维一组。** scale 先限制范围，再舍入到 E4M3。量化数据时使用舍入后的 scale。
+
+$$
+s=\mathrm{E4M3}\bigl(\mathrm{clip}(a/6,2^{-9},448)\bigr),
+\qquad \hat{x}=\mathrm{E2M1}(x/s)
+$$
+
+E2M1 的幅值可取 0、0.5、1、1.5、2、3、4、6。一个字节装两个数，偶数位置占低四位，奇数位置占高四位。参考实现在组内出现 NaN 时将对应的 scale 记为 NaN。读取时，把 $\hat{x}$ 和 $s$ 转成 BF16 再相乘。
+
+### 8.3 一个 CTA 怎样复用共享内存
+
+先算占用最大的部分。两块 BF16 向量占 `2 × 64 × 512 × 2 = 128 KiB`。两块原始数据按较大的行距预留，共占 `2 × 64 × 576 = 72 KiB`。两项合起来就是 200 KiB。
+
+再看 [SharedMemoryPlan](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/config.h#L141-L172) 的 `union`。装入 Q、循环处理 KV、写回 O 发生在不同阶段，可以共用这 200 KiB。若把下图左、右两栏相加，就会重复计算。图中偏移按结构和对齐要求推算，主核在[编译时检查](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L728-L732)是否超过 227 KiB。`[A]` `[D]`
+
+```text
+SharedMemoryPlan (alignas(1024), 推算大小 = 223,232 B = 218.0 KiB, 上限 227 KiB = 232,448 B)
 偏移 (字节)
 0        ┌────────────────────────────────────────────────────────────────────┐
          │ union u  (204,800 B = 200.0 KiB) — Prologue/Epilogue 与 Mainloop 复用 │
@@ -784,7 +831,7 @@ SharedMemoryPlan (alignas(1024), sizeof = 223,232 B = 218.0 KiB, 上限 227 KiB 
 221,696  ├────────────────────────────────────────────────────────────────────┤
          │ is_token_valid[4][8] char:             32 B  (64-bit mask × 4 buf) │
 221,728  ├────────────────────────────────────────────────────────────────────┤
-         │ tma_coord[4][64] int:               1,024 B  (4 × 64 行物理页号)    │
+         │ tma_coord[4][64] int:               1,024 B  (4 × 64 个搬运坐标)    │
 222,752  ├────────────────────────────────────────────────────────────────────┤
          │ tmem_start_addr (4B + 4B pad) + 23 × transac_bar_t (8B) = 192 B    │
          │   (last_store:1, q_tma/utccp:2, dequant_ready:2, raw_r/f:4,        │
@@ -796,36 +843,9 @@ SharedMemoryPlan (alignas(1024), sizeof = 223,232 B = 218.0 KiB, 上限 227 KiB 
 232,448  └────────────────────────────────────────────────────────────────────┘
 ```
 
-#### (2) `RAW_TOKEN_SMEM_STRIDE` Bank-Free 行步长布局图（576 B FP8 vs 288 B FP4）
+### 8.4 TMEM 的最后 128 列怎样分
 
-严格依据 [`head64/config.h#L54-L60`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/config.h#L54-L60) 与 [`dequant_utils.cuh#L27-L68`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/dequant_utils.cuh#L27-L68) `[A]`：
-
-```text
-[V41 FP8] 物理 KV 每行 528 B → SMEM 行步长 RAW_TOKEN_SMEM_STRIDE = 512 + 64 = 576 B
-字节偏移: 0                                         512       528                576
-         ┌─────────────────────────────────────────┬──────────┬──────────────────┐
-row r    │  512 × fp8_e4m3 (含 64 维 RoPE, 512 B)  │ 16×ue8m0 │  48 B padding    │
-         └─────────────────────────────────────────┴──────────┴──────────────────┘
-bank 偏移: 576 mod 128 = 64 B → 相邻两行起点相差 64 B (16 个 4B bank)，LDS.64 零冲突!
-gather4:   4 × 576 B = 2,304 B, 2,304 mod 128 = 0 → 满足 tma_gather4 128 B 硬对齐!
-
-[V41_FP4] 物理 KV 每行 288 B → SMEM 行步长 RAW_TOKEN_SMEM_STRIDE = 288 B (零 padding!)
-字节偏移: 0                         256       288
-         ┌─────────────────────────┬──────────┐
-row r    │ 512 × fp4_e2m1 (256 B)  │ 32×e4m3  │
-         └─────────────────────────┴──────────┘
-bank 偏移: 288 / 4 mod 16 = 8 (288 mod 64 = 32 B) → 连续 4 行落入 4 个不同 bank quarter，LDS.32 零冲突!
-gather4:   4 × 288 B = 1,152 B, 1,152 mod 128 = 0 → 满足 tma_gather4 128 B 硬对齐!
-
-dequant 写回目标 (SW128 K-major BF16 atom, 8 行 × 128 B):
-  每个 Warpgroup 128 线程 = 16 groups × 8 lanes/row; 每步覆盖 8×8 = 64 elems (128 B)
-  dst_offset = (group_idx / 8) * (8 * 128) + row_in_atom * 128 + (idx_in_group ^ row_in_atom) * 16
-  → 单条 st.weak.shared::cta.b128 (STS.128) 写回，直接对齐 UMMA Layout_K_SW128_Atom!
-```
-
-#### (3) Blackwell SM100 Tensor Memory（TMEM 512 列 × 128 行）精确切分图
-
-严格依据 [`head64/config.h#L78-L85`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/config.h#L78-L85) 与 [`core_attn/config.h#L231-L249`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/core_attn/config.h#L231-L249) `[A]`：
+O 占前 256 列，Q 再占 128 列。余下的 128 列留给点积 P。普通 `head64` 从第 400 列开始放 P（从 0 计）。融合核从第 384 列开始，能否同时容纳两块 P 取决于每块有多少候选位置。[普通核配置](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/config.h#L78-L85) [融合核配置](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/core_attn/config.h#L231-L249) `[A]`
 
 ```text
 列号:    0                        256            384 400       448 464   480  512
@@ -844,89 +864,161 @@ fused    │   O (fp32, 64×512)     │ Q (bf16×2)   │ P_0 (96 cols, 单缓�
       每列为 32-bit 单元，故 Q 的 512 维 bf16 经 dual-rail 打包为 64×512/256 = 128 列。
 ```
 
----
+融合核的 1-CTA 模式每块要 64 列，能放两块，读写交替。2-CTA 模式每块要 96 列，只能放一块。下一次覆盖前必须等 `bar_tP_empty`。可以对照图 5a 的后两个页签看这项取舍。
 
-## 8. 性能数据与瓶颈分析
+**不同内核的配置对照** `[A]`
 
-### 8.1 官方基准性能汇总
-
-以下数据均直接引自仓库 [`README.md#L13-L79`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/README.md#L13-L79) `[B]`：
-
-| 算子 | 硬件 / 软件环境 | 实测吞吐上限 | 备注 |
+| 维度 | `head64` Sparse Decode | `head128` Sparse Decode/Prefill | `fused_norm_rope_attn_rope_cast` |
 | :--- | :--- | :--- | :--- |
-| `fused_norm_rope_attn_rope_cast` Prefill (Sparse) | B200, CUDA 13.3 | **up to 1460 TFlops** | 含 Q-Norm(V4)/Q-RoPE/O-RoPE/FP8 Cast 融合 |
-| `fused_norm_rope_attn_rope_cast` Decode (Sparse) | B200, CUDA 13.3 | **up to 950 TFlops** | 2026.09.30 版较初版再提速 10%–15% |
-| `flash_mla_sparse_fwd` Prefill (Sparse) | B200, CUDA 13.3 | **up to 1350 TFlops** | 官方建议优先使用融合核 |
-| `flash_mla_with_kvcache` Decode (Sparse) | B200, CUDA 13.3 | **up to 1024 TFlops** | 官方建议优先使用融合核 |
-| `flash_attn_varlen_func` Dense MHA Fwd / Bwd | B200 | **1460 / 1000 TFlops** | NVIDIA 贡献 CUTLASS FMHA |
-| Ascend 950 Sparse Prefill / Decode（2026.11.26 更新） | Ascend 950DT | **425 TFlops (98.5%) / 372 TFlops (86.1%)** | 初版 2026.09.30 为 410 / 360 TFlops |
-| Ascend 950 Fused Kernel Prefill / Decode | Ascend 950DT | **406 / 350 TFlops** | 无需权重预排列 |
-| 历史 Hopper Sparse Prefill / Decode（已移除） | H800 SXM5 | **640 / 410 TFlops** | DeepSeek-V3.2 时代数据 |
-| 历史 Hopper Dense MLA（已移除） | H800 SXM5 | **up to 660 TFlops** | 2025.04.22 Seesaw 版 |
+| Cluster 规模 | 1 CTA (`384T`, 3 WG) | 2-CTA Cluster (`512T/CTA`, 4 WG) | 64 头 1 CTA，128 头 2 CTA，每 CTA 512 线程 |
+| `B_TOPK` | `64` | `64` | 1 CTA 为 64，2 CTA 为 96 |
+| TMEM 列划分 (`0..512`) | `O: [0..256)`<br>`Q: [256..384)`<br>`P: [400..464)` | `O: [0..256)`<br>`Q: [256..384)`<br>`P: [384..448)` | `O: [0..256)`<br>`Q: [256..384)`<br>1-CTA 双缓冲 `[384,448)` 和 `[448,512)`<br>2-CTA 单缓冲 `[384,480)` |
+| 关键 SMEM 技巧 | `{Q, O}` 与 `{dequant[2], raw[2]}` 复用 `union`；FP8 行填充至 576 B | Decode 时 CTA0 分离加载 scale（`SCALE_STAGE_OFFSET`），CTA1 随 TMA 一次抓全 | Decode **原地反量化**（`raw` 写入 `kv_slots` 开头再覆盖写回 BF16），`RAW_KV_GROUP_BYTES` 128 B 对齐 |
+| `NUM_BUFS` / `NUM_KV_SLOTS` | `2` (dequant/raw), `4` (index) | Decode: `3` K / `2` raw / `4` index，Prefill: `4` K | `3` KV slots, `4` indices bufs, `2` raw bars |
+| 寄存器分配 (per thread) | WG0: 224, WG1: 72, WG2: 208 | 见 `phase1.cuh` `[A]` | 1-CTA Prefill: `256/56/72/128`<br>其他: `184/128/72/128` |
 
-> **未公开细分数据标注 `[U]`**：当前仓库 README 仅给出了各算子峰值 TFlops，未提供不同 `(batch, topk, s_q, FP8 vs FP4 混合比例)` 组合下的逐点延迟曲线、SM100a vs SM103a 的具体百分比增益对比，以及不同 CUDA 小版本（13.1 回退路径 vs 13.2+ 原生 `cvt.rn.bf16x2`）的定量性能落差表 `[U]`。
+## 9. 怎样读性能数据
 
-### 8.2 关键硬件瓶颈与针对性优化解剖
+### 9.1 对比同一个算子的峰值
 
-1. **指令缓存（I-Cache）压力（Decode 独有瓶颈）**：
-   - 源码 [`core_attn/config.h#L164-L169`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/core_attn/config.h#L164-L169) 记录了极其珍贵的一手 profiling 证据：**在 h128 Q-Norm 解码融合核中，若展开每个 job 仅运行一次的 O Epilogue 与 Q-Norm 平方和代码，I-Cache 命中率仅 82.7%；改为循环折叠并从 TMEM 回读（`COMPACT_PER_JOB_CODE = IS_DECODE`）后，命中率跃升至 89.6%** `[A]`！
-2. **Gather4 元数据发射成为主路径瓶颈（2-CTA Decode）**：
-   - 若每个块只有单个 raw barrier，块 `k+1` 的坐标与 `tma_gather4` 必须等块 `k` 完全抵达才能启动。`core_attn/config.h#L223-L227` 引入 `NUM_RAW_BARS = 2` 交替双屏障，使 Warp 11（Gather Front）在反量化 WG1 释放 `k-1` 后即可提前发射 `k+1`，把传输发起时间彻底隐藏 `[A]`。
-3. **跨 CTA / 跨 Kernel 尾效应**：
-   - Prefill 与 Fused 核采用硬件 CLC 动态负载均衡消除 wave quantization；Decode 在 `topk + extra_topk > 640` 时用单 Warp 贪心 `get_mla_metadata_kernel` 将长请求切分到多 SM，配合 PDL Combine 重叠最后阶段写回 `[A]`。
-4. **融合核在 Decode 的限制**：
-   - 由于 `fused_norm_rope_attn_rope_cast.decode` 的 Epilogue 直接把结果按 per-32 FP8 + UE8M0 量化落盘，**无法跨分片做 FP32 加权归约，因此不支持 Split-KV 且固定 `batch_size = 1`**（[`core_attn/config.h#L58,L66`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/core_attn/config.h#L58)）`[A]`；大 batch 或超长 `topk` 仍需根据调度策略在非融合 Split-KV 路径与融合单核路径之间权衡 `[C]`。
+下面按阶段列出 [FlashMLA README](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/README.md#L13-L79) 报告的最高吞吐，单位为 TFLOP/s。B200 的稀疏结果使用 CUDA 13.3。昇腾普通稀疏核采用 2026 年 11 月更新值，早期报告中的 410 和 360 对应 9 月版本。`[B]`
 
----
+| 硬件 | 普通 Prefill | 融合 Prefill | 普通 Decode | 融合 Decode |
+| :--- | ---: | ---: | ---: | ---: |
+| NVIDIA B200 | 1350 | 1460 | 1024 | 950 |
+| Ascend 950DT | 425 | 406 | 372 | 350 |
 
-## 9. 关键结论与模块关系
+为什么普通解码的峰值高，官方仍建议试融合核？普通路径还要在内核外做位置编码和量化。要回答“哪条路径让生成更快”，需要固定查询数、有效索引长度和缓存格式，计时从 Q 投影输出到 Wv 投影输入的整段工作。`[D]`
 
-1. **架构范式彻底代际切换**：当前 FlashMLA (`98cea9223f94`) 已完全告别 Hopper SM90（`WGMMA` + 寄存器驻留 $O$ + 656 B 混合精度格式），全面围绕 Blackwell **SM100/SM103 (`TMEM` + `tcgen05` UMMA + `tma_gather4` + `CLC`)** 重构，并同步提供 Ascend 950 NPU 后端 `[A]`。
-2. **格式解耦与双缓存共生**：SWA 缓存固定 `V41` FP8（528 B/token），压缩主 KV 可选 `V41_FP4` FP4（288 B/token，仅限 `extra_k_cache`）；反量化器 `KVBlockDequantizer` 通过编译期双循环与原生 `cvt.rn.bf16x2.*` 把两种格式统一收敛到同一套 SW128 BF16 Tensor Core 流水线 `[A]`。
-3. **计算-访存-量化极致融合**：`fused_norm_rope_attn_rope_cast` 以离线权重预排列（`permute_q_b_proj` / `permute_wv_proj`）为代价，将 Q-Norm/Q-RoPE/Attention/O-RoPE/FP8 Cast 融为一核，使 `B200` 稀疏 prefill 触及 **1460 TFlops**、decode 达到 **950 TFlops** `[B]`。
-4. **上下游协作边界清晰**：
-   - 上游：`DeepInfer` 的 `MQA` Indexer（`FP4_INDEX_KV_FORMAT`, 68 B）+ `DeepGEMM` + `DeepSelect` 生成稀疏 `indices`；`q_b_proj` 经预排列后输出直连 FlashMLA `[A]`。
-   - 下游：`out_fp8` / `out_sf` 经 `deep_gemm.fp8_einsum` 完成 `Wv` 分组投影（后续与 [DeepGEMM] 深度配合），并回到 `V4Attention` 的 `out_proj` `[A]`。
-   - 兄弟库定位：FlashMLA 解决注意力层算力/显存墙；MoE 与通信重叠、推测解码草稿注意力复用等协同问题请结合第 03 章、第 05 章阅读。
+README 还给出了 B200 稠密 MHA 前向和反向的 1460、1000，以及旧版 Hopper 稀疏预填充和解码的 640、410。它们的工作负载或版本不同。报告没有给出上述所有组合在同一输入下的延迟曲线。`[B]` `[U]`
 
----
+### 9.2 两种流水线各在等什么
 
-## 10. 线上排障、性能剖析与源码精读路线（Debug, Profiling & Reading Playbook）
+- **Blackwell。** 融合解码用两道交替的屏障（`NUM_RAW_BARS=2`）。第 $k+1$ 块只要等第 $k-1$ 块释放对应的槽位就可以发起搬运。[配置注释](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/core_attn/config.h#L221-L229) 解释了为什么单道屏障会让搬运串行等待。`[A]`
+- **Ascend 950。** Cube 需要等 Vector 交回 S，Vector 也要等 Cube 释放缓冲区。[流水线注释](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L1943-L1964) 记录了缩放 O 和处理下一份 Q 的顺序要求。改动这些操作时，要同时检查两侧分别在等哪个信号。`[A]`
 
-### 10.1 四个高频生产排障场景
+[第 00B 章的 128K 请求](./00B_全栈因果地图与单请求解剖标本.md)把 40 层解码注意力记作 `S13`，估算约占一步解码时间的 19%。这个比例属于该请求的成本估算，不能从上表峰值直接换算。沿该章的 `C1` 可以查反量化和内存布局，沿 `C8` 可以查 PDL 的读取依赖。`[D]`
 
-| 故障现象 / 告警 | 根因定位（源码依据） | 排查手段与修复动作 |
+## 10. 排障时先检查什么
+
+### 10.1 结果不对或偶发异常
+
+1. **先看索引。** 检查两份索引是否各自指向对应缓存，填充位置是否用 `-1`。固定相同的有效行，分别核对关闭和打开 `attn_sink` 的情况。正常情况下，sink 只改变输出，返回的 `lse` 保持相同。
+2. **再看调度。** 若只在 CUDA 普通解码的长请求上出现差异，用新的 `FlashMLASchedMeta` 复算。比对长度数组的内容和 `enable_batch_invariant`，再检查第 7.4 节的 PDL 读写依赖。
+3. **若只在切换后端后出现差异，**先核对权重的排列和 `out_sf` 的打包。比较 BF16 注意力结果和融合后的 FP8 输出前，要先统一旋转、量化及分组的口径。
+
+### 10.2 Ascend 950 启动时断言失败
+
+[Kernel::run](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L2423-L2460) 检查以下条件。这里列的是本章版本的实现要求。`[A]`
+
+- 普通解码内部要求 `s_q=1`，主缓存和可选第二份缓存的页大小都大于 1。融合入口的展平方式见第 6.4 节。
+- `topk` 和存在时的 `extra_topk` 各自是 64 的倍数。实际有效长度可以更短。Prefill 的 KV 要连续。
+- 该实现检查 `num_sm == GRID_SHAPE`，配置值为 32。启动任务数取 `min(查询行数 × 每行分头组数, 32)`。这个上限来自[当前配置](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/config.h#L105-L110)。
+
+### 10.3 CUDA 构建失败、未对齐或吞吐下降
+
+- **寄存器溢出。** [构建脚本](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/setup.py#L153-L184) 对自研核做溢出检查，上游 CUTLASS 核豁免。用 `cuobjdump --dump-resource-usage` 定位具体实例，再检查 `scales_row` 的下标能否在编译期确定。`FLASH_MLA_SKIP_REG_SPILL_CHECK` 只会跳过检查。`[A]`
+- **地址未对齐。** 用 `compute-sanitizer --tool memcheck` 定位访问。对于 `tma_gather4`，先看目标地址是否按 128 B 对齐，再看四行的总步长能否保持该对齐。[融合核中的对齐说明](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/core_attn/config.h#L149-L156) `[A]`
+- **指令缓存命中率下降。** [融合核配置注释](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/core_attn/config.h#L164-L169) 给出一个 128 头、开启 Q-Norm 的样例。展开时命中率为 82.7%，压缩每个任务只执行一次的代码后为 89.6%。用 Nsight Compute 对照 `COMPACT_PER_JOB_CODE` 和实际模板。这个样例不能直接代表 V4.1 的所有解码调用。`[A]`
+
+## 11. 接口速查卡与源码定位
+
+### 11.1 按输入选入口
+
+选择接口时，先分清输入来自连续张量还是分页缓存，再看下一层要 BF16 还是 FP8。表中 `b` 是批次大小，`s` 是查询行数，`h` 是查询头数，`k` 是索引宽度。普通稀疏接口的头维度是 512。`[A]`
+
+| Python 入口 | 主要输入 | 返回值 |
 | :--- | :--- | :--- |
-| **1. 构建失败：`Register spilling detected. Build failed!`** | [`setup.py#L161-L185`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/setup.py#L161-L185) 的 `check_kernel_reg_spill_in_artifact` 仅豁免 `_ZN7cutlass*`，自研核出现任意栈帧溢出即中断构建；常见诱因是 (a) 将 `scales_row` 等小数组用运行期下标索引导致落入 local memory，(b) 把公共调度逻辑放到 warpgroup `switch` 之外延长 live range（`head64/kernel.cuh#L98`），(c) 非对称 `warpgroup_reg_alloc` 预算失衡 `[A]`。 | 用 `cuobjdump --dump-resource-usage` 或编译日志定位具体模板实例与 `STACK`/`LOCAL` 字节数；确保数组使用 `alignas(16)` + 编译期常量偏移（参考 `dequant_utils.cuh#L78,L92`），核对 `WG*_REGS` 守恒 `4 × 128`；仅可在本地诊断时临时设置 `FLASH_MLA_SKIP_REG_SPILL_CHECK=1`，**禁止带 spill 上线**。 |
-| **2. 运行期 `CUDA error: misaligned address`（`tma_gather4`）** | [`core_attn/config.h#L150-L155`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/core_attn/config.h#L150-L155) 实测记录：尽管 PTX ISA 宣称 `16 B` 对齐即可，**Blackwell 硬件对 `tma_gather4` 目标 SMEM 地址实际强制要求 `128 B` 对齐**（仅 64 B 对齐会直接抛 misaligned address）`[A]`。 | 使用 `compute-sanitizer --tool memcheck` 捕获故障指令地址；检查新 KV 格式的 `static_assert(4 * RAW_TOKEN_SMEM_STRIDE % 128 == 0)`（`head64/config.h#L60`）以及 `RAW_KV_GROUP_BYTES` 是否向上圆整到 `128u` 倍数，且 `raw_quant` 缓冲区保持 `alignas(128)`。 |
-| **3. Decode 吞吐莫名偏低、I-Cache 命中率跌至 ~82%** | 在 `h128` Q-Norm 融合解码核中，若将每个 job 只跑一次的 O Epilogue 与 Q-Norm 平方和展开，指令体积几乎塞满 L1I，命中率从 **89.6% 跌至 82.7%**（[`core_attn/config.h#L164-L169`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/core_attn/config.h#L164-L169)）`[A]`。 | 用 Nsight Compute (`ncu`) 采集 `L1/I-Cache` 命中率及 `smsp__warps_issue_stalled_no_instruction`；确认 Decode 模板实例开启 `COMPACT_PER_JOB_CODE = IS_DECODE`（循环折叠 + 中间和回读 TMEM），仅在代码体积可控的 Prefill 实例保留展开路径。 |
-| **4. 启用 PDL 后偶发精度毛刺 / 读到脏 `o_accum`** | [`combine.cu#L88,L97`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/smxx/decode/combine/combine.cu#L88) 明确警示：**`__ldg`（只读缓存路径）与 PDL 不兼容**；若在 `cudaGridDependencySynchronize()` 之后误用 `__ldg` 或在 Decode 主核本身启用 PDL launch attribute（`head64/kernel.cuh#L734` 备注编译器 bug），可能提前读到主核写入前的陈旧 `o_accum` `[A]`。 | 检查 Combine 核内是否使用普通 `*(float4*)` 指针而非 `__ldg` 加载 `o_accum`；确认主核只调用 `cudaTriggerProgrammaticLaunchCompletion()` 而不设 PDL launch attr；同时排查是否跨步复用了过期的 `FlashMLASchedMeta`（`topk_length` 变更不报错但会漏算，`flash_mla_interface.py#L88-L93`）。 |
+| [flash_mla_with_kvcache](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/flash_mla/flash_mla_interface.py#L55-L122) | Q `[b,s,h,512]`，分页缓存，索引 `[b,s,k]` | BF16 输出同 Q 形状，LSE `[b,h,s]` |
+| [flash_mla_sparse_fwd](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/flash_mla/flash_mla_interface.py#L185-L220) | Q `[s,h,512]`，连续 BF16 KV `[n,1,512]`，索引 `[s,1,k]` | BF16 输出、最大分数和 LSE，后两者均为 `[s,h]` |
+| [融合 prefill](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/flash_mla/fused_norm_rope_attn_rope_cast.py#L52-L81) | 未旋转的 Q、连续 BF16 KV、位置和旋转表 | FP8 输出、scale、最大分数和 LSE |
+| [融合 decode](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/flash_mla/fused_norm_rope_attn_rope_cast.py#L111-L162) | 未旋转的 Q `[s,h,512]`、分页缓存、索引 `[s,k]` | FP8 输出、scale 和 LSE |
+| `flash_attn_varlen_func` | CUDA 稠密 Q/K 末维 128 或 192，V 末维 128 | 输出末维 128，另有反向接口 |
 
-### 10.2 3 阶段源码精读路线
+普通解码中，DeepInfer 的 [_pad_attention_heads](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/attention_backend.py#L6-L22) 会按需要给 Q 和 `attn_sink` 补头，调用后切回原始头数。128 头的 CUDA 分支复用 `fwd_for_small_topk/head128`，所以会在 `prefill` 目录下找到解码代码。`[A]`
 
-1. **阶段 1 · 调用链与格式契约（约 1 小时）**：依次通读 `flash_mla/__init__.py` → `csrc/api/api.cpp` → `csrc/cuda_kernels/kv_cache_format.h` → `csrc/api/sparse_decode.cpp`（重点看 `detect_kv_cache_format_for_headdim_512`、`is_valid_kv_format_pair` 与 `enable_split_kv` 门控），并对照 `tests/quant.py` 复算一次 FP8 `528 B` 与 FP4 `288 B` 编码。
-2. **阶段 2 · SM100 Decode 核心流水线（约 3 小时）**：先读 `sm100/helpers.h` 与 `sm100/dequant_utils.cuh`（对照 §7.3 的 bank-free 图手推 `dst_offset` XOR 映射），再读 `decode/sparse/head64/config.h`（核对 SMEM union 与 TMEM 切分），最后精读 `decode/sparse/head64/kernel.cuh` 的三个 warpgroup 分支及 `bar_*` 配对关系。
-3. **阶段 3 · 进阶融合、调度与跨平台（约 4 小时）**：读 `smxx/decode/get_decoding_sched_meta/get_decoding_sched_meta.cu` 与 `combine/combine.cu`（理解贪心 Split-KV + PDL），然后攻克 `fused_norm_rope_attn_rope_cast_fwd/core_attn/config.h`（CLC、`NUM_RAW_BARS=2`、`COMPACT_PER_JOB_CODE` 与 2-CTA Cluster 分工）及 `permute_q_b_proj` / `permute_wv_proj`，最后横向浏览 `ascend_kernels/prefill/sparse/` 理解 Ascend 950 映射差异。
+### 11.2 按问题找代码
 
----
+刚开始读时，先看 DeepInfer 的 `attention_backend.py`，确认走哪个接口。查 CUDA 用下表的 `head64` 或融合核配置。查 Ascend 950 则从 `kernel.h` 的模板字段顺着读到 `kernel_body.h`。
 
-## 11. 参考文献与跨章索引
+| 模块 | 文件与精确永久链接 | 关键符号 |
+| :--- | :--- | :--- |
+| KV 格式定义 | [`kv_cache_format.h#L7-L59`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/kv_cache_format.h#L7-L59) | `KVCacheFormat`, `KVCachePart`, `is_valid_kv_format_pair` |
+| 原生转换指令 | [`helpers.h#L42-L180`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/helpers.h#L42-L180) | `fp8x2_to_bf16x2_with_scale`, `fp4x8_to_bf16x2x4`, `ue8m0_to_bf16x2` |
+| 反量化器 | [`dequant_utils.cuh#L32-L114`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/dequant_utils.cuh#L32-L114) | `KVBlockDequantizer` |
+| TMA 映射工具 | [`kv_cache_utils.cuh#L11-L62`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/kv_cache_utils.cuh#L11-L62) | `for_each_kv_block`, `make_kv_quant_part_tensor_map` |
+| 解码公用子程 | [`common_subroutine.h#L74-L187`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/common_subroutine.h#L74-L187) | `retrieve_mask_and_reduce_p`, `rescale_O` |
+| `head64` 稀疏解码 | [`decode/sparse/head64/kernel.cuh#L45-L742`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L45-L742) | `flash_fwd_splitkv_mla_fp8_sparse_kernel_devfunc` |
+| `head64` 稀疏预填充 | [`prefill/sparse/fwd/head64/phase1.cuh#L70-L678`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fwd/head64/phase1.cuh#L70-L678) | `sparse_attn_fwd_kernel_devfunc` |
+| `head128` 2-CTA 核 | [`fwd_for_small_topk/head128/config.h#L19-L152`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fwd_for_small_topk/head128/config.h#L19-L152) | `KernelTemplate`, `TiledMMA_P`, `TiledMMA_O` |
+| 融合核配置 | [`core_attn/config.h#L86-L356`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/core_attn/config.h#L86-L356) | `WG0_REGS..WG3_REGS`, `tmem_cols`, `SharedMemoryPlan` |
+| 权重预排列 | [`permute_q_b_proj/kernel.cu#L23-L63`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/permute_q_b_proj/kernel.cu#L23-L63) / [`permute_wv_proj/kernel.cu#L33-L95`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/permute_wv_proj/kernel.cu#L33-L95) | `permute_q_b_proj_kernel`, `permute_wv_proj_kernel` |
+| 调度元数据 | [`get_decoding_sched_meta.cu#L26-L146`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/smxx/decode/get_decoding_sched_meta/get_decoding_sched_meta.cu#L26-L146) | `get_mla_metadata_kernel` |
+| Split-KV Combine | [`combine.cu#L43-L238`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/smxx/decode/combine/combine.cu#L43-L238) | `flash_fwd_mla_combine_kernel` |
+| DeepInfer 调用层 | [`attention_backend.py#L25-L139`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/attention_backend.py#L25-L139) | `prefill_attn_varlen_sparse`, `decode_mla_mqa_sparse` |
+| Ascend 模板入口 | [kernel.h](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel.h#L8-L34) | `Config`、`ParamT` |
+| Ascend 缓冲和分块 | [config.h](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/config.h#L30-L149) | `NUM_HEAD_SPLITS`、`UnifiedBufferMemoryPlan` |
+| Ascend 索引与搬运 | [kernel_body.h](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L1362-L1541) | `run_process_index`、`run_issue_kv_gather` |
+| Ascend 矩阵计算 | [kernel_body.h](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/ascend_kernels/prefill/sparse/kernel_body.h#L2392-L2410) | `run_qk_gemm`、`run_sv_gemm` |
 
-### 官方与源码参考文献
+### 11.3 扩展加载和目录结构
 
-1. `[A]` FlashMLA 主仓库（Commit `98cea9223f942d0dac14e19a7151da860207d169`）：https://github.com/deepseek-ai/FlashMLA/tree/98cea9223f942d0dac14e19a7151da860207d169
-2. `[A]` DeepInfer 主仓库（Commit `cdd32f0ce5827ccdb817745d961d27c5353ec61e`）：`attention_backend.py`、`v4_modules/attn.py`、`v4_modules/index_attn.py`、`tilelang_ops/cache_common.py`
-3. `[B]` FlashMLA README & 官方基准数据：[`README.md`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/README.md)
-4. `[B]` 历史 Hopper 架构技术报告（仓库保留）：
-   - [`docs/20250422-new-kernel-deep-dive.md`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/docs/20250422-new-kernel-deep-dive.md)（Seesaw 调度与算力/访存平衡推导）
-   - [`docs/20250929-hopper-fp8-sparse-deep-dive.md`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/docs/20250929-hopper-fp8-sparse-deep-dive.md)（旧版 656 B 格式、反量化瓶颈与 DSMEM Crossover）
-5. `[B]` Ascend 950 稀疏预填充技术报告：[`docs/20260930-ascend-prefill-deep-dive-zh.md`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/docs/20260930-ascend-prefill-deep-dive-zh.md)
+导入 `flash_mla` 时，[初始化文件](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/flash_mla/__init__.py#L15-L32) 调用 `torch.ops.load_library`。[api.cpp](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/api.cpp#L3-L14) 用 `STABLE_TORCH_LIBRARY` 注册算子。CUDA 构建包含 8 个算子，其中两个稠密接口仅在 CUDA 启用。构建目标使用 PyTorch 2.10+ 的稳定 ABI 和 CPython 3.10+ 的有限 API。`[A]`
 
-### 跨章索引
+CUDA 编译目标为 `sm_100a` 和 `sm_103a`，`NVCC_THREADS` 默认为 32。Ascend 使用 `bisheng`，`ASCEND_NPU_ARCH` 默认是 `dav-3510`。[实例化列表](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/setup.py#L26-L94) 中有 2 种头数、3 种模式与格式组合、2 种 sink 设置和 3 种融合设置，得到 36 个 `.asc` 文件。[Ascend 构建](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/setup.py#L248-L285) `[A]`
 
-- 前置架构全景：[第 01 章 DeepSeek 模型架构](./01_DeepSeek模型架构.md)
-- 算法与双缓存来源：[第 02 章 CED 与 Attention](./02_CED与Attention.md)（压缩 KV、SWA、MQA Indexer 数学定义）
-- MoE 计算协同：[第 03 章 MoE 与专家路由](./03_MoE与专家路由.md)
-- 记忆与残差组件：[第 04 章 Engram 与 mHC](./04_Engram与mHC.md)
-- 推测解码调用特征：[第 05 章 DSpark 推测解码](./05_DSpark推测解码.md)（`s_q > 1` 验证步与 `DFlashAttention` 复用关系）
-- 后续配套算子库：DeepGEMM（承接 `out_fp8` / `out_sf` 的 `fp8_einsum` 与 Indexer 打分）、DeepSelect（生成 `indices`）、DeepEP（EP 通信重叠）（见仓库索引与后续章节）。
+```text
+repos/FlashMLA/
+├── setup.py                          # 构建脚本：自动探测 CUDA/ASCEND，SM100a/103a + Zero Register Spill 检查
+├── flash_mla/                        # Python 封装层
+│   ├── __init__.py                   # 加载 _build_info.py 与 .so/.npu，触发 STABLE_TORCH_LIBRARY 注册
+│   ├── flash_mla_interface.py        # get_mla_metadata, flash_mla_with_kvcache, flash_mla_sparse_fwd, flash_attn_varlen_*
+│   └── fused_norm_rope_attn_rope_cast.py  # prefill, decode, permute_q_b_proj, permute_wv_proj
+├── csrc/
+│   ├── params.h                      # ModelType, SparseAttnFwdMode, DecodingSchedMeta, SparseAttn*Params
+│   ├── api/                          # PyTorch Stable ABI 绑定与特征分发器
+│   │   ├── api.cpp                   # STABLE_TORCH_LIBRARY(flash_mla, m) 算子签名注册
+│   │   ├── common.h                  # Arch, DISPATCH_*, detect_kv_cache_format_for_headdim_512, ImplBase
+│   │   ├── sparse_decode.cpp         # SparseDecode_Sm100_Head64/Head128_Impl 与 split-KV 决策
+│   │   ├── sparse_prefill.cpp        # SparseFwd_Sm100_Head64/Head128_Small_TopK_Impl
+│   │   ├── fused_norm_rope_attn_rope_cast_fwd.cpp  # 融合核 prefill/decode 参数校验与 SF 分配
+│   │   └── dense_fwd.cpp / dense_bwd.cpp           # CUTLASS Dense FMHA 入口
+│   ├── cuda_kernels/
+│   │   ├── defines.h                 # bf16, fp8_e4m3, transac_bar_t, NamedBarrier 别名
+│   │   ├── kv_cache_format.h         # KVCacheFormat<MT>, KVCachePart<F, NUM_CTAS, CTA>, KVFormatPair
+│   │   ├── smxx/decode/
+│   │   │   ├── get_decoding_sched_meta/get_decoding_sched_meta.cu  # 单 Warp 贪心 Split-KV 调度核
+│   │   │   └── combine/combine.cu    # PDL Split-KV 归约核
+│   │   └── sm100/
+│   │       ├── helpers.h             # 原生 cvt.rn.bf16x2.* 与 CUDA 13.1 回退
+│   │       ├── dequant_utils.cuh     # KVBlockDequantizer 无 Bank Conflict 反量化器
+│   │       ├── kv_cache_utils.cuh    # for_each_kv_block, make_kv_quant_part_tensor_map
+│   │       ├── common_subroutine.h   # load_indices_and_generate_mask, retrieve_mask_and_reduce_p, rescale_O
+│   │       ├── decode/sparse/head64/ # h_q=64 稀疏解码核 (config.h, kernel.cuh, instantiations/v41*.cu)
+│   │       ├── prefill/sparse/
+│   │       │   ├── fwd/head64/       # h_q=64 CLC 持久化稀疏预填充核
+│   │       │   ├── fwd_for_small_topk/head128/  # h_q=128 2-CTA Cluster 核 (兼管 decode & prefill!)
+│   │       │   └── fused_norm_rope_attn_rope_cast_fwd/
+│   │       │       ├── core_attn/    # 融合核心核 (config.h, kernel.cuh, 12 个实例化 .cu)
+│   │       │       ├── permute_q_b_proj/kernel.cu
+│   │       │       └── permute_wv_proj/kernel.cu
+│   │       └── prefill/dense/        # CUTLASS SM100 Dense FMHA fwd/bwd
+│   ├── ascend_kernels/prefill/sparse/ # Ascend 950，预填充与解码共 36 个 .asc 实例
+│   └── 3rdparty/kerutils/            # 自研底层封装 (tma_gather4, utcmma_ts/ss, CLC query, TMEM load/store)
+├── docs/                             # 历史 Hopper 文档 (20250422 / 20250929) 与 Ascend 文档 (20260930)
+└── tests/                            # quant.py, test-sparse-*.py, test-fused-*.py, test_fmha_sm100.py
+```
+
+### 11.4 版本与参考资料
+
+本章按 [FlashMLA 98cea922](https://github.com/deepseek-ai/FlashMLA/tree/98cea9223f942d0dac14e19a7151da860207d169) 和 [DeepInfer cdd32f0c](https://github.com/deepseek-ai/DeepInfer/tree/cdd32f0ce5827ccdb817745d961d27c5353ec61e) 两份源码说明。`[A]` 表示源码，`[B]` 表示官方报告，`[C]` 表示第三方材料，`[D]` 表示工程推算，`[U]` 表示目前缺少公开数据。
+
+- **Ascend 950。** [官方中文报告](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/docs/20260930-ascend-prefill-deep-dive-zh.md) 解释了为什么采用 1C2V、如何分配片上空间以及怎样安排流水线。第 5、6 节对解码和融合细节的说明以本章版本的源码为准。
+- **版本差异。** [2026 年 9 月的变更说明](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/README.md#L25-L27) 记录了 Hopper SM90 和 V3、V3.2、V4.0 支持的移除。要读旧格式，可切到 [ba89a346](https://github.com/deepseek-ai/FlashMLA/tree/ba89a3466e9470ad08ab39738d4e7bb66989e1e7)。
+- **旧版 Hopper。** [Seesaw 调度](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/docs/20250422-new-kernel-deep-dive.md) 和 [FP8 稀疏解码](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/docs/20250929-hopper-fp8-sparse-deep-dive.md) 讨论旧版 WGMMA 和寄存器压力。旧版一行 656 B，包括 512 B FP8、128 B BF16 旋转分量和 16 B scale。
+
+### 11.5 跨章索引
+
+- 要回看窗口和压缩历史的来源，读[第 2 章 CED 与 Attention](./02_CED与Attention.md)和[第 12 章 KV Cache](./12_KVCache与存储系统.md)。
+- 要跟一次请求的上下游，读[第 5 章推测解码](./05_DSpark推测解码.md)、[第 7 章 DeepGEMM](./07_DeepGEMM源码.md)和[第 11 章 DeepInfer](./11_DeepInfer推理引擎.md)。
+- 要核对硬件指令和测量范围，读[第 13 章 GPU 硬件](./13_GPU硬件执行原理.md)和[第 15 章性能分析](./15_性能分析与Benchmark.md)。
