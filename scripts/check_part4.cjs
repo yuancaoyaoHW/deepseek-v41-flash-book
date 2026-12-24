@@ -124,7 +124,7 @@ async function verify(browser, width, theme) {
     }
     if (id==="17") {
       const finder=widget("reference-finder");
-      assert.equal(await page.locator("table.source-list tbody tr").count(),238);
+      assert.equal(await page.locator("table.source-list tbody tr").count(),250);
       await finder.locator("select").selectOption("DeepInfer");
       await finder.locator("input").fill("benchmark.py");
       await finder.locator("button").first().click();

@@ -11,11 +11,11 @@
 
 ### 1.1 本附录定位与四种使用姿势
 
-正文（[00](./00_总览与技术地图.md)–[19](./19_训练架构与异步后训练基础设施.md)）系统拆解了 DeepSeek-V4.1-Flash 从模型数学恒等式、PTX / RDMA / 3FS 存储到协议层、多模态零拷贝、约束解码与异步后训练的全栈设计；本附录将其浓缩为**可直接带入工位与评审会**的工程作战包：
+正文（[00](./00_总览与技术地图.md)–[19E](./19E_训推一致性与数值验收.md)）系统拆解了 DeepSeek-V4.1-Flash 从模型数学恒等式、PTX / RDMA / 3FS 存储到协议层、多模态共享内存与异步搬运、约束解码与异步后训练的全栈设计；本附录将其浓缩为**可直接带入工位与评审会**的工程作战包：
 
 1. **新人入职 / 源码突击**：按 §2 的 **7 天冲刺 + 30 天深入 Checklist** 切入本角色最核心的代码路径，避免迷失在 21 个仓库与数十万行源码中。
 2. **线上调优 / 故障排查**：在 §3 **全量 62 个 `DEEPINFER_*` 环境变量全景速查表**中一键查清默认值、类型、生效边界与硬约束（含 0 遗漏校验与 5 处 `BATCH_INVARIANT` 生效点）。
-3. **架构评审 / 面试自测**：用 §4 **18 道硬核 AI Infra 推演题**（从 `890 B/tok` 块对齐、SM100 vs 950DT Ridge Point 一路推到 `ImageTokenSpec` 零拷贝、`Sinkhorn-Balanced`、`DualPipeV`、`1–100` 指数惩罚与异步 RL 批不变性）检验是否真正吃透“数字背后的源码根因”。
+3. **架构评审 / 面试自测**：用 §4 **18 道硬核 AI Infra 推演题**（从 `890 B/tok` 块对齐、SM100 vs 950DT Ridge Point 一路推到 `ImageTokenSpec` 图像展开、`Sinkhorn-Balanced`、`DualPipeV`、`1–100` 指数惩罚与异步 RL 批不变性）检验是否真正吃透“数字背后的源码根因”。
 4. **上线前红线门禁**：发布前逐条核对 §3.1 生产硬约束与 §5 上线检查表，重点拦截 `ZERO_OVERHEAD_SCHEDULING` 生效值与预期不符、`KEEP_TOKENS` 越界、`MTP_VARLEN` 破坏确定性采样与 `XGrammar` 无界缓存 DoS 等高发事故。
 
 ### 1.2 全角色学习路径总图（Mermaid）
@@ -63,7 +63,7 @@ flowchart TB
 | **系统篇** | [11_DeepInfer推理引擎.md](./11_DeepInfer推理引擎.md) · [12_KVCache与存储系统.md](./12_KVCache与存储系统.md) · [12B 3FS 分布式存储系统](./12B_3FS分布式存储系统.md) | ZOS、三段 CUDA Graph、块分配器、`890 B/tok`、3FS `vnext` 纠删码 | **角色 A / C** |
 | **系统篇** | [13_GPU硬件执行原理.md](./13_GPU硬件执行原理.md) · [14_分布式推理与通信.md](./14_分布式推理与通信.md) | 整步关键路径、SM100 资源与同步、EP64 拓扑与慢卡定位 | **角色 B / C** |
 | **收口篇** | [15 性能分析方法](./15_性能分析与Benchmark.md) · [15B 基准测试与复现](./15B_基准测试与复现.md) · [15C 容量规划与部署优化](./15C_容量规划与部署优化.md) · [16_技术演进与横向比较.md](./16_技术演进与横向比较.md) · [17_源码索引与参考资料.md](./17_源码索引与参考资料.md) | SM100 vs 950DT Roofline、`P:D` 配比、V3→V4.1 演进、21 仓总索引 | 全员必读 |
-| **协议与训练** | [18_协议层多模态与约束解码全链路.md](./18_协议层多模态与约束解码全链路.md) · [19_训练架构与异步后训练基础设施.md](./19_训练架构与异步后训练基础设施.md) | `deepseek-recipe`、8 GiB 共享池、XGrammar、三优化器、DSec、1–100 控长、OPD | 全员进阶 |
+| **协议与训练** | [18](./18_协议层多模态与约束解码全链路.md) · [19B](./19B_分布式训练基础设施.md) · [19D](./19D_异步后训练与多教师OPD.md) · [19E](./19E_训推一致性与数值验收.md) | 工具与视觉请求、流水线、分段重放和同状态对照 | 全员进阶 |
 
 ---
 
@@ -91,7 +91,7 @@ flowchart TB
 - [ ] **Week 2 — 结构化输出与事件同步竞态**：精读 [target_sampling_cuda_graph_runner.py#L50-L138](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/worker/target_sampling_cuda_graph_runner.py#L50-L138)，解释 `self.replay_done.record()` 为何必须在 `with torch.cuda.graph(...)` 之外执行。
 - [ ] **Week 3 — DSpark 草稿图与动态验证**：精读 [dflash_cuda_graph_runner.py#L45-L99](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/worker/dflash_cuda_graph_runner.py#L45-L99) 与 [mtp_varlen.hpp#L24-L220](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/csrc/engine/mtp_varlen.hpp#L24-L220)（`SamplerRuntimeEstimator`、`ForwardRuntimeEstimator` 中位数跟踪与 `MTPVarlen::schedule`），对应 [./05_DSpark推测解码.md](./05_DSpark推测解码.md)。
 - [ ] **Week 3 — YoCo 截断与 Bounded Replay**：精读 [input_metadata/yoco.py#L70-L160](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/input_metadata/yoco.py#L70-L160) 与 [v4_modules/yoco.py#L14-L80](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/yoco.py#L14-L80)，对应 [./02_CED与Attention.md](./02_CED与Attention.md)。
-- [ ] **Week 4 — 全链路确定性与回归门禁**：逐一审阅 `DEEPINFER_BATCH_INVARIANT` 的 5 处生效代码（见 §3.1），理解为何 `DEEPINFER_BATCH_INVARIANT=1` 必须配 `DEEPINFER_ENABLE_MTP_VARLEN=0`。
+- [ ] **Week 4 — 全链路确定性与回归门禁**：逐一审阅 `DEEPINFER_BATCH_INVARIANT` 的 5 处生效代码（见 §3.1），核对确定性采样的三项设置和跨端误差。
 
 #### 角色 A 源码锚点速查表
 
@@ -267,21 +267,21 @@ flowchart TB
 | `DEEPINFER_GC_INTERVAL_STEP` | `int` | `1000` | [environ.py#L204](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L204) | Python `gc.collect()` 周期步数；过高涨内存，过低引入 STW 抖动。 |
 | `DEEPINFER_YOCO_PREFILL_TRUNCATION_MODE` | `choice` | `"off"` | [environ.py#L207](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L207) | 可选 `("off","mask","compact")`；`mask` 保留全部 query 仅收窄 SWA 可见域；`compact` 真正裁剪截断区 query 以省 Decoder 算力。 |
 | `DEEPINFER_YOCO_PREFILL_KEEP_TOKENS` | `int` | `0` | [environ.py#L210](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L210) | **硬约束**：启用截断时必须显式设置且满足 `>= window_size + DEEPINFER_MAX_BACKTRACKING_TOKENS`（L212-L213；生产推荐 `140`）。 |
-| `DEEPINFER_BATCH_INVARIANT` | `bool` | `False` | [environ.py#L216](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L216) | 批无关确定性开关（5 处生效点详见 §3.6）；开启后需同步置 `DEEPINFER_ENABLE_MTP_VARLEN=0`。 |
+| `DEEPINFER_BATCH_INVARIANT` | `bool` | `False` | [environ.py#L216](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L216) | 批无关确定性开关（5 处生效点详见 §3.6）；复现采样需另设 `DEEPINFER_ENABLE_MTP_VARLEN=0` 和固定 `seq_seed`。 |
 | `DEEPINFER_DISABLE_SYNC_GUARD` | `bool` | `False` | [environ.py#L217](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L217) | Debug 专用：关闭前向/采样发射期的 `forbid_cuda_sync` 守卫（禁用后会隐藏隐式 CPU-GPU 同步）。 |
 | `DEEPINFER_PROFILE_TORCH_CUDA_MEMORY` | `str \| None` | `None` | [environ.py#L219](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L219) | 指定输出路径时记录 PyTorch CUDA allocator 显存快照（排查 OOM/碎片）。 |
 | `DEEPINFER_ENABLE_MEMORY_TRACING` | `bool` | `False` | [environ.py#L220](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L220) | 启用细粒度显存分配追踪，有一定运行时开销。 |
 | `DEEPINFER_PROFILE_HTTP_ENABLE` | `bool` | `False` | [environ.py#L221](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L221) | 启动进程内 HTTP Profile 触发端点，支持线上按需抓 trace。 |
 | `DEEPINFER_PROFILE_HTTP_PORT_BASE` | `int` | `6070` | [environ.py#L222](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L222) | HTTP Profile 服务起始端口（通常按 local rank 递增）。 |
 | `DEEPINFER_TORCH_PROFILER_DIR` | `str` | `"/tmp"` | [environ.py#L223](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L223) | `torch.profiler` trace 文件落盘目录。 |
-| `DEEPINFER_USE_MULTIMODAL_POOL` | `bool` | `False` | [environ.py#L226](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L226) | 启用独立多模态共享内存/特征缓冲池（VLM 图像输入解耦）。 |
+| `DEEPINFER_USE_MULTIMODAL_POOL` | `bool` | NORMAL、PROMPT 开，COMPLETION 关 | [environ.py#L226](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L226) | 描述符默认为 False，首次创建 EngineArgs 时按引擎类型设置，已有环境值优先。参见[18B](./18B_多模态推理与视觉服务.md)。 |
 | `DEEPINFER_MULTIMODAL_POOL_SIZE_GB` | `int` | `8` | [environ.py#L227](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L227) | 多模态缓冲池容量（GiB）。 |
 | `DEEPINFER_MULTI_MODAL_BUFFER_SIZE` | `int` | `512` | [environ.py#L228](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L228) | 多模态队列槽位上限（默认 512 项）。 |
 | `DEEPINFER_MULTI_MODAL_WORKER_TIMEOUT` | `float` | `1800.0` | [environ.py#L229](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L229) | 多模态预处理/编码 Worker 超时（秒，默认 30 分钟）。 |
 
 ### 3.6 `DEEPINFER_BATCH_INVARIANT` 五处生效点与跨变量硬约束 `[A]`
 
-开启 `DEEPINFER_BATCH_INVARIANT=1` 并非单点开关，而是在以下 **5 处执行点**协同关闭非确定性融合与归约路径：
+下面列出五处关键条件。融合入口、注意力参数与 EP 归约需要分别核对，详见[第 19E 章](./19E_训推一致性与数值验收.md)。
 
 | # | 生效点源码位置 | 具体行为 |
 | :-: | :--- | :--- |
@@ -546,126 +546,85 @@ flowchart TB
 
 ---
 
-### Q13. 估算 `SharedTorchMemoryPool (8 GiB)` 多图帧容量与 `XGrammar` `16,160 B/row` 位图开销
+### Q13. 一张方图和三个草稿，应该预留多少空间
 
-**题目**：给定 `deepseek-recipe` 的 `ImageTokenSpec`（`patch_size=14`、`downsample_ratio=3`、单图 `max_token_count=1024`）及 V4.1-Flash 词表 `vocab_size=129,280`，求单帧正方形最大像素边长、裸 RGB uint8 字节数、`8 GiB` 共享内存池约可并发驻留的帧数；再算 `XGrammar` 每行位图字节数及其相对 FP32 logits 的比例，并说明如何防 `CVE-2025-32381` DoS。
+一张 1344 × 1344 图片，patch 为 14，每轴下采样 3 倍，最多 1,024 个位置。估计最终位置数和裸 RGB 容量。若词表为 129,280，验证三个草稿要多少位图空间？
 
 <details>
-<summary>点击查看完整推导与源码锚点</summary>
+<summary>查看几何与内存的两种分母</summary>
 
-- **跨章与源码锚点**：[./18_协议层多模态与约束解码全链路.md](./18_协议层多模态与约束解码全链路.md) §1.5 · [`token_spec.rs#L50-L92`](https://github.com/deepseek-ai/deepseek-recipe/blob/935817c66f5d6e64838f419692545f06787e485f/deepseek-recipe-core/src/multimodal/token_spec.rs#L50-L92) · [`compiler.py#L17-L29`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/structure_output/compiler.py#L17-L29) `[A][C][D]`。
-- **数学推导**：
-  1. **单图视觉网格上限**：$1024$ token 若取正方形为 $32 \times 32$ 合并后 token，按 `downsample_ratio=3` 还原为 $96 \times 96$ patch；按 `patch_size=14` 计得 $96 \times 14 = 1344$（考虑到 1D/边界对齐取 `31×31` 网格 → $31 \times 3 \times 14 = \mathbf{1,302\times 1,302\ \text{px}}$，对齐单图模板）。
-  2. **裸 RGB 帧大小与 8 GiB 池容量**：
-     $$1302 \times 1302 \times 3\ \text{B} = 5,085,612\ \text{B} \approx 4.85\ \text{MiB/帧}$$
-     $$\frac{8 \times 1024\ \text{MiB}}{4.85\ \text{MiB/帧}} \approx \mathbf{1,689\ \text{帧（工程约 1,680 帧，含元信息对齐）}}$$
-  3. **`XGrammar` 位图字节与占比**：
-     $$\left\lceil \frac{129,280}{32} \right\rceil \times 4\ \text{B} = 4,040 \times 4 = \mathbf{16,160\ \text{B/row}}$$
-     相对 FP32 logits（$129,280 \times 4 = 517,120\ \text{B/row}$）占比仅为 $\frac{1}{32} = \mathbf{3.125\%}$ `[D]`。
-- **工程结论**：`SharedTorchMemoryPool` 传句柄而非裸张量消除 Pickle/IPC 拷贝；线上启用 XGrammar 缓存时必须设 `DEEPINFER_XGRAMMAR_CACHE_LIMIT_BYTES` 正数上限（并保留 `DEEPINFER_XGRAMMAR_DISABLE_CACHE` 作为 kill switch）防止异构 Schema 打爆内存（`CVE-2025-32381`）`[A][C]`。
+合并后 32 × 32 个内容位置还需 32 个换行和两个边界，合计 1,058，超过预算。方图取 31 × 31，画布 1302 × 1302，共 994 个位置。铺满画布时 RGB 约 4.85 MiB。8 GiB 池若只放这种图，按 64 字节对齐，字节容量上界为 1,689 张。实际还有其他张量、元数据、并发搬运和碎片。见[第 18B 章](./18B_多模态推理与视觉服务.md)。
+
+每行位图需要 `129280 / 32 × 4 = 16,160 B`，是等宽 FP32 logits 的 3.125%。三个草稿最多占四行，即 64,640 B。若第二个草稿违反语法，只启用前两行，已分配容量不变。见[第 18C 章](./18C_结构化输出与约束解码.md)。
 
 </details>
 
 ---
 
-### Q14. 对比 SM100 CUDA 与 Ascend 950DT 在 `TileKernels` 算子实现及 `DeepEP` 栈上的双端范式差异
+### Q14. 设备端有旧位图，为什么不会污染新请求
 
-**题目**：以 `apply_token_bitmask_tl` 与 `engram_sinkhorn` 为例，从访存模型、流水原语与分支控制三方面对比 `SM100 CUDA` vs `Ascend 950DT` 实现策略，并解释为何 `DeepEP` 与 `DeepEP-Ascend` 在底层通信底座上分化。
+上一轮第 2 行有约束，新一轮这一行无约束。清零每个词表字会不会更安全？如果设备还在读，什么时候可以重写？
 
 <details>
-<summary>点击查看完整推导与源码锚点</summary>
+<summary>查看两端共同的语义和各自的实现</summary>
 
-- **跨章与源码锚点**：[./09_TileLang与TileKernels.md](./09_TileLang与TileKernels.md) · [./14_分布式推理与通信.md](./14_分布式推理与通信.md) · [./18_协议层多模态与约束解码全链路.md](./18_协议层多模态与约束解码全链路.md) · [`engram_sinkhorn_asc.py#L7-L86`](https://github.com/deepseek-ai/TileKernels/blob/370fc7fcc09a6f7ea04679ee65c9a9f3b50f4a18/tile_kernels/engram/engram_sinkhorn_asc.py#L7-L86) `[A][B]`。
-- **双端范式对照**：
-  1. **CUDA（SIMT + 稀疏条件写）**：高并发线程束配合 `T.pdl_sync()` 与上游 kernel 重叠；在 `apply_token_bitmask_tl` 中采用 `if (word & bit) == 0: logits = -inf` 稀疏写，宽松约束下合法 token **零 HBM 写回**以压低写带宽；同时在 `engram_sinkhorn` 实测发现 `use_pdl=True` 反而慢 `≥2 μs`，故显式关掉 `[A]`。
-  2. **Ascend 950DT（显式 UB 流水 + 无分支 SIMD）**：采用 `T.Persistent` + 多级 UB 缓冲（`4-stage` / `7-stage`）隐藏 GM DMA 延迟，配合 `with T.SimdVF():` 64-lane 向量指令做无分支 `vsel(vals, -inf, allowed)` 整块写回，最大化跑满 Vector Core 吞吐 `[A]`。
-  3. **通信双栈**：NVIDIA 侧 `DeepEP V2.6` 依托 NCCL `≥ 2.32.3` GIN `GDAKI` 支持单边 RDMA GET（Engram 放 Host DRAM）；Ascend 侧 `DeepEP-Ascend` 基于 UB/HCOMM，且 `DEEPINFER_ENGRAM_FORCE_GPU_STORAGE` 在 `ascend` 平台被强制置 `True` `[A]`。
-- **工程结论**：跨平台算子库切忌「一行 IR 盲目通吃」，必须在统一 Python 分发契约下按硬件微架构分别设计稀疏条件写 vs 无分支 UB 向量流水 `[A]`。
+[缓冲区](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/structure_output/mask.py#L46-L71) 等待上次读取结束，清除行控制，仅重填活跃行。设备跳过关闭的行，因此旧字可以保留。把整行位图清零却继续启用，反而表示所有候选都被禁用。
+
+[CUDA](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/structure_output.py#L32-L43) 只写被禁止的有效列。[Ascend](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/asc/structure_output.py#L37-L78) 通过分块流水和向量选择回写结果。两端都要先看行开关，性能另测。跨平台通信见[第 14 章](./14_分布式推理与通信.md)，掩码和采样见[第 18C 章](./18C_结构化输出与约束解码.md)。
 
 </details>
 
 ---
 
-### Q15. 定量推导 `Sinkhorn-Balanced`（Algorithm 1）为 `196.61B` Engram 表节省的优化器显存，并说明 Head-wise Muon 动机
+### Q15. Engram 去掉一个矩状态，单卡就能省 732 GiB 吗
 
-**题目**：给定 Engram 总参数 `196,613,849,600`，对比标准 FP32 AdamW（维护 FP32 `m_t` 与 `v_t`）与 Sinkhorn-Balanced Momentum（无 `v_t`，动量可存 BF16）的优化器状态显存差异；并说明为何 Attention 的 Query/Key 权重采用 **Head-wise Muon** 而非全局 Muon。
+假设两张表共有 196,613,849,600 个元素，FP32 状态平均切成 64 份。比较同精度单动量和双矩状态，并估算改为 BF16 动量的影响。
 
 <details>
-<summary>点击查看完整推导与源码锚点</summary>
+<summary>查看常驻容量与临时工作区</summary>
 
-- **跨章与源码锚点**：[./19_训练架构与异步后训练基础设施.md](./19_训练架构与异步后训练基础设施.md) §3.1 & §4.1 & §6.1 · [`engram_sinkhorn_cuda.py#L71-L143`](https://github.com/deepseek-ai/TileKernels/blob/370fc7fcc09a6f7ea04679ee65c9a9f3b50f4a18/tile_kernels/engram/engram_sinkhorn_cuda.py#L71-L143) `[A][B][D]`。
-- **数学推导**：
-  1. **标准 AdamW 优化器状态**：
-     - FP32 `m_t`：$196.61\text{B} \times 4\ \text{B} \approx 732.45\ \text{GiB}$；
-     - FP32 `v_t`：$196.61\text{B} \times 4\ \text{B} \approx \mathbf{732.45\ \text{GiB}}$；
-     - 合计 **`1,464.90 GiB`**（还不计主权重副本）。
-  2. **Sinkhorn-Balanced Momentum**：
-     - **彻底省去二阶矩 `v_t`（立省 `732.45 GiB`）**；若 `M_t` 以 BF16 存储，仅占 **`366.22 GiB`**，相对 FP32 AdamW 优化器状态骤降 **75%**；
-     - 工程上 `engram_sinkhorn_step_kernel_cuda` 仅维护一维 `row_scale` 与 `col_scale` 向量并把行归一化与 per-CTA 列平方和融合为一趟访存，免去 `K=11` 次全矩阵写回；通过固定形状 `col_sumsq_partial[pid, :]` 替代 `atomicAdd` 保证确定性 `[A][B]`。
-  3. **Head-wise Muon 动机**：不同注意力头（如局部 SWA 头 vs 全局检索头）梯度尺度与奇异值谱高度异构；若把整个 Q/K 投影拼成单一矩阵做 Muon 正交化，主头会支配预条件器方向，按 head 独立预条件化才能保护小头更新 `[B]`。
+一份稠密 FP32 状态合计约 732.44 GiB，64 等份每份约 11.44 GiB。两份 FP32 改为一份 FP32 节省 50%，改为一份 BF16 节省 75%。[动量入口](https://github.com/deepseek-ai/TileKernels/blob/370fc7fcc09a6f7ea04679ee65c9a9f3b50f4a18/tile_kernels/engram/engram_sinkhorn_kernel.py#L13-L67) 还会产生 FP32 临时输入。要判断峰值，继续查更新分块与张量寿命。见[第 19 章](./19_训练架构与异步后训练基础设施.md)。
 
 </details>
 
 ---
 
-### Q16. 推导 `DualPipe` vs `DualPipeV` 气泡公式，并解释 CSA2 Shadow Indexers 跨阶段梯度聚合
+### Q16. 八个逻辑阶段，七条微批能启动吗
 
-**题目**：给定偶数流水阶段数 $PP = 8$、前向 chunk 耗时 $F$、完整反向耗时 $B$、权重反向耗时 $W$、重叠组合 chunk 耗时 $F\&B$，比较 `1F1B`、`ZB1P`、`DualPipe` 与 `DualPipeV` 的气泡、参数倍数、激活倍数与所需设备数；当 CSA2 的源层（`L20`）与消费层（`L24/28/32/36`）跨 PP stage 时，训练引擎如何保持梯度与语义无损？
+DualPipeV 用四个 rank 执行八个阶段。R3 的两个模块怎样交接？共享参数的两份梯度分别是 2 和 3，应该合并成多少？
 
 <details>
-<summary>点击查看完整推导与源码锚点</summary>
+<summary>查看调度限制与梯度汇合</summary>
 
-- **跨章与源码锚点**：[./19_训练架构与异步后训练基础设施.md](./19_训练架构与异步后训练基础设施.md) §3.3 & §6.2 · [`DualPipe/README.md#L24-L36`](https://github.com/deepseek-ai/DualPipe/blob/030ce4325f4ebeb437da4ebc6d00a70469dd58ae/README.md#L24-L36) · [`dualpipev.py#L288-L345`](https://github.com/deepseek-ai/DualPipe/blob/030ce4325f4ebeb437da4ebc6d00a70469dd58ae/dualpipe/dualpipev.py#L288-L345) `[A][B]`。
-- **定量对比（$PP=8$ 代入）**：
-  - `1F1B`：气泡 $7(F+B)$，参数 `1×`，激活 $8$，设备 `8`；
-  - `ZB1P`：气泡 $7(F+B-2W)$，参数 `1×`，激活 $8$，设备 `8`；
-  - `DualPipe`：气泡 $\mathbf{3(F\&B+B-3W)}$，参数 `2×`，激活 $9$，设备 `8`；
-  - `DualPipeV`（切半 V 型）：气泡同为 $\mathbf{3(F\&B+B-3W)}$，参数 `2×`，激活 $9$，但仅需 **`4` 台设备（$PP/2$）** `[A]`。
-- **CSA2 跨阶段训练三件套**（Tech Report `§3.1.2`）：
-  1. **Shadow Indexers**：每个参与共享的 PP stage 持有轻量可执行副本，**单一逻辑 owner** 负责优化与 checkpointing，副本间通过参数同步与梯度聚合维持一致；
-  2. **Pipeline Payload Extensions**：把共享的 Main KV、Indexer K 与稀疏路由索引挂进既有 P2P 通道并按 CP 一致分片；
-  3. **Micro-batch 级共享状态生命期**：跨前向、重计算与反向追踪状态，直到最后消费层结束立刻释放 `[B]`。
+[step](https://github.com/deepseek-ai/DualPipe/blob/030ce4325f4ebeb437da4ebc6d00a70469dd58ae/dualpipe/dualpipev.py#L316-L345) 要求微批数至少为 rank 数的两倍，即 8。R3 的 S3 输出在本地交给 S4，反向显式把输入梯度交还。若两份贡献来自同一损失的两个消费者，已经使用同一分母，owner 收到的是 5。数据副本的平均与这次合并是两件事。参见[第 19B 章](./19B_分布式训练基础设施.md) 的十微批回放。
 
 </details>
 
 ---
 
-### Q17. 从 `Appendix C` Eqs. 9–17 严格推导 `1–100` 可控推理强度的仿射最优长度律
+### Q17. 训练 effort 每升一档，系数乘多少
 
-**题目**：给定奖励惩罚 $r_{\text{len}}(\ell, b) = -\min(C_{\max},\, k(b)\ell/L_{\text{norm}})$，其中 $k(b)=k_0 \exp(-(b-b_{\min})/\tau)$。在未触发截断 $C_{\max}$ 且题目 $x$ 的边际解题概率增益局部满足 $p'_x(\ell) \approx a_x e^{-\ell/s_x}$ 的假设下，推导最优推理长度 $\ell^*_x(b)$ 对努力度 $b$ 的函数关系，并说明为何不采用线性衰减惩罚 $k(b)$。
+取教学档位 25、50、75、100，令 λ 为 1。比较两档相差 25 时的扣分系数。为什么同一道题的高低档回答不直接比奖励？
 
 <details>
-<summary>点击查看完整推导与源码锚点</summary>
+<summary>查看式 8–10 的变量含义</summary>
 
-- **跨章与源码锚点**：[./19_训练架构与异步后训练基础设施.md](./19_训练架构与异步后训练基础设施.md) §4.4 · [`dsv41.rs#L21-L30`](https://github.com/deepseek-ai/deepseek-recipe/blob/935817c66f5d6e64838f419692545f06787e485f/deepseek-recipe-encoding/src/v4/dsv41.rs#L21-L30) `[A][B]`。
-- **数学推导**：
-  1. 最大化期望回报 $J_x(\ell, b) = p_x(\ell) - k(b)\frac{\ell}{L_{\text{norm}}}$，求导得一阶最优性条件：
-     $$p'_x(\ell^*) = \frac{k(b)}{L_{\text{norm}}} = \frac{k_0}{L_{\text{norm}}} \exp\!\left(-\frac{b - b_{\min}}{\tau}\right)$$
-  2. 代入局部指数边际收益 $p'_x(\ell^*) \approx a_x e^{-\ell^*/s_x}$ 并两边取自然对数：
-     $$-\frac{\ell^*}{s_x} + \log a_x = \log\frac{k_0}{L_{\text{norm}}} - \frac{b - b_{\min}}{\tau}$$
-  3. 整理得**仿射最优推理长度**：
-     $$\ell^*_x(b) \approx s_x \log(a_x L_{\text{norm}}) - s_x \log k_0 + \frac{s_x}{\tau}(b - b_{\min})$$
-     故 $\ell^*_x(b_2) - \ell^*_x(b_1) \approx \frac{s_x}{\tau}(b_2 - b_1)$ `[B]`。
-- **工程结论**：若 $k(b)$ 改用线性衰减，取对数后出现 $-\log(1 - c b)$ 非线性陡坡，会导致高努力度区间失控拉长而低努力度区间过于钝化；指数惩罚配合 `(x, b)` 同努力度子组 GRPO 优势归一化，使 `1..100` 均匀刻度与 `low=50 / high=75 / max=100` 预设天然呈现平滑、题目难度自适应（正比于 $s_x$）的长度伸缩 `[B]`。
+[技术报告第 29 页](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/DeepSeek_V41_Tech_Report.pdf#page=29) 使用训练档位的平均间距，本例为 25。因此比例为 `exp(−25/25) ≈ 0.368`。从 1 到 100 是部署控制范围，不能据此把间距写成 99。不同 effort 的代价函数不同，奖励在同一题、同一 effort 内去均值。只在未封顶且存在内部最优点等假设下，指数边际收益模型才导出近似线性长度关系。参见[第 19C 章](./19C_Agent强化学习与DSec.md)。
 
 </details>
 
 ---
 
-### Q18. 梳理异步 RL / `>40` 教师 OPD 与 `DEEPINFER_BATCH_INVARIANT=1` 的端到端因果闭环
+### Q18. 一条轨迹跨两版模型，怎样判断分数变化
 
-**题目**：在 Colocated 异步 RL 与 `>40` 异构教师全词表 OPD 中，系统面临哪四大稳定性威胁（组尾长尾、路由跳变、长度偏置、策略陈旧）？分别用什么机制化解？为什么必须同时打开 `DEEPINFER_BATCH_INVARIANT=1` 并关闭 `DEEPINFER_ENABLE_MTP_VARLEN=0`？
+A 完成 3 条，B 完成 1 条，两题各采 4 条。下一题要 4 条。可以补发吗？A4 恢复后某一位置的生成记录、同状态重放、同版重算、当前版重算分别是 −0.80、−0.79、−0.74、−0.60。如何拆分 0.20？
 
 <details>
-<summary>点击查看完整推导与源码锚点</summary>
+<summary>查看调度与数值验收的两组对照</summary>
 
-- **跨章与源码锚点**：[./19_训练架构与异步后训练基础设施.md](./19_训练架构与异步后训练基础设施.md) §7.2 & §9.2 · 本附录 §3.6 · [`DeepInfer/README.md#L27-L28`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/README.md#L27-L28) `[A][B][D]`。
-- **四大威胁与解法闭环**：
-  1. **指标振荡与组尾长尾**：放弃 Batch-level（剧烈振荡）和 Prompt-level（等最慢样本），改用 **Sample-level Dispatch**——凑满 GRPO 组大小立即派发下一题 `[B]`。
-  2. **跨 checkpoint 专家路由跳变**：Rollout 在任意 Token 边界挂起并持久化 KV + 路由（零重 Prefill），Trainer 直接使用 **Concatenated Routing-Replay** 拼接历史分段路由，绝不在新 checkpoint 下重算 `[B]`。
-  3. **Length Bias（短样本偏置）**：施加 **per-dataset 并发上限**，并在 warmup 至稳态分布期间**主动丢弃早返回的一批短样本** `[B]`。
-  4. **Off-Policy Staleness（策略陈旧）**：调度层限制最大 off-policy 比例 + 损失层 **Token-level Staleness Loss Masking**；终阶段 OPD 在不排空在途样本前提下热更配方与 `>40` 教师集合 `[B]`。
-- **批不变性五处护栏作用**：异步 Rollout 的 batch 组合高度动态随机，若不开启 `DEEPINFER_BATCH_INVARIANT=1`（协同锁住 `runtime_config.py`、`attn.py`、`v41f_projections.py`×2 与 `userbuffer.py` `allow_multiple_reduction=False`）并互斥关闭 `MTP_VARLEN=0`，动态合批导致的浮点归约漂移会叠加成伪 off-policy 噪声，严重污染重要性采样比与 KL 估算 `[A][D]`。
+若任务上限允许，跨组的四个完成名额足够派发下一题，A 与 B 的优势组仍各自未齐。恢复时按段保留逻辑专家路由。多教师 OPD 还要区分学生版本、教师和配方身份。参见[第 19D 章](./19D_异步后训练与多教师OPD.md)。
+
+固定目标、计分口径与路由，三个相邻差分别为 0.01、0.05、0.14。同状态两端的比较只占第一项。若历史缓存拿不到，同状态项就还没有单独测出。[官方测试](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/tests/models/test_batch_invariant.py#L87-L105) 检查推理批不变性，无法代替[第 19E 章](./19E_训推一致性与数值验收.md) 的跨端对照。
 
 </details>
 
@@ -677,7 +636,7 @@ flowchart TB
 
 - [ ] **调度流水**。核对启动日志中 `zero_overhead_scheduling` 的生效值。未显式指定时，首次创建的 `NORMAL` 与 `COMPLETION` 默认开启，`PROMPT` 默认关闭。
 - [ ] **YoCo 安全下界**：开启 `mask`/`compact` 时确认 `DEEPINFER_YOCO_PREFILL_KEEP_TOKENS >= 128 + DEEPINFER_MAX_BACKTRACKING_TOKENS`（推荐 `140`）。
-- [ ] **确定性回归**：执行评测/回归对比时强制 `DEEPINFER_BATCH_INVARIANT=1 DEEPINFER_ENABLE_MTP_VARLEN=0`；确认未误开 `DEEPINFER_FORCE_LOAD_BALANCE=1`。
+- [ ] **确定性回归**：执行评测/回归对比时强制 `DEEPINFER_BATCH_INVARIANT=1 DEEPINFER_ENABLE_MTP_VARLEN=0` 并固定 `seq_seed`，确认未误开 `DEEPINFER_FORCE_LOAD_BALANCE=1`。
 - [ ] **MTP DP 同步一致性**：全集群所有 rank 必须配置相同的 `DEEPINFER_MTP_DP_SYNC_ALGORITHM`，且 `DFLASH_CONFIDENCE_HEAD_TEMPERATURE` 元组长度与 `USE_NEXTN_DECODE` 严格相等。
 - [ ] **异构存储平台检查**：Ascend 950DT 环境知悉 `DEEPINFER_ENGRAM_FORCE_GPU_STORAGE` 会被强制置 `True`，显存预算须额外预留 `183.11 + 5.72 GiB`。
 - [ ] **CUDA Graph 卫生**：确认 `ENFORCE_EAGER=0`、`DISABLE_SYNC_GUARD=0`（线上严禁关同步守卫）。
@@ -685,8 +644,8 @@ flowchart TB
 - [ ] **冷启动加速**：为集群挂载持久化 `DEEPINFER_JIT_CACHE_DIR` 与 `DEEPINFER_DECODE_PERF_CACHE_DIR`。
 - [ ] **3FS 存储配比**。核实表实际使用的 EC 组和写入容错限制，按可用容量、恢复带宽和首 token 延迟核定存储机数量，并验证 GC 水位。
 - [ ] **P:D 弹性配比**：监控实时 `I/O 比` 与 `KV Cache 命中率`，按 Q12 复算候选组数，并用真实并发和长尾验收。
-- [ ] **协议与 XGrammar 安全**：确认 `DEEPINFER_XGRAMMAR_CACHE_LIMIT_BYTES` 已设正数上限防 `CVE-2025-32381` DoS，多模态高并发场景开启 `DEEPINFER_USE_MULTIMODAL_POOL=1`。
-- [ ] **异步 RL 驻留与确定性**：RL Rollout 期确认 Engram 常驻 GPU HBM（防 Host 内存碎片 OOM）并同时锁死 `DEEPINFER_BATCH_INVARIANT=1 DEEPINFER_ENABLE_MTP_VARLEN=0`。
+- [ ] **协议与 XGrammar**。核对缓存上限和等待超时。检查图像处理进程的有效池设置与迟到结果回收。
+- [ ] **异步 RL**。核对实际表驻留、在途容量、重放路由与分段模型版本，单独验证同状态下的动作分数。
 
 ### 5.2 证据分级定义表（与全书对齐）
 
@@ -700,4 +659,4 @@ flowchart TB
 
 ---
 
-> **全书结语**：至此，《DeepSeek-V4.1-Flash 架构与底层推理系统源码导读教材》（[00](./00_总览与技术地图.md)–[19](./19_训练架构与异步后训练基础设施.md) + [00B](./00B_全栈因果地图与单请求解剖标本.md) + 本附录，共 22 篇、21 仓锁仓）全部完成。愿每位读者都能从**一行公式、一个字节对齐、一条 PTX 指令、一张 CUDA Graph、一次异步抢占**出发，亲手驾驭现代大规模训练与推理系统。
+> **下一次复核**。先在[源码索引](./17_源码索引与参考资料.md)锁定版本，再从[样本 A](./00B_全栈因果地图与单请求解剖标本.md)或[跨版本样本 A4](./19D_异步后训练与多教师OPD.md)选一条可重现的轨迹。记录输入、实际执行路径和判据，分开报告已验证的结果与未覆盖的条件。

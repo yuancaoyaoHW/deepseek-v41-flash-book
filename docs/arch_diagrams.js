@@ -1086,315 +1086,124 @@
     return guideFigure(id,stacked,"同一套基准的负载、计时和换算", views[mode]);
   }
 
-  function renderCh18Protocol(id, mode) {
-    const H = 468;
-    const isXg = mode === "xgrammar";
-    let s = svgOpen(id, 920, H, "协议层、多模态零拷贝 E 端与 XGrammar 约束解码全链路");
-
-    if (!isXg) {
-      s += txt(24, 30, "图 16 · 协议归一化 → 多模态零拷贝 E 端 → <｜DSML｜> 流式输出闭环", { size: 13.5, weight: 700 });
-      s += txt(24, 49, "deepseek-recipe (Rust 5-Crate + PyO3) 隔离三类 API 差异 · SharedTorchMemoryPool (8 GiB) 消除 Worker 大张量 IPC 拷贝", { size: 11, fill: "var(--text-muted)" });
-
-      // Stage 1: Clients (x=24..206)
-      s += box(24, 72, 182, 236, { fill: "var(--bg-panel)", stroke: "var(--border)", rx: 9 });
-      s += txt(115, 96, "① 三类外部协议入口", { size: 11.4, weight: 700, anchor: "middle" });
-      ["OpenAI Chat\nCompletions", "OpenAI Responses\n(Custom Tools)", "Anthropic\nMessages API"].forEach((lbl, i) => {
-        const [l1, l2] = lbl.split("\n");
-        const cy = 114 + i * 62;
-        s += box(40, cy, 150, 50, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
-        s += txt(115, cy + 22, l1, { size: 10.4, weight: 700, anchor: "middle" });
-        s += txt(115, cy + 38, l2, { size: 9.4, anchor: "middle", fill: "var(--text-muted)" });
-      });
-
-      s += line(206, 190, 234, 190, { stroke: "var(--accent)", sw: 1.8, arrow: `${id}-arr-ac` });
-
-      // Stage 2: deepseek-recipe (x=236..498)
-      s += box(236, 72, 262, 236, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", sw: 1.6, rx: 9 });
-      s += txt(367, 96, "② deepseek-recipe v0.2.0", { size: 11.4, weight: 700, anchor: "middle", fill: "var(--ev-b)" });
-      s += txt(367, 113, "Rust Core + PyO3 · 935817c6", { size: 9.2, anchor: "middle", mono: true, fill: "var(--text-muted)" });
-
-      const rcBoxes = [
-        { y: 126, t: "reasoning_effort → 50 / 75 / 100", sub: "dsv41.rs · 思考态强制 temp=1.0", c: "var(--ev-b)" },
-        { y: 176, t: "JsonSchema / Regex 统一约束", sub: "output_constraint.rs · 写进 prompt", c: "var(--ev-c)" },
-        { y: 226, t: "ImageTokenSpec (14px · r=3)", sub: "≤1024 tok · <544² 先放大对齐", c: "var(--ev-a)" },
-      ];
-      rcBoxes.forEach((b) => {
-        s += box(252, b.y, 230, 42, { fill: "var(--bg-panel)", stroke: b.c, rx: 6 });
-        s += txt(367, b.y + 18, b.t, { size: 9.9, weight: 700, anchor: "middle", mono: true, fill: b.c });
-        s += txt(367, b.y + 33, b.sub, { size: 9.1, anchor: "middle", fill: "var(--text-muted)" });
-      });
-
-      s += txt(367, 290, "输出 RenderedPrompt + special_ranges", { size: 9.2, anchor: "middle", mono: true, fill: "var(--text-muted)" });
-
-      s += line(498, 190, 526, 190, { stroke: "var(--ev-a)", sw: 1.8, arrow: `${id}-arr-a` });
-
-      // Stage 3: EPD E-end zero-copy + 4 TileLang ops (x=528..896)
-      s += box(528, 72, 368, 236, { fill: "var(--bg-panel)", stroke: "var(--ev-a)", sw: 1.6, rx: 9 });
-      s += txt(712, 96, "③ EPD 视觉 E 端零拷贝管线 (DeepInfer)", { size: 11.4, weight: 700, anchor: "middle", fill: "var(--ev-a)" });
-
-      s += box(546, 112, 332, 54, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 1.4, rx: 6 });
-      s += txt(712, 134, "SharedTorchMemoryPool（默认 8 GiB）", { size: 10.6, weight: 700, anchor: "middle", mono: true, fill: "var(--ev-a)" });
-      s += txt(712, 152, "Worker 仅传句柄，零 Pickle/IPC 拷贝裸 RGB uint8", { size: 9.5, anchor: "middle", fill: "var(--text-muted)" });
-
-      s += line(712, 166, 712, 186, { stroke: "var(--ev-a)", sw: 1.5, arrow: `${id}-arr-a` });
-
-      const vops = [
-        { x: 546, t: "rgb_pad_to", t2: "patches_tl" },
-        { x: 632, t: "prepare_image", t2: "attn_pos_id" },
-        { x: 718, t: "batch_", t2: "downsample" },
-        { x: 804, t: "replace_input", t2: "embeds_tl" },
-      ];
-      vops.forEach((v, i) => {
-        s += box(v.x, 188, 76, 48, { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", rx: 5 });
-        s += txt(v.x + 38, 208, v.t, { size: 8.4, weight: 700, anchor: "middle", mono: true, fill: "var(--ev-c)" });
-        s += txt(v.x + 38, 222, v.t2, { size: 8.4, anchor: "middle", mono: true, fill: "var(--text-muted)" });
-        if (i < 3) s += line(v.x + 76, 212, v.x + 86, 212, { stroke: "var(--ev-c)", sw: 1.2, arrow: `${id}-arr-c` });
-      });
-
-      s += box(546, 248, 332, 46, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
-      s += txt(712, 268, "1302×1302×3 uint8 ≈ 5.09 MB/帧 → 8 GiB 约容 1,680 帧", { size: 9.4, weight: 600, anchor: "middle", mono: true });
-      s += txt(712, 284, "注入 L0 主干前向 · 支持 CUDA 与 Ascend 950DT 双端对称核", { size: 9.1, anchor: "middle", fill: "var(--text-muted)" });
-
-      // Bottom output return loop: DSML streaming parser
-      s += box(24, 332, 872, 112, { fill: "var(--bg-panel)", stroke: "var(--ev-d)", sw: 1.5, rx: 9 });
-      s += txt(42, 356, "④ 输出回译：<｜DSML｜> 流式状态机（output_parser.rs · 888L）+ Grounding 特殊标记", { size: 11.4, weight: 700, fill: "var(--ev-d)" });
-
-      const st = [
-        { x: 42, w: 146, t: "ThinkingInitial", sub: "识别 </think>", c: "var(--ev-b)", bg: "var(--ev-b-bg)" },
-        { x: 210, w: 156, t: "Grounding 标记", sub: "ref / box / point / poly", c: "var(--ev-c)", bg: "var(--ev-c-bg)" },
-        { x: 388, w: 170, t: "<｜DSML｜ invoke>", sub: "解析工具名与参数值", c: "var(--ev-d)", bg: "var(--ev-d-bg)" },
-        { x: 580, w: 136, t: "JSON 组装", sub: "校验 schema 边界", c: "var(--ev-a)", bg: "var(--ev-a-bg)" },
-        { x: 738, w: 140, t: "SSE 流式帧", sub: "回译 3 类客户端协议", c: "var(--accent)", bg: "var(--accent-bg)" },
-      ];
-      st.forEach((b, i) => {
-        s += box(b.x, 372, b.w, 52, { fill: b.bg, stroke: b.c, rx: 6 });
-        s += txt(b.x + b.w / 2, 394, b.t, { size: 9.8, weight: 700, anchor: "middle", mono: i === 2 });
-        s += txt(b.x + b.w / 2, 412, b.sub, { size: 9.1, anchor: "middle", fill: "var(--text-muted)" });
-        if (i < st.length - 1) s += line(b.x + b.w, 398, st[i + 1].x - 2, 398, { stroke: "var(--text-muted)", sw: 1.4, arrow: `${id}-arr-n` });
-      });
-    } else {
-      s += txt(24, 30, "图 16 · XGrammar 约束解码闭环与 SM100 CUDA vs Ascend 950DT 掩码核并排解剖", { size: 13.5, weight: 700 });
-      s += txt(24, 49, "vocab=129,280 → Bitmask 仅 16,160 B/row（FP32 logits 505 KiB 的 3.125%）· 缓存上限 10 GiB 防 CVE-2025-32381 DoS", { size: 11, fill: "var(--text-muted)" });
-
-      // Top pipeline strip (y=72..172)
-      const steps = [
-        { x: 24, w: 204, t: "① XGrammarCompiler", l1: "json(strict) / regex / ebnf", l2: "TIMEOUT=20s · CACHE=10GiB", c: "var(--ev-b)", bg: "var(--ev-b-bg)" },
-        { x: 252, w: 204, t: "② prepare_sample.cpp", l1: "pinned host temp/top_p/seed", l2: "异步 H2D 避免 Python 拼装", c: "var(--ev-c)", bg: "var(--ev-c-bg)" },
-        { x: 480, w: 204, t: "③ apply_token_bitmask", l1: "target_sampling.py#L385", l2: "row_mask 跳过非结构化请求", c: "var(--danger)", bg: "rgba(248,81,73,0.14)" },
-        { x: 708, w: 188, t: "④ fused / rejection", l1: "float_to_fixed 定点采样", l2: "衔接 DSpark 变长验证", c: "var(--ev-a)", bg: "var(--ev-a-bg)" },
-      ];
-      steps.forEach((b, i) => {
-        s += box(b.x, 72, b.w, 84, { fill: b.bg, stroke: b.c, sw: 1.5, rx: 8 });
-        s += txt(b.x + b.w / 2, 97, b.t, { size: 10.6, weight: 700, anchor: "middle", mono: true, fill: b.c });
-        s += txt(b.x + b.w / 2, 118, b.l1, { size: 9.5, anchor: "middle", mono: true });
-        s += txt(b.x + b.w / 2, 138, b.l2, { size: 9.1, anchor: "middle", fill: "var(--text-muted)" });
-        if (i < steps.length - 1) s += line(b.x + b.w, 114, steps[i + 1].x - 2, 114, { stroke: "var(--text-muted)", sw: 1.5, arrow: `${id}-arr-n` });
-      });
-
-      // Bottom side-by-side comparison: CUDA 43L vs Ascend 78L (y=184..444)
-      s += box(24, 184, 424, 258, { fill: "var(--bg-panel)", stroke: "var(--ev-b)", sw: 1.5, rx: 9 });
-      s += txt(42, 210, "CUDA · structure_output.py (43L)", { size: 10.6, weight: 700, fill: "var(--ev-b)", mono: true });
-      s += pill(326, 193, 108, 20, "稀疏条件写", { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", color: "var(--ev-b)", mono: false });
-      s += box(42, 226, 388, 44, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
-      s += txt(56, 245, "T.Kernel(num_rows, ceil(V/8192), threads=128)", { size: 9.6, weight: 700, mono: true });
-      s += txt(56, 261, "T.pdl_sync() → 等上游 Logits 核完成（硬件重叠）", { size: 9.1, fill: "var(--text-muted)" });
-      s += box(42, 282, 388, 92, { fill: "var(--bg-code)", stroke: "var(--ev-b)", dash: "4 3", rx: 6 });
-      s += txt(56, 304, "1. bitmask_smem 仅 1,024 B/tile (8192/32×4B)", { size: 9.6, mono: true });
-      s += txt(56, 326, "2. for i in T.Parallel(8192):", { size: 9.6, mono: true });
-      s += txt(56, 348, "   if (word & (1<<(i%32))) == 0:", { size: 9.6, mono: true, fill: "var(--ev-b)" });
-      s += txt(56, 366, "       logits[n, col] = -inf   // 合法 token 零写回!", { size: 9.4, weight: 700, mono: true, fill: "var(--ev-a)" });
-      s += txt(42, 404, "核心取舍：高并发线程束 + 仅改写被禁 token，最大限度压低", { size: 9.8, fill: "var(--text-muted)" });
-      s += txt(42, 422, "HBM 写流量；当约束很宽松时几乎不产生额外写带宽。", { size: 9.8, fill: "var(--text-muted)" });
-
-      s += box(472, 184, 424, 258, { fill: "var(--bg-panel)", stroke: "var(--ev-a)", sw: 1.5, rx: 9 });
-      s += txt(490, 210, "Ascend · structure_output.py (78L)", { size: 10.6, weight: 700, fill: "var(--ev-a)", mono: true });
-      s += pill(768, 193, 114, 20, "7-stage SIMD", { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", color: "var(--ev-a)", mono: false });
-      s += box(490, 226, 388, 44, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
-      s += txt(504, 245, "T.Persistent([num_rows], num_cores) + 7-stage UB", { size: 9.6, weight: 700, mono: true });
-      s += txt(504, 261, "T.assume_no_conflict → 声明 disjoint tile 安全原地写", { size: 9.1, fill: "var(--text-muted)" });
-      s += box(490, 282, 388, 92, { fill: "var(--bg-code)", stroke: "var(--ev-a)", dash: "4 3", rx: 6 });
-      s += txt(504, 304, "with T.SimdVF():  // 64-lane 向量指令作用域", { size: 9.6, mono: true });
-      s += txt(504, 326, "  words = T.simd.vsel(word0, word1, low_half)", { size: 9.4, mono: true });
-      s += txt(504, 348, "  allowed = T.simd.vcmps(words & flags, 0, \"ne\")", { size: 9.3, mono: true, fill: "var(--ev-a)" });
-      s += txt(504, 366, "  T.simd.vsts(ub, vsel(vals, -inf, allowed))", { size: 9.4, weight: 700, mono: true, fill: "var(--ev-c)" });
-      s += txt(490, 404, "核心取舍：UB 7 级流水掩盖 GM DMA 延迟 + 无分支 SIMD", { size: 9.8, fill: "var(--text-muted)" });
-      s += txt(490, 422, "整块写回，最大化跑满 Vector Core 吞吐。", { size: 9.8, fill: "var(--text-muted)" });
-    }
-
-    s += "</svg>";
-    return s;
-  }
-
-  // =========================================================================
-  // 11. Ch 19 · 图 18 — 异步后训练闭环、DSec 百万沙箱与 1–100 指数惩罚
-  // =========================================================================
-  function renderCh19Training(id, mode) {
-    const H = 468;
-    const isDsec = mode === "dsec";
-    let s = svgOpen(id, 920, H, "异步后训练闭环、DSec 百万沙箱与可控推理强度指数惩罚");
-
-    if (!isDsec) {
-      s += txt(24, 30, "图 18 · Colocated 异步后训练、Token 级零重 Prefill 抢占与 >40 教师全词表 OPD", { size: 13.4, weight: 700 });
-      s += txt(24, 49, "Rollout 与 Trainer 时分复用同一 GPU 池 · Sample-level Dispatch 消除批级振荡与 GRPO 组尾长尾 · Engram 在 RL Rollout 期驻留 GPU HBM", { size: 10.6, fill: "var(--text-muted)" });
-
-      // Top lane: Colocated GPU Pool (y=68..264)
-      s += box(24, 68, 872, 196, { fill: "var(--bg-panel)", stroke: "var(--accent)", sw: 1.5, rx: 9 });
-      s += txt(42, 92, "① Colocated 时分复用 GPU 池（无静态 P/D 卡数切分）", { size: 11.3, weight: 700, fill: "var(--accent)" });
-      s += pill(694, 75, 184, 21, "Sample-level Dispatch", { fill: "var(--accent-bg)", stroke: "var(--accent)", color: "var(--accent)", size: 9.6, mono: false });
-
-      const topCards = [
-        { x: 42, w: 192, t: "GRPO 组队列", l1: "按 (x, b) 同努力度分组", l2: "凑满组尺寸立刻派发下一题", l3: "告别 Batch 振荡 / Prompt 长尾", c: "var(--ev-b)", bg: "var(--ev-b-bg)" },
-        { x: 258, w: 204, t: "异步 Rollout (ckptₜ)", l1: "任意 Token 边界可中断", l2: "Engram 表驻留 GPU HBM", l3: "防 Host DRAM 碎片 OOM", c: "var(--ev-a)", bg: "var(--ev-a-bg)" },
-        { x: 486, w: 192, t: "Token 级持久化缓冲", l1: "存 KV[0..k] + routeₜ", l2: "抢占/切 ckpt 零重 Prefill", l3: "样本完成即 Sample-GC", c: "var(--ev-c)", bg: "var(--ev-c-bg)" },
-        { x: 702, w: 176, t: "异步 Trainer", l1: "Concatenated Routing-", l2: "Replay（不重算专家路由）", l3: "更新后无停顿切换 ckptₜ₊₁", c: "var(--ev-d)", bg: "var(--ev-d-bg)" },
-      ];
-      topCards.forEach((b, i) => {
-        s += box(b.x, 108, b.w, 106, { fill: b.bg, stroke: b.c, sw: 1.4, rx: 7 });
-        s += txt(b.x + b.w / 2, 132, b.t, { size: 10.6, weight: 700, anchor: "middle", fill: b.c });
-        s += txt(b.x + b.w / 2, 155, b.l1, { size: 9.4, anchor: "middle", mono: i >= 2 });
-        s += txt(b.x + b.w / 2, 174, b.l2, { size: 9.4, anchor: "middle", fill: "var(--text-muted)" });
-        s += txt(b.x + b.w / 2, 195, b.l3, { size: 9.0, anchor: "middle", fill: "var(--text-dim)" });
-        if (i < 3) s += line(b.x + b.w, 161, topCards[i + 1].x - 2, 161, { stroke: "var(--text-muted)", sw: 1.5, arrow: `${id}-arr-n` });
-      });
-
-      // Return feedback dashed arrow under cards
-      s += path("M 790 214 L 790 238 L 360 238 L 360 217", { stroke: "var(--ev-d)", sw: 1.4, dash: "5 4", arrow: `${id}-arr-d` });
-      s += box(468, 227, 212, 20, { fill: "var(--bg-panel)", stroke: "var(--ev-d)", rx: 10, sw: 0.9 });
-      s += txt(574, 241, "权重更新 ckptₜ → ckptₜ₊₁ 无缝续跑", { size: 9.1, weight: 700, anchor: "middle", fill: "var(--ev-d)" });
-
-      // Bottom left: Length Bias + Off-Policy Staleness + Batch Invariant (x=24..450, y=284..444)
-      s += box(24, 284, 426, 160, { fill: "var(--bg-panel)", stroke: "var(--danger)", sw: 1.4, rx: 9 });
-      s += txt(42, 309, "② 分布偏移治理 & 推理批不变性护栏", { size: 11.2, weight: 700, fill: "var(--danger)" });
-
-      s += box(42, 323, 186, 56, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
-      s += txt(54, 342, "Length Bias 治理", { size: 9.9, weight: 700 });
-      s += txt(54, 358, "• 分数据集并发上限限流", { size: 9.0, fill: "var(--text-muted)" });
-      s += txt(54, 371, "• Warmup 丢弃早退短样本", { size: 9.0, fill: "var(--text-muted)" });
-
-      s += box(244, 323, 188, 56, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
-      s += txt(256, 342, "Off-Policy Staleness", { size: 9.9, weight: 700 });
-      s += txt(256, 358, "• 限最大 off-policy 比例", { size: 9.0, fill: "var(--text-muted)" });
-      s += txt(256, 371, "• Token-level Staleness Mask", { size: 9.0, fill: "var(--text-muted)" });
-
-      s += box(42, 389, 390, 42, { fill: "rgba(248,81,73,0.12)", stroke: "var(--danger)", rx: 6 });
-      s += txt(237, 407, "DEEPINFER_BATCH_INVARIANT=1  +  MTP_VARLEN=0", { size: 9.6, weight: 700, anchor: "middle", mono: true, fill: "var(--danger)" });
-      s += txt(237, 423, "5 处确定性门禁协同（runtime_config / attn / projections×2 / userbuffer）", { size: 8.9, anchor: "middle", fill: "var(--text-muted)" });
-
-      // Bottom right: >40 Teacher Full-Vocab OPD (x=470..896, y=284..444)
-      s += box(470, 284, 426, 160, { fill: "var(--bg-panel)", stroke: "var(--ev-b)", sw: 1.4, rx: 9 });
-      s += txt(488, 309, "③ >40 异构教师全词表 OPD（§5.2.4）", { size: 11.2, weight: 700, fill: "var(--ev-b)" });
-
-      const tPills = [
-        { x: 488, y: 325, w: 88, t: "Math/Code" },
-        { x: 586, y: 325, w: 94, t: "SWE Agent" },
-        { x: 690, y: 325, w: 88, t: "Multimodal" },
-        { x: 788, y: 325, w: 90, t: "37+ 教师..." },
-      ];
-      tPills.forEach((p) => {
-        s += box(p.x, p.y, p.w, 28, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", rx: 5 });
-        s += txt(p.x + p.w / 2, p.y + 18, p.t, { size: 9.2, weight: 700, anchor: "middle", fill: "var(--ev-b)" });
-      });
-
-      s += box(488, 365, 390, 66, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
-      s += txt(502, 386, "异步全词表 logits 生成 · 近零成本热切教师模型", { size: 9.6, weight: 700 });
-      s += txt(502, 404, "一致动态配方热更新：数据配比 / 并发上限 / 激活教师集合", { size: 9.1, fill: "var(--text-muted)" });
-      s += txt(502, 420, "允许不同历史配置产生的在途样本安全共存，无需停机排空", { size: 9.1, fill: "var(--text-muted)" });
-
-      // Connect bottom panels to Trainer
-      s += line(237, 284, 237, 266, { stroke: "var(--danger)", sw: 1.4, arrow: `${id}-arr-r` });
-      s += line(790, 284, 790, 266, { stroke: "var(--ev-b)", sw: 1.4, arrow: `${id}-arr-b` });
-    } else {
-      s += txt(24, 30, "图 18 · DSec 百万级沙箱三层隔离 & 1–100 可控推理强度指数惩罚曲线", { size: 13.4, weight: 700 });
-      s += txt(24, 49, "Sub-NUMA 分区把单机并发密度从 ~1,000 提至 >2,500 · 指数衰减惩罚 k(b) 在局部边际收益假设下导出仿射最优长度 l*(b)", { size: 10.6, fill: "var(--text-muted)" });
-
-      // Left half: DSec 3-tier isolation (x=24..468, y=68..444)
-      s += box(24, 68, 444, 376, { fill: "var(--bg-panel)", stroke: "var(--ev-a)", sw: 1.5, rx: 9 });
-      s += txt(42, 93, "DSec 百万弹性沙箱（独立于可抢占 GPU 池）", { size: 11.4, weight: 700, fill: "var(--ev-a)" });
-
-      const dsecTiers = [
-        {
-          y: 110, h: 92, c: "var(--ev-b)", bg: "var(--ev-b-bg)",
-          title: "Layer 1 · 水平扩展（取代 Kubernetes）",
-          l1: "• Scale Units 分片，严格隔离故障爆炸半径",
-          l2: "• 自研松弛最终一致性 Placement：多无协调副本预测",
-          l3: "• 节点本地硬准入拒绝阈值守底线（消中心锁瓶颈）",
-        },
-        {
-          y: 218, h: 102, c: "var(--ev-a)", bg: "var(--ev-a-bg)",
-          title: "Layer 2 · 高密度 & 延迟敏感（LS）隔离",
-          l1: "• 硬件 Sub-NUMA 分区：单 Worker VM 绑单 NUMA 域",
-          l2: "• 单机退化前容器密度：~1,000  →  >2,500 (+2.5×+)",
-          l3: "• 非 LS 任务挂 SCHED_IDLE + Linux Core Scheduling",
-        },
-        {
-          y: 336, h: 92, c: "var(--danger)", bg: "rgba(248,81,73,0.12)",
-          title: "Layer 3 · 对抗 Reward Hacking & 沙箱逃逸",
-          l1: "• 实测案例：XFS 权限 / AppArmor / 镜像泄密 / 删盘",
-          l2: "• 防线：per-sandbox AppArmor + 细粒度 eBPF 策略",
-          l3: "• 崩溃或越界统一返回 \"repercussion\" 失败惩罚信号",
-        },
-      ];
-      dsecTiers.forEach((tr, i) => {
-        s += box(42, tr.y, 408, tr.h, { fill: tr.bg, stroke: tr.c, sw: 1.3, rx: 7 });
-        s += txt(56, tr.y + 22, tr.title, { size: 10.2, weight: 700, fill: tr.c });
-        s += txt(56, tr.y + 42, tr.l1, { size: 9.2, fill: "var(--text)" });
-        s += txt(56, tr.y + 60, tr.l2, { size: 9.2, fill: "var(--text-muted)" });
-        s += txt(56, tr.y + 78, tr.l3, { size: 9.2, fill: "var(--text-muted)" });
-        if (i < 2) s += line(246, tr.y + tr.h, 246, dsecTiers[i + 1].y - 2, { stroke: "var(--text-muted)", sw: 1.4, arrow: `${id}-arr-n` });
-      });
-
-      // Right half: 1-100 Exponential Token Penalty curve (x=488..896, y=68..444)
-      s += box(488, 68, 408, 376, { fill: "var(--bg-panel)", stroke: "var(--ev-c)", sw: 1.5, rx: 9 });
-      s += txt(506, 93, "1–100 可控推理强度 · 指数惩罚 k(b)", { size: 11.4, weight: 700, fill: "var(--ev-c)" });
-      s += txt(506, 111, "k(b) = k₀ · exp(−(b − 1) / τ),   rₗₑₙ = −min(Cₘₐₓ, k(b)·ℓ/Lₙₒᵣₘ)", { size: 9.2, mono: true, fill: "var(--text-muted)" });
-
-      // Plot frame (x=540..868, y=132..328)
-      const px0 = 540, py0 = 132, pw = 328, ph = 186;
-      const px1 = px0 + pw, py1 = py0 + ph;
-      // Sweet spot band b in [60, 80]
-      const bx = (b) => px0 + ((b - 1) / 99) * pw;
-      const by = (val) => py1 - val * (ph - 16);
-      s += box(bx(60), py0 + 4, bx(80) - bx(60), ph - 4, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 0.9, dash: "3 3", rx: 3 });
-      s += txt((bx(60) + bx(80)) / 2, py0 + 18, "60–80", { size: 8.8, weight: 700, anchor: "middle", fill: "var(--ev-a)" });
-      s += txt((bx(60) + bx(80)) / 2, py0 + 30, "甜点带", { size: 8.4, anchor: "middle", fill: "var(--ev-a)" });
-
-      // Axes
-      s += line(px0, py0, px0, py1, { stroke: "var(--border)", sw: 1.4 });
-      s += line(px0, py1, px1, py1, { stroke: "var(--border)", sw: 1.4 });
-      s += txt(px0 - 8, by(1.0) + 4, "k₀", { size: 9.2, anchor: "end", mono: true, fill: "var(--text-muted)" });
-      s += txt(px0 - 8, by(0.37) + 4, "0.37k₀", { size: 8.6, anchor: "end", mono: true, fill: "var(--text-muted)" });
-      s += txt(px0 - 8, py1 + 2, "0", { size: 8.8, anchor: "end", mono: true, fill: "var(--text-muted)" });
-
-      // Exponential penalty curve (tau = 33, normalized)
-      const kPts = [];
-      for (let b = 1; b <= 100; b += 3) {
-        const kv = Math.exp(-(b - 1) / 36);
-        kPts.push(`${bx(b).toFixed(1)},${by(kv).toFixed(1)}`);
+  // Each tab follows one path. Diagrams use the same narrow and wide captions as ch. 2.
+  function trainingGuide(title, views) {
+    return {title, guided:true, tabs:views.map(([label, takeaway, rows], index) => ({
+      id: "view" + index, label, takeaway,
+      render(id, stacked) {
+        const draw = ([heading, line1, line2, nodes, caption]) => {
+          const gap = nodes.length === 2 ? 46 : 24;
+          const w = (348 - gap * (nodes.length - 1)) / nodes.length;
+          let drawing = "";
+          nodes.forEach((node,i) => {
+            const x = i * (w + gap);
+            if (i) drawing += guideArrow(id, "M " + (x-gap+2) + " 24 H " + (x-4));
+            drawing += guideNode(x,8,w,node,i===0?"b":i===nodes.length-1?"a":"");
+          });
+          return [heading,line1,line2,drawing+guideText(174,69,caption,"text-muted")];
+        };
+        return guideFigure(id,stacked,title+" · "+label,rows.map(draw));
       }
-      s += path("M " + kPts.join(" L "), { stroke: "var(--ev-c)", sw: 2.4 });
-      // Affine optimal length l*(b) (scaled 0.12 -> 0.92)
-      s += line(bx(1), by(0.12), bx(100), by(0.92), { stroke: "var(--ev-b)", sw: 2.0, dash: "6 4" });
-
-      // Preset markers: low=50, high=75, max=100
-      [{ b: 50, lbl: "low=50" }, { b: 75, lbl: "high=75" }, { b: 100, lbl: "max=100" }].forEach(({ b, lbl }) => {
-        const kv = Math.exp(-(b - 1) / 36);
-        s += line(bx(b), py1, bx(b), by(kv), { stroke: "var(--text-dim)", sw: 0.9, dash: "2 3" });
-        s += `<circle cx="${bx(b).toFixed(1)}" cy="${by(kv).toFixed(1)}" r="4" fill="var(--ev-c)" stroke="var(--bg-panel)" stroke-width="1.2"/>`;
-        s += txt(bx(b), py1 + 15, lbl, { size: 8.6, weight: 700, anchor: b === 100 ? "end" : "middle", mono: true, fill: "var(--text-muted)" });
-      });
-
-      // Legend & derivation summary
-      s += box(506, 348, 372, 78, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
-      s += line(520, 366, 544, 366, { stroke: "var(--ev-c)", sw: 2.4 });
-      s += txt(552, 370, "惩罚系数 k(b)（指数衰减，高 effort 放松长度惩罚）", { size: 9.2 });
-      s += line(520, 388, 544, 388, { stroke: "var(--ev-b)", sw: 2.0, dash: "5 3" });
-      s += txt(552, 392, "最优长度 ℓ*(b) ≈ Cₓ − sₓlog k₀ + (sₓ/τ)(b − 1)", { size: 9.2, mono: true, fill: "var(--ev-b)" });
-      s += txt(520, 413, "局部一阶条件 p'ₓ(ℓ*) = k(b)/Lₙₒᵣₘ  ⇒  难题 sₓ 大，伸缩幅度更大", { size: 9.0, fill: "var(--text-muted)" });
-    }
-
-    s += "</svg>";
-    return s;
+    }))};
   }
+
+  const trainingFigures = {
+    "train-protocol": trainingGuide("同一个工具请求，三种客户端", [
+      ["请求进入","协议决定字段怎么写。模型实际读到什么，还要检查转换选项和编码结果。",[
+        ["把工具放进会话","保留图片和测试套件的字段定义。","工具是否必选要单独记下。",["三种协议","统一会话"],"客户端声明 run_tests"],
+        ["按模型版本渲染","V4.1 的思考档位写在系统提示里。","图片位置还要按尺寸单独计算。",["high","75","系统段"],"先渲染，再由 tokenizer 编码"],
+        ["把请求交给后端","应用传递实际采样值和输出约束。","示例服务可以只返回模拟结果。",["推理选项","应用回调","后端"],"检查后端实际收到的字段"],
+      ]],
+      ["事件返回","应用收到完整并通过校验的动作后，才可以运行工具。",[
+        ["保留后端的输出边界","普通文本和特殊 token 要分开。","一段输出可能跨好几次网络读取。",["后端增量","流式解析"],"字符串和 token 流的信息量不同"],
+        ["按调用编号拼回参数","保留 JSON 类型和增量顺序。","参数片段不一定是完整的 JSON。",["suite","limit","完整参数"],"monthly 是字符串，2 是整数"],
+        ["客户端协议各自收尾","把解析动作变成协议增量。","传输层再负责写出 SSE。",["解析动作","协议事件","SSE"],"结果带着调用 ID 进入下一轮"],
+      ]],
+    ]),
+    "train-dsml": trainingGuide("结束一次调用，还是结束整个工具块",[
+      ["工具流","关闭 invoke 还可以有下一次调用。关闭 calls 后进入 Finished。",[
+        ["先确认从哪里继续","首段可能仍在思考，也可能已有正文。","启用工具解析时均可进入工具块。",["思考或正文","ToolCalls"],"续写还可以直接从工具块开始"],
+        ["组装本次调用","工具名确定后依次识别参数。","字符串属性决定怎样恢复 JSON。",["调用名","参数名","参数值"],"关闭单个 invoke 后回到 ToolCalls"],
+        ["整个块结束","最后的关闭标记结束本次输出。","新观测由应用带回后续请求。",["ToolCalls","Finished"],"尾随文本不会自动变成正文"],
+      ]],
+    ]),
+    "train-image": trainingGuide("跟随一块图像内存",[
+      ["正常处理","跨进程可以只传句柄。进入共享池与送上设备仍有数据搬运。",[
+        ["主机准备像素","解码并缩放，保留真实宽高。","把非空张量复制到共享池。",["RGB 张量","主机共享池"],"copy_ 写入数据"],
+        ["在引擎进程重建视图","队列携带句柄、形状和类型。","引擎恢复视图后请求可以进入调度。",["句柄","主机视图","H2D"],"读完后才能归还池块"],
+        ["把视觉特征放进输入","设备补齐并归一化，切成 patch。","编码和投影后按位置合入语言模型。",["patch","ViT","主干输入"],"图像跨度还包含换行和边界"],
+      ]],
+      ["取消与回收","释放工作的归属取决于取消发生在哪一步。",[
+        ["映射中途失败","worker 可能只申请了部分块。","先释放已申请部分，再上报失败。",["部分句柄","worker 释放"],"避免失败路径泄漏"],
+        ["返回时请求已经取消","引擎取回结果后找不到在途 ID。","直接归还迟到的句柄。",["迟到结果","释放并跳过"],"不让取消的请求重新入队"],
+        ["异步读取已发出","完成最后一次主机读取前先挂起。","等待完成事件，再把块放回池中。",["移交句柄","等事件","归还"],"提交 H2D 不等于完成"],
+      ]],
+    ]),
+    "train-grammar": trainingGuide("谁决定下一个 token 合法",[
+      ["约束解码","同一语法可以服务多条请求，每条请求分别维护进度。",[
+        ["编译与创建","将语法和词表交给编译器。","恢复请求要重放已确认的 token。",["语法","编译产物","matcher"],"当前状态属于一条请求"],
+        ["主机填下一行掩码","根据前缀标出当前允许的词。","设备会跳过未开启的行。",["历史","合法位图","行开关"],"每 32 个候选占一个字"],
+        ["设备先过滤再采样","禁用的词写成负无穷。","采样验证后才知道实际提交的历史。",["logits","屏蔽","采样"],"草稿只在试走期间推进"],
+      ]],
+    ]),
+    "train-optim": trainingGuide("不同参数如何更新",[
+      ["三种分工","同一个 Engram 模块中，嵌入表与投影矩阵走不同的更新路径。",[
+        ["线性变换","主干和投影使用 Muon。","Q、K 按头分别处理。",["梯度与动量","近似正交化"],"避免一个头主导整体统计"],
+        ["嵌入与预测头","先掩掉接近零的行。","按行列交替平衡，最后按行。",["动量","行列缩放","更新"],"跨步只保存一份动量"],
+        ["归一化、偏置和尺度","用 AdamW 的一阶与二阶矩。","按参数角色确定是否衰减。",["两个矩","逐元素调整"],"偏置和尺度不做权重衰减"],
+      ]],
+    ]),
+    "train-pipeline": trainingGuide("微批 m0 在四个 rank 间往返",[
+      ["前向","路径经过 8 个逻辑阶段，包括 6 次跨 rank 交接和 1 次本地折返。",[
+        ["从 R0 进入","每个 rank 上都有两段模块。","先过各自的 phase 0。",["R0 · S0","R1 · S1","R2 · S2"],"激活向编号更大的 rank 走"],
+        ["在 R3 折返","S3 的输出留在本进程。","S4 拿到输入后继续前向。",["R3 · S3","R3 · S4"],"本地保留用于反传的边界"],
+        ["在 R0 得到损失","经过各自的 phase 1 回到起点。","R0 用 m0 的标签计算损失。",["R2 · S5","R1 · S6","R0 · S7"],"下一步从 S7 启动反向"],
+      ]],
+      ["反向","反向沿原路交还输入梯度。部分权重梯度可推迟到队列空档计算。",[
+        ["从损失往回传","优先算出上游等待的输入梯度。","对应的反向都从 phase 1 开始。",["R0 · S7","R1 · S6","R2 · S5"],"每次交接沿前向的反方向"],
+        ["把梯度接回本地前半段","S4 的输入梯度送进 S3 的队列。","无需重新走网络。",["R3 · S4","R3 · S3"],"前向断开计算图，反向显式连接"],
+        ["把尾部工作做完","m0 返回 S0 后还可能有延后任务。","更新权重前要等梯度全部就绪。",["R2 · S2","R1 · S1","R0 · S0"],"S0 和 S7 是两份不同的模块"],
+      ]],
+    ]),
+    "train-sharing": trainingGuide("CSA2 的两种共享关系",[
+      ["一条微批","按每段五层做放置练习。共享数据的来源可以早于紧邻的上游层。",[
+        ["先有可共享的值","L20 计算全局 KV 和索引器的键。","当前这份状态属于 m0。",["S4 · L20","共享 KV"],"后续层仍要计算各自的查询"],
+        ["选择可以变化","L24 在已有信息上重新打分。","L25 直接沿用选出的位置。",["L24 重选","S5 · L25 读取"],"S4 到 S5 的载荷含值与位置信息"],
+        ["反向汇合","相同行可能被多次读取。","对共享值的梯度需要累加。",["下游贡献","源端累加"],"最后一次消费结束才能释放"],
+      ]],
+      ["一份权重","可执行副本有多个，逻辑参数仍由一个 owner 维护。",[
+        ["同步本轮版本","共享索引器在参与阶段放置副本。","执行前先保证版本一致。",["owner","shadow"],"按共享关系放置，不要求每层都有"],
+        ["收集两处梯度","两条分支对同一损失有贡献。","本例已使用相同分母。",["2 + 3","合计 5"],"不能再按分支数平均"],
+        ["单次更新","由 owner 更新并保存逻辑参数。","下一轮再传播新版本。",["梯度汇合","更新","同步"],"检查权重，也要检查动量"],
+      ]],
+    ]),
+    "train-agent": trainingGuide("一条回答可以包含多次工具调用",[
+      ["执行一轮","一轮模型输出结束后，工具可能才刚开始工作。",[
+        ["worker 建立任务","确定代码起点、环境版本和题目。","每次独立尝试都有自己的 ID。",["题面与环境","尝试 A4"],"相同起点允许比较多条回答"],
+        ["动作与观测交替","模型选择要运行的工具。","沙箱返回结果，worker 继续安排。",["模型动作","沙箱","观测"],"测试输出留在输入历史中"],
+        ["验证最后状态","同时验证修复点与原有功能。","有效奖励回到原题和原 effort。",["独立测试","任务分","组内优势"],"平台故障需要单独调查"],
+      ]],
+    ]),
+    "train-async": trainingGuide("长回答 A4 跨过一次模型更新",[
+      ["生成与训练","同一组设备分时工作。暂停的 A4 不参加这一次更新。",[
+        ["仍在采样","A4 已提交三个动作位置。","其他组收集到了足够的训练样本。",["v40 · 1–3","边界暂停"],"保存 KV 和本段专家路由"],
+        ["先训练其他样本","已经就绪的样本交给 trainer。","A4 的环境和生成进度仍保留。",["就绪样本","更新","v41"],"设备时间与样本寿命不一致"],
+        ["续写而后合并","新权重下直接沿用在途状态。","训练重放仍沿各段的历史路由。",["v41 · 4–6","拼接 1–6"],"完成后可回收独占续写缓冲"],
+      ]],
+      ["状态回收","训练档案与恢复生成需要的状态，最后一次消费发生在不同的时刻。",[
+        ["已完成的工具操作","记录调用标识及已交付的结果。","恢复时不能重复执行一次。",["工具结果","观测游标"],"由 worker 协调环境进度"],
+        ["仍在用的缓存","中断时保留原有进度。","生成结束才可回收独占部分。",["在途 KV","最后读取","释放"],"共享页还需确认其他读者"],
+        ["重放仍要读的记录","把两段选择按原位置拼起来。","交付训练后再决定档案保留时间。",["v40 与 v41 路由","训练重放"],"不能用最后版本覆盖前半段"],
+      ]],
+    ]),
+    "train-parity": trainingGuide("位置 4 的分数怎样从 −0.80 变成 −0.60",[
+      ["四份记录","同一目标 55，同一计分口径和路由。差值按这条替换路径相加。",[
+        ["只换执行端","用原权重和当时的混合缓存重放。","先检查同状态差异。",["R  −0.80","M  −0.79"],"相差 +0.01 nat"],
+        ["再重建历史","参考实现仍用 v41。","前缀也全部改用 v41 重新计算。",["M  −0.79","F  −0.74"],"相差 +0.05 nat"],
+        ["最后换权重","切到 v42 并以该版重新计算前缀。","保留相同目标和专家路径。",["F  −0.74","C  −0.60"],"相差 +0.14 nat"],
+      ]],
+    ]),
+  };
 
   // =========================================================================
   // Interactive blueprints
@@ -1586,20 +1395,7 @@
         { id: "report", label: "换算", render: (id, stacked) => sweepWindow(id, "report", stacked), takeaway: "固定步速只改接受率，图上速度与吞吐会同时改变。第 4 节可以手动调整。" },
       ],
     },
-    "ch18-protocol-multimodal-xgrammar": {
-      title: "图 16 · 协议层归一化 · 多模态零拷贝 E 端 · XGrammar 约束解码",
-      tabs: [
-        { id: "proto", label: "① 协议 + 多模态零拷贝 E 端", render: (id) => renderCh18Protocol(id, "proto"), takeaway: "<b>一眼看懂：</b><code>deepseek-recipe</code> 隔离三类 API 差异，<code>SharedTorchMemoryPool (8 GiB)</code> 零拷贝送裸 RGB 上卡，末尾经 <code>&lt;｜DSML｜&gt;</code> 状态机流式回译 SSE。" },
-        { id: "xgrammar", label: "② XGrammar 与 SM100/Ascend 掩码核", render: (id) => renderCh18Protocol(id, "xgrammar"), takeaway: "<b>双端本质：</b>Bitmask 仅 <code>16,160 B/row</code>（logits 的 3.125%）；CUDA 靠 <code>if bit==0</code> 稀疏写省带宽，Ascend 靠 7-stage UB + <code>T.SimdVF</code> 无分支满跑 Vector Core。" },
-      ],
-    },
-    "ch19-async-rl-dsec-opd": {
-      title: "图 18 · 异步后训练 / >40 教师 OPD · DSec 百万沙箱 · 1–100 指数惩罚",
-      tabs: [
-        { id: "async", label: "① 异步后训练与 OPD 闭环", render: (id) => renderCh19Training(id, "async"), takeaway: "<b>一眼看懂：</b>Colocated 时分复用 + <code>Sample-level Dispatch</code> 消掉组尾长尾；任意 Token 边界中断持久化 KV/路由实现<b>零重 Prefill</b>；<code>DEEPINFER_BATCH_INVARIANT=1</code> 锁住训推一致。" },
-        { id: "dsec", label: "② DSec 百万沙箱 & 指数惩罚曲线", render: (id) => renderCh19Training(id, "dsec"), takeaway: "<b>一眼看懂：</b>Sub-NUMA 分区把单机并发容器从 <code>~1,000</code> 推至 <code>&gt;2,500</code>；指数衰减惩罚 <code>k(b)</code> 与题目边际收益衰减抵消，产生可预测的仿射长度控制 <code>ℓ*(b)</code>。" },
-      ],
-    },
+    ...trainingFigures,
   };
 
   window.DEEPSEEK_ARCH_DIAGRAMS = {

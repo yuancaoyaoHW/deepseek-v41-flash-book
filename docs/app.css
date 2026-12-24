@@ -1629,9 +1629,9 @@ svg.arch-svg { display: block; width: 100%; height: auto; max-width: 100%; }
 }
 
 /* Part IV · keep each number beside the assumption that changes it. */
-.markdown-body:is([data-part="part4"],[data-part="appendix"]) :is(p,li,th,td,h1,h2,h3,h4) { overflow-wrap:anywhere; }
-.markdown-body[data-part="part4"] table {font-size:14px;line-height:1.6;}
-.markdown-body[data-part="part4"] :is(th,td) {padding:9px 11px;}
+.markdown-body:is([data-part="part4"],[data-part="part5"],[data-part="appendix"]) :is(p,li,th,td,h1,h2,h3,h4) { overflow-wrap:anywhere; }
+.markdown-body:is([data-part="part4"],[data-part="part5"]) table {font-size:14px;line-height:1.6;}
+.markdown-body:is([data-part="part4"],[data-part="part5"]) :is(th,td) {padding:9px 11px;}
 .perf {container-type:inline-size; border-left-width:1px; font-variant-numeric:tabular-nums;}
 .perf .w-title {font-size:15px;}
 .perf .w-body {font-size:14px;line-height:1.65;gap:14px;padding:16px;}
@@ -1719,4 +1719,38 @@ svg.arch-svg { display: block; width: 100%; height: auto; max-width: 100%; }
   .wide-reference {border-bottom:2px solid var(--accent);overscroll-behavior-x:contain;}
   .wide-reference::before {content:"左右滑动查看整表";position:sticky;left:0;display:block;font-size:12px;background:var(--bg-panel);color:var(--text-muted);padding:6px 12px;}
   .markdown-body .source-list tbody td {padding:8px;}
+}
+
+/* Part V. Grids are local order or discrete positions, never elapsed time. */
+.training .tr-view { display:grid; gap:10px; font-variant-numeric:tabular-nums; }
+.training .pf-controls label:only-child { grid-column:1/-1; }
+.tr-cells { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:7px; }
+.tr-cell { display:grid; gap:4px; padding:10px 6px; text-align:center; border-radius:7px; border:1px solid var(--border); background:var(--bg-code); }
+.tr-cell span,.tr-cell small,.tr-tasks small { font-size:12px; color:var(--text-muted); }
+.tr-cell b { font:600 15px var(--font-mono); }
+.tr-cell.on,.tr-tasks span.on { background:var(--ev-a-bg); border-color:var(--ev-a); color:var(--ev-a); }
+.tr-cell.down { background:var(--ev-d-bg); border-color:var(--ev-d); color:var(--ev-d); }
+.tr-image { display:grid; grid-template-columns:minmax(120px,1fr) 1fr; align-items:center; gap:20px; font-size:13px; line-height:2; }
+.tr-pixels { justify-self:center; --unit:min(calc(42cqw / var(--cols)),calc(205px / var(--rows)),12px); width:calc(var(--unit) * var(--cols)); height:calc(var(--unit) * var(--rows));
+  background: linear-gradient(to right,var(--bg-panel) 1px,transparent 1px),linear-gradient(to bottom,var(--bg-panel) 1px,transparent 1px),var(--ev-b);
+  background-size:var(--unit) var(--unit); }
+.tr-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(62px,1fr)); gap:5px; }
+.tr-slot { background:var(--bg-code); border-radius:5px; display:grid; align-content:center; min-height:46px; padding:3px; text-align:center; font:500 12px/1.6 var(--font-mono); color:var(--text-muted); }
+.tr-slot mark { border-radius:3px; color:var(--accent); background:var(--accent-bg); outline:1px solid var(--accent); font-weight:700; }
+.tr-tasks { display:grid; grid-template-columns:55px 1fr 40px; align-items:center; gap:12px; font-size:13px; }
+.tr-tasks > div { display:grid; grid-template-columns:repeat(5,1fr); gap:5px; }
+.tr-tasks span { border:1px dashed var(--border); border-radius:4px; text-align:center; font:500 13px/2.25 var(--font-mono); color:var(--text-muted); }
+.tr-tasks span.on,.tr-tasks span.sent { border-style:solid; }
+.tr-tasks span.sent { color:var(--ev-b); background:var(--ev-b-bg); border-color:var(--ev-b); }
+@container (max-width:550px) {
+  .tr-cells { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .tr-image { grid-template-columns:1fr; text-align:center; gap:10px; }
+  .tr-pixels { --unit:min(calc(84cqw / var(--cols)),calc(190px / var(--rows)),11px); }
+  .tr-tasks { gap:6px; }
+  .tr-grid { grid-template-columns:repeat(5,minmax(0,1fr)); }
+  .tr-slot { font-size:11.5px; }
+  .training .pf-controls {grid-template-columns:1fr;}
+}
+@container (max-width:300px) {
+  .tr-grid { grid-template-columns:repeat(4,minmax(0,1fr)); }
 }

@@ -68,7 +68,13 @@ PART_DEFS = [
     ]),
     ("part5", "第五篇 · 协议层、多模态与训练栈", [
         "18_协议层多模态与约束解码全链路.md",
+        "18B_多模态推理与视觉服务.md",
+        "18C_结构化输出与约束解码.md",
         "19_训练架构与异步后训练基础设施.md",
+        "19B_分布式训练基础设施.md",
+        "19C_Agent强化学习与DSec.md",
+        "19D_异步后训练与多教师OPD.md",
+        "19E_训推一致性与数值验收.md",
     ]),
     ("appendix", "附录 · 工程实战与模型评测", [
         "附录_AI_Infra工程实战手册.md",
@@ -80,8 +86,9 @@ SYSTEM_LAYERS = [
     {"id": "L0", "short": "L0 全局/索引", "title": "全局地图、因果链与源码索引", "color": "#8b9ab0"},
     {"id": "L1", "short": "L1 模型架构", "title": "模型算法与数学结构 (01–05)", "color": "#3b82f6"},
     {"id": "L2", "short": "L2 算子/编译", "title": "底层算子库与 TileLang (06–10)", "color": "#a855f7"},
-    {"id": "L3", "short": "L3 引擎/存储", "title": "DeepInfer 引擎与 3FS 存储 (11–12B)", "color": "#06b6d4"},
+    {"id": "L3", "short": "L3 引擎/存储", "title": "引擎、存储与协议 (11–12B、18–18C)", "color": "#06b6d4"},
     {"id": "L4", "short": "L4 硬件/分布式", "title": "GPU/NPU 微架构、通信与基准 (13–16)", "color": "#10b981"},
+    {"id": "L5", "short": "L5 训练/验收", "title": "预训练、分布式与后训练 (19–19E)", "color": "#d97706"},
 ]
 
 CHAPTER_SYSTEM_META = {
@@ -285,26 +292,80 @@ CHAPTER_SYSTEM_META = {
     },
     "18_协议层多模态与约束解码全链路": {
         "layerId": "L3",
-        "role": "deepseek-recipe 协议归一化、8 GiB 多模态零拷贝池、XGrammar 约束解码与 DSML 流式状态机",
-        "upstream": ["00B_全栈因果地图与单请求解剖标本", "01_DeepSeek模型架构", "05_DSpark推测解码"],
-        "downstream": ["09_TileLang与TileKernels", "11_DeepInfer推理引擎", "14_分布式推理与通信"],
-        "causalChains": ["C3", "C5", "C8", "C9"],
-        "traceSteps": ["S1", "S3", "S16"],
-        "ripple": "XGrammar 无上限缓存将触发 DoS OOM（CVE-2025-32381）；缺失共享内存池会导致多图 IPC 拖爆 TTFT。",
+        "role": "把三种 API 的工具请求编译成提示，还原 DSML 增量与结束事件",
+        "upstream": ["00B_全栈因果地图与单请求解剖标本"],
+        "downstream": ["18B_多模态推理与视觉服务", "18C_结构化输出与约束解码", "19C_Agent强化学习与DSec"],
+        "causalChains": ["C9"],
+        "traceSteps": ["S1", "S16"],
+        "ripple": "版本别名、采样选项和特殊标记决定模型实际看到什么。",
+    },
+    "18B_多模态推理与视觉服务": {
+        "layerId": "L3",
+        "role": "从图像跨度追到共享池、异步搬运与视觉向量写回",
+        "upstream": ["18_协议层多模态与约束解码全链路", "01_DeepSeek模型架构"],
+        "downstream": ["11_DeepInfer推理引擎", "19B_分布式训练基础设施"],
+        "causalChains": ["C1", "C8"],
+        "traceSteps": ["S1", "S3"],
+        "ripple": "缓存差一个位置，整图仍可能需要重新编码。",
+    },
+    "18C_结构化输出与约束解码": {
+        "layerId": "L3",
+        "role": "跟随一次约束解码，检查语法触发、草稿回滚与词表位图",
+        "upstream": ["18_协议层多模态与约束解码全链路", "05_DSpark推测解码"],
+        "downstream": ["11_DeepInfer推理引擎", "19E_训推一致性与数值验收"],
+        "causalChains": ["C7", "C8", "C9"],
+        "traceSteps": ["S10", "S16"],
+        "ripple": "把试走当成提交，会让下一轮掩码偏离真实历史。",
     },
     "19_训练架构与异步后训练基础设施": {
-        "layerId": "L4",
-        "role": "三优化器(Muon/Sinkhorn/AdamW)、45T+64K→1M 预训练、DSec 百万沙箱、1–100 指数惩罚与异步 RL/OPD",
-        "upstream": ["00B_全栈因果地图与单请求解剖标本", "01_DeepSeek模型架构", "04_Engram与mHC", "14_分布式推理与通信", "18_协议层多模态与约束解码全链路"],
-        "downstream": ["09_TileLang与TileKernels", "11_DeepInfer推理引擎", "12_KVCache与存储系统", "15_性能分析与Benchmark", "附录_AI_Infra工程实战手册"],
-        "causalChains": ["C3", "C8", "C9"],
-        "traceSteps": ["S4", "S14", "S16"],
-        "ripple": "Engram 强上 AdamW 多占 ~732 GiB 二阶矩；异步 RL 关闭 BATCH_INVARIANT 将放大 off-policy 概率漂移。",
+        "layerId": "L5",
+        "role": "从 45T 训练课表到三种优化器的分工与一次更新",
+        "upstream": ["01_DeepSeek模型架构", "04_Engram与mHC"],
+        "downstream": ["19B_分布式训练基础设施", "19C_Agent强化学习与DSec"],
+        "causalChains": ["C3"],
+        "traceSteps": ["S4"],
+        "ripple": "一份全表 FP32 状态约 732.44 GiB，单卡峰值还取决于分片与工作区。",
+    },
+    "19B_分布式训练基础设施": {
+        "layerId": "L5",
+        "role": "微批怎样折返、共享状态何时释放、梯度归谁",
+        "upstream": ["19_训练架构与异步后训练基础设施", "02_CED与Attention", "04_Engram与mHC", "14_分布式推理与通信"],
+        "downstream": ["19D_异步后训练与多教师OPD", "19E_训推一致性与数值验收"],
+        "causalChains": ["C3", "C4", "C6"],
+        "traceSteps": ["S3", "S4", "S14"],
+        "ripple": "流水线可能准时结束，仍漏掉一个跨阶段消费者的梯度。",
+    },
+    "19C_Agent强化学习与DSec": {
+        "layerId": "L5",
+        "role": "让一次工具交互变成可验证的训练样本，按题目与强度计算优势",
+        "upstream": ["18_协议层多模态与约束解码全链路", "19_训练架构与异步后训练基础设施"],
+        "downstream": ["19D_异步后训练与多教师OPD", "附录B_模型能力与评测条件"],
+        "causalChains": [],
+        "traceSteps": ["S1", "S16"],
+        "ripple": "环境失败、组内错配和扣分饱和会改变奖励的含义。",
+    },
+    "19D_异步后训练与多教师OPD": {
+        "layerId": "L5",
+        "role": "从样本级派发到跨版本恢复、路由重放与多教师蒸馏",
+        "upstream": ["19B_分布式训练基础设施", "19C_Agent强化学习与DSec"],
+        "downstream": ["19E_训推一致性与数值验收"],
+        "causalChains": ["C3", "C6", "C9"],
+        "traceSteps": ["S14", "S16"],
+        "ripple": "用完成时的版本标记整条回答，会低估前半段的年龄。",
+    },
+    "19E_训推一致性与数值验收": {
+        "layerId": "L5",
+        "role": "用同一条 token 轨迹分开执行差异、缓存重算与策略更新",
+        "upstream": ["11_DeepInfer推理引擎", "18C_结构化输出与约束解码", "19B_分布式训练基础设施", "19D_异步后训练与多教师OPD"],
+        "downstream": ["15B_基准测试与复现", "附录_AI_Infra工程实战手册"],
+        "causalChains": ["C4", "C6", "C7", "C9"],
+        "traceSteps": ["S12", "S14", "S16"],
+        "ripple": "批不变性只回答推理内部的问题，跨端验收另需同版本与同状态。",
     },
     "附录B_模型能力与评测条件": {
         "layerId": "L0",
         "role": "核对模型、任务、采样和脚手架，分开报告质量与系统性能",
-        "upstream": ["15B_基准测试与复现", "16_技术演进与横向比较", "19_训练架构与异步后训练基础设施"],
+        "upstream": ["15B_基准测试与复现", "16_技术演进与横向比较", "19C_Agent强化学习与DSec"],
         "downstream": ["15C_容量规划与部署优化"],
         "causalChains": ["C9"],
         "traceSteps": ["S16"],
@@ -313,7 +374,7 @@ CHAPTER_SYSTEM_META = {
     "附录_AI_Infra工程实战手册": {
         "layerId": "L0",
         "role": "三大角色 7/30 天精读路线、62/62 环境变量表、18 道推演题与 12 项上线红线",
-        "upstream": ["15_性能分析与Benchmark", "17_源码索引与参考资料", "18_协议层多模态与约束解码全链路", "19_训练架构与异步后训练基础设施"],
+        "upstream": ["15_性能分析与Benchmark", "17_源码索引与参考资料", "18_协议层多模态与约束解码全链路", "19B_分布式训练基础设施", "19D_异步后训练与多教师OPD", "19E_训推一致性与数值验收"],
         "downstream": [],
         "causalChains": ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10"],
         "traceSteps": [],
@@ -347,10 +408,10 @@ CAUSAL_CHAINS = [
         "title": "196B 记忆外置 → Engram RDMA 预取",
         "topConstraint": "196.61B 静态事实知识堆入 FFN 会爆 HBM 且浪费激活算力",
         "modelMechanism": "L1/L14 挂载 Engram（48 素数分桶，FP8 183.11 GiB + SF 5.72 GiB）",
-        "engineMechanism": "主表常驻 CPU Host DRAM，利用仅依赖 Token ID 特性在 L0 前提前异步预取",
+        "engineMechanism": "在线 GPU 路径可从主机提前查表。报告描述的 RL rollout 将表驻留 GPU。",
         "kernelPtx": "DeepEP engram_fetch 单边 RDMA GET；L1/L14 因干预绕过 Mega-mHC",
-        "rippleFailure": "误开 FORCE_GPU_STORAGE 多占 ~183 GiB OOM；Engram 初始化还需确认 GDAKI 可用",
-        "chapters": ["04_Engram与mHC", "08_DeepEP源码"],
+        "rippleFailure": "按实际分片与平台核算表、缩放和训练状态占用。",
+        "chapters": ["04_Engram与mHC", "08_DeepEP源码", "19_训练架构与异步后训练基础设施", "19B_分布式训练基础设施", "19D_异步后训练与多教师OPD"],
     },
     {
         "id": "C4",
@@ -390,7 +451,7 @@ CAUSAL_CHAINS = [
         "engineMechanism": "MTPInfoPool 与动态验证。固定验证图另假设每步产出 3.25 个 token",
         "kernelPtx": "三段顺序共享 CUDA Graph + schedule_mtp_varlen GPU 排序 remap",
         "rippleFailure": "关闭 DSpark 后每步只提交一个位置。实际吞吐还取决于缩短后的步时",
-        "chapters": ["05_DSpark推测解码", "11_DeepInfer推理引擎"],
+        "chapters": ["05_DSpark推测解码", "11_DeepInfer推理引擎", "18C_结构化输出与约束解码"],
     },
     {
         "id": "C8",
@@ -404,13 +465,13 @@ CAUSAL_CHAINS = [
     },
     {
         "id": "C9",
-        "title": "RL 训推数值一致 → BATCH_INVARIANT",
-        "topConstraint": "异步 RL Rollout 与回归测试要求批大小变化不改变输出 token",
+        "title": "批不变性与训推数值验收",
+        "topConstraint": "固定同一段历史，区分合批、采样、缓存与模型版本差异",
         "modelMechanism": "无偏拒绝采样、rms_norm_eps=1e-20、swiglu_limit=10.0",
         "engineMechanism": "确定性采样需同时设置 BATCH_INVARIANT=1、ENABLE_MTP_VARLEN=0，并固定 seq_seed。",
         "kernelPtx": "按实际后端核对融合投影、归约、专家通信与采样路径。",
         "rippleFailure": "变长验证可能随批次改变轨迹。逐位置对齐时需锁定历史和验证预算。",
-        "chapters": ["05_DSpark推测解码", "11_DeepInfer推理引擎", "附录_AI_Infra工程实战手册"],
+        "chapters": ["05_DSpark推测解码", "11_DeepInfer推理引擎", "附录_AI_Infra工程实战手册", "18_协议层多模态与约束解码全链路", "19D_异步后训练与多教师OPD", "19E_训推一致性与数值验收"],
     },
     {
         "id": "C10",
@@ -460,13 +521,13 @@ def build_request_traces(commits: dict) -> dict:
         },
         {
             "id": "S3", "phase": "Prefill", "title": "DeepSeek-ViT 原生多模态编码",
-            "layerId": "L1", "chapterId": "01_DeepSeek模型架构", "tensorShape": "1 图 → [1,024, 5,120]",
+            "layerId": "L1", "chapterId": "01_DeepSeek模型架构", "tensorShape": "1,008 个视觉向量 · 1,024 个位置",
             "dtype": "BF16", "memoryIo": "视觉权重 ~0.49B (~1.0 GB)", "latencyShare": "独立 E 池 / 小占比 [D]",
             "hardwareUnit": "SM100 Tensor Core (ViT 32L)", "sourceRepo": "DeepInfer",
             "sourcePath": "deepinfer/model_executor/models/vision_encoder/vit.py#L33-L151",
             "sourceUrl": gh("DeepInfer", "deepinfer/model_executor/models/vision_encoder/vit.py#L33-L151"),
-            "microDetail": "动态分辨率切片经 14×14 patch、2D-RoPE、3×3 downsample 与双层 MLP Projector 压为 1,024 个视觉 token 并拼入主干嵌入序列。",
-            "macroRole": "在 EPD 分离架构中作为独立弹性 E 端执行，避免重图片流量阻塞纯文本 Prefill 批调度（C10）。",
+            "microDetail": "3024 × 588 横图按 14 × 14 切片、每轴下采样 3 倍。72 × 14 个内容向量，加 14 个换行和首尾两个标记，共 1,024 个位置。",
+            "macroRole": "按图片跨度核对整图命中、共享内存句柄与设备读取完成事件。", "relatedChapter": "18B_多模态推理与视觉服务",
         },
         {
             "id": "S4", "phase": "Prefill", "title": "L0 前 Engram 单边 RDMA 异步预取",
@@ -712,6 +773,10 @@ def extract_title(md: str, fallback: str) -> str:
 
 
 def short_label(filename: str) -> str:
+    if filename.startswith("18_"):
+        return "18 API 协议与 Prompt 编译"
+    if filename.startswith("19_"):
+        return "19 预训练与优化器"
     if filename.startswith("15_"):
         return "15 性能分析方法"
     if filename.startswith("附录B_"):
@@ -893,9 +958,12 @@ def main() -> int:
         if env["name"] == "DEEPINFER_ZERO_OVERHEAD_SCHEDULING":
             env["default"] = "NORMAL / COMPLETION 开，PROMPT 关"
             env["doc"] = "首次创建 EngineArgs 时按引擎类型设置。已有环境值优先。核对启动日志的 zero_overhead_scheduling。"
+        if env["name"] == "DEEPINFER_USE_MULTIMODAL_POOL":
+            env["default"] = "NORMAL / PROMPT 开，COMPLETION 关"
+            env["doc"] = "首次创建 EngineArgs 时按引擎类型设置，已有环境值优先。池跨进程共享主机内存，异步 H2D 完成后再归还。"
     layers = build_layer_architecture(cfg)
 
-    sync_tables(TEXTBOOK, PART_DEFS, commits)
+    sync_tables(TEXTBOOK, PART_DEFS, commits, short_label)
     chapters = []
     search_index = []
     env_chapter_map: dict[str, set[str]] = {}
@@ -1054,6 +1122,8 @@ def main() -> int:
         "searchIndex": search_index,
         "commits": commits,
         "pareto": POINTS,
+        "training": json.loads((ROOT / "scripts/examples/training.json").read_text(encoding="utf-8")),
+        "trajectory": json.loads((ROOT / "scripts/examples/trajectory.json").read_text(encoding="utf-8")),
         "config": cfg["text_config"],
         "visionConfig": cfg.get("vision_config", {}),
         "quantConfig": cfg.get("quantization_config", {}),
@@ -1075,7 +1145,7 @@ def main() -> int:
     print(f"Built {out_file} ({out_file.stat().st_size / 1024 / 1024:.2f} MiB)")
     if SITE_DIR.exists():
         (SITE_DIR / "data").mkdir(parents=True, exist_ok=True)
-        for rel in ("index.html", "app.css", "app.js", "arch_diagrams.js", "performance.js", "widgets.js", "layer-lab.css", "layer-lab.js"):
+        for rel in ("index.html", "app.css", "app.js", "arch_diagrams.js", "performance.js", "training.js", "widgets.js", "layer-lab.css", "layer-lab.js"):
             src = DOCS_DIR / rel
             if src.exists():
                 shutil.copy2(src, SITE_DIR / rel)

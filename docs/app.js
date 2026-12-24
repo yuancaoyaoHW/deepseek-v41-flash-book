@@ -693,7 +693,7 @@
       wrap.className = "table-scroll";
       const first = tbl.tHead?.rows[0]?.cells[0]?.textContent;
       if (chapter.id.startsWith("17_") && first?.startsWith("源码永久链接")) tbl.classList.add("source-list");
-      if (chapter.partId === "part4" || chapter.id.startsWith("附录B_")) {
+      if (["part4","part5"].includes(chapter.partId) || chapter.id.startsWith("附录B_")) {
         const cols = tbl.tHead?.rows[0]?.cells.length || 0;
         const prose = [...tbl.querySelectorAll("td")].some(cell => cell.textContent.length > 32);
         if (cols >= 6 || (cols >= 4 && prose)) wrap.classList.add("wide-reference");
@@ -1996,7 +1996,30 @@
     "b12","a27","a27","a27"
   ];
   const original15 = "15_性能分析与Benchmark";
-  const headingId = (cid, i) => (cid === original15 ? "perf-" : "sec-") + i;
+  // The 18 and 19 filenames are public links. Their old section numbers
+  // point into eight chapters now. Use distinct anchors for the new headings.
+  const original18 = "18_协议层多模态与约束解码全链路";
+  const original19 = "19_训练架构与异步后训练基础设施";
+  const splitSections = new Map([
+    [original15, {prefix:"perf-", sections:legacy15, destinations:{
+      a:original15, b:"15B_基准测试与复现", c:"15C_容量规划与部署优化", q:"附录B_模型能力与评测条件"
+    }}],
+    [original18, {prefix:"api-", sections:[
+      "a0","a1","a3","b11","a0","a0","a0","a11","a1","a8","b5","c3",
+      "b1","a0","a6","a7","c4","c13","c12","b12","c14","c14","a13","a13"
+    ], destinations:{
+      a:original18, b:"18B_多模态推理与视觉服务", c:"18C_结构化输出与约束解码"
+    }}],
+    [original19, {prefix:"pretrain-", sections:[
+      "a0","a4","a4","a3","a4","d0","a3","a4","a6","b17","b3","b13",
+      "a7","a8","b19","a3","c9","a10","a10","a11","b6","d0","c3","d7",
+      "d9","c14","a3","e16","e23","e20","d18","e18","e23"
+    ], destinations:{
+      a:original19, b:"19B_分布式训练基础设施", c:"19C_Agent强化学习与DSec",
+      d:"19D_异步后训练与多教师OPD", e:"19E_训推一致性与数值验收"
+    }}]
+  ]);
+  const headingId = (cid, i) => (splitSections.get(cid)?.prefix || "sec-") + i;
 
   function handleRouteFromHash() {
     const h = location.hash.slice(1);
@@ -2008,10 +2031,11 @@
       const atIdx = raw.indexOf("@");
       const cid = decodeURIComponent(atIdx >= 0 ? raw.slice(0, atIdx) : raw);
       const secId = atIdx >= 0 ? raw.slice(atIdx + 1) : null;
-      if (cid === original15 && /^sec-\d+$/.test(secId)) {
-        const target = legacy15[Number(secId.slice(4))];
+      const split = splitSections.get(cid);
+      if (split && /^sec-\d+$/.test(secId)) {
+        const target = split.sections[Number(secId.slice(4))];
         if (target) {
-          const dest = {a:original15, b:"15B_基准测试与复现", c:"15C_容量规划与部署优化", q:"附录B_模型能力与评测条件"}[target[0]];
+          const dest = split.destinations[target[0]];
           return navigateToChapter(dest, false, headingId(dest, target.slice(1)));
         }
       }

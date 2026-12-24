@@ -57,7 +57,7 @@ def perf_tables():
     return out
 
 
-def sync_tables(textbook, parts, commits):
+def sync_tables(textbook, parts, commits, short_label):
     names = [name for _, _, group in parts for name in group]
     texts = {name: (textbook / name).read_text(encoding="utf-8") for name in names}
     for key, value in perf_tables().items():
@@ -94,7 +94,7 @@ def sync_tables(textbook, parts, commits):
     ch = update_section(ch, "xref", table(["仓库或模型", "直接引用该快照文件的章节"], rows))
     nav = []
     for _, title, group in parts:
-        items = [f"[{f[:-3].replace('_',' ',1)}](./{f})" for f in group]
+        items = [f"[{short_label(f)}](./{f})" for f in group]
         nav.append(f"- **{title}**　" + " · ".join(items))
     texts[ref] = update_section(ch, "nav", "\n".join(nav))
     for name, text in texts.items():

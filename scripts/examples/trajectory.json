@@ -1,0 +1,54 @@
+{
+  "R": {
+    "sample": "A4",
+    "input_id": "demo-A4-prefix",
+    "tokenizer": "demo",
+    "score": "raw-ln",
+    "positions": [1, 2, 3, 4, 5, 6],
+    "tokens": [17, 21, 34, 55, 89, 144],
+    "mask": [0, 0, 0, 1, 1, 1],
+    "routes": ["2,7", "2,5", "1,4", "3,6", "1,6", "2,7"],
+    "versions": ["v40", "v40", "v40", "v41", "v41", "v41"],
+    "state": ["fresh:v40", "fresh:v40", "fresh:v40", "mixed:v40+v41", "mixed:v40+v41", "mixed:v40+v41"],
+    "logp": [-0.3, -1.2, -0.5, -0.8, -0.7, -0.4]
+  },
+  "M": {
+    "sample": "A4",
+    "input_id": "demo-A4-prefix",
+    "tokenizer": "demo",
+    "score": "raw-ln",
+    "positions": [1, 2, 3, 4, 5, 6],
+    "tokens": [17, 21, 34, 55, 89, 144],
+    "mask": [0, 0, 0, 1, 1, 1],
+    "routes": ["2,7", "2,5", "1,4", "3,6", "1,6", "2,7"],
+    "versions": ["v40", "v40", "v40", "v41", "v41", "v41"],
+    "state": ["fresh:v40", "fresh:v40", "fresh:v40", "mixed:v40+v41", "mixed:v40+v41", "mixed:v40+v41"],
+    "logp": [-0.3, -1.2, -0.5, -0.79, -0.701, -0.409]
+  },
+  "F": {
+    "sample": "A4",
+    "input_id": "demo-A4-prefix",
+    "tokenizer": "demo",
+    "score": "raw-ln",
+    "positions": [1, 2, 3, 4, 5, 6],
+    "tokens": [17, 21, 34, 55, 89, 144],
+    "mask": [0, 0, 0, 1, 1, 1],
+    "routes": ["2,7", "2,5", "1,4", "3,6", "1,6", "2,7"],
+    "versions": ["v40", "v40", "v40", "v41", "v41", "v41"],
+    "state": ["fresh:v40", "fresh:v40", "fresh:v40", "fresh:v41", "fresh:v41", "fresh:v41"],
+    "logp": [-0.3, -1.2, -0.5, -0.74, -0.72, -0.41]
+  },
+  "C": {
+    "sample": "A4",
+    "input_id": "demo-A4-prefix",
+    "tokenizer": "demo",
+    "score": "raw-ln",
+    "positions": [1, 2, 3, 4, 5, 6],
+    "tokens": [17, 21, 34, 55, 89, 144],
+    "mask": [0, 0, 0, 1, 1, 1],
+    "routes": ["2,7", "2,5", "1,4", "3,6", "1,6", "2,7"],
+    "versions": ["v42", "v42", "v42", "v42", "v42", "v42"],
+    "state": ["fresh:v42", "fresh:v42", "fresh:v42", "fresh:v42", "fresh:v42", "fresh:v42"],
+    "logp": [-0.4, -1.15, -0.53, -0.6, -0.75, -0.45]
+  }
+}

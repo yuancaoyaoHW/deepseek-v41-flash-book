@@ -9,7 +9,7 @@
 
 - **证据分级**：`[A]` 官方源码直接证实（锁定 Commit SHA 永久链接与行号） · `[B]` 官方论文 / 技术报告 / README 明确说明 · `[C]` 第三方实测或独立分析 · `[D]` 基于公开信息的工程推断 · `[U]` 目前无法验证 / 无公开数据（绝不编造）。
 - **版本快照**：主仓版本见 [`sources/commits.md`](./sources/commits.md)，四引擎比较的三个额外版本见 [`sources/engine_commits.json`](./sources/engine_commits.json)（`DeepInfer@cdd32f0c`、`FlashMLA@98cea922`、`DeepGEMM@09e7d8e7`、`DeepEP@009ee50a`、`DeepSelect@e90f1130`、`TileKernels@370fc7fc`、`DeepJIT@735b46b4`、`3FS@1ef19c8e`、`HF:DeepSeek-V4.1-Flash@314113f8` 等）。
-- **版本演化**：见 [`CHANGELOG.md`](./CHANGELOG.md)（v1.0 首版全书 → v2.0 精度校准与 AI Infra 三大硬核模块 → v3.0 离线交互式阅读门户与 4 大实验室 → v4.0 真实浏览器渲染质检与工程实战手册 → **v5.0 全栈闭环终版：因果骨架、128K 统一标本、11 张精绘交互 SVG 蓝图、Ch18 协议/多模态/XGrammar、Ch19 训练架构/DSec/1–100 控长/异步 RL & OPD 与 18 道推演题**）。
+- 版本历史见 [CHANGELOG.md](./CHANGELOG.md)。本版第五篇分为八章，附六个交互练习、固定源码控制流检查和逐位置数值比较器。
 
 ## 快速阅读入口
 
@@ -17,7 +17,7 @@
 - **本地离线阅读门户**：运行 `./open_reader.sh` 或直接打开 [`docs/index.html`](./docs/index.html)（含 `Cmd/Ctrl+K` 全栈搜索、Mermaid 缩放灯箱、证据等级高亮过滤、以及 6 个交互式 AI Infra 工程实验室）。
 - **Markdown 直读入口**：从 [`textbook/00_总览与技术地图.md`](./textbook/00_总览与技术地图.md) 开始。
 
-## 全书目录（总览与因果骨架 + 五篇 22 章 + 两份附录，共 26 篇）
+## 全书目录（总览与因果骨架 + 五篇 28 章 + 两份附录，共 32 篇）
 
 ### 总览与因果骨架
 - [00 总览与技术地图](./textbook/00_总览与技术地图.md)（图 1 整体架构图 · 五层算子依赖总图 · 参数速查 · 15 图总目）
@@ -54,9 +54,16 @@
 - [16 技术演进与横向比较](./textbook/16_技术演进与横向比较.md)（V1→V4.1 KV 演进 · DeepInfer / vLLM V1 / SGLang / TensorRT-LLM · [同一条 128K 请求如何恢复、入批与移交](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/#ch:16_技术演进与横向比较@sec-21)）
 - [17 源码索引与参考资料](./textbook/17_源码索引与参考资料.md)（21 仓库 Commit 总表 · 分类跳转索引 · 术语表 · 参考资料）
 
-### 第五篇：协议层、多模态与训练栈（18–19）
-- [18 协议层、多模态与约束解码全链路](./textbook/18_协议层多模态与约束解码全链路.md)（`deepseek-recipe` 五 Crate 与 `<｜DSML｜>` 状态机 · `SharedTorchMemoryPool` 零拷贝视觉池 · `XGrammar` 与 SM100/Ascend 掩码核）
-- [19 训练架构、DSec 沙箱与异步后训练基础设施](./textbook/19_训练架构与异步后训练基础设施.md)（三优化器 Muon/Sinkhorn/AdamW · 45T+64K→1M 课表 · `DualPipeV`/`smallpond` · DSec 百万沙箱 · `1–100` 指数惩罚 · 异步 RL & `>40` 教师 OPD）
+### 第五篇 · 协议层、多模态与训练栈（18–19E）
+
+- [18 API 协议与 Prompt 编译](./textbook/18_协议层多模态与约束解码全链路.md) · 跟一条函数调用走完三种协议、提示和 DSML 事件。
+- [18B 多模态推理与视觉服务](./textbook/18B_多模态推理与视觉服务.md) · 从图像网格算位置，检查主机复制、H2D 和取消。
+- [18C 结构化输出与约束解码](./textbook/18C_结构化输出与约束解码.md) · 试走草稿，追踪语法状态与设备位图。
+- [19 预训练与优化器](./textbook/19_训练架构与异步后训练基础设施.md) · 沿 45T 课表手算一次 Sinkhorn 更新。
+- [19B 分布式训练基础设施](./textbook/19B_分布式训练基础设施.md) · 回放 DualPipeV，追踪 CSA2 跨阶段梯度、Engram 和图像分片。
+- [19C Agent强化学习与DSec](./textbook/19C_Agent强化学习与DSec.md) · 从验证环境到组内优势与思考长度。
+- [19D 异步后训练与多教师OPD](./textbook/19D_异步后训练与多教师OPD.md) · 追一条跨版本回答的调度、恢复、路由与训练信号。
+- [19E 训推一致性与数值验收](./textbook/19E_训推一致性与数值验收.md) · 固定目标轨迹，用四份记录拆开执行、缓存和版本差异。
 
 ### 附录
 - [附录 · AI Infra 工程实战手册](./textbook/附录_AI_Infra工程实战手册.md)（三大角色 7/30 天源码精读路线 · 全量 62 个 `DEEPINFER_*` 环境变量表 · **18 道**硬核工程推演题 · 12 项上线红线）
@@ -70,7 +77,7 @@ deepseek_all/
 ├── README.md                  # 本总入口
 ├── CHANGELOG.md               # v1.0 → v5.0 版本迭代记录
 ├── open_reader.sh             # 一键启动本地交互式阅读门户（指向 docs/）
-├── textbook/                  # 唯一真相源：00、00B、01..19、12B、15B、15C 和两份附录（共 26 篇）
+├── textbook/                  # 唯一真相源：00、00B、01..19E（含各分章） 和两份附录（共 32 篇）
 ├── docs/                      # GitHub Pages 在线 & 本地离线双用阅读门户（含 .nojekyll 与 404.html）
 ├── scripts/                   # 站点构建器与校验脚本（无 repos/ 时自动回退 deepinfer_environ.json）
 ├── reports/                   # 各版本自动化审计报告（audit_v1.0..v5.0.md）
@@ -111,3 +118,19 @@ python3 sources/audit_textbook.py --version part4 --engine-repos /path/to/engine
 ```
 
 全量审计需要主仓源码副本位于 `repos/<仓名>`，以及模型文件 `sources/hf_v41_flash` 和 `sources/hf_compare/<模型名>`（包含 `hf_meta.json`、配置、README 和被引用的源码）。比较引擎目录需含 `vllm`、`sglang`、`TensorRT-LLM` 三个仓及[指定提交](./sources/engine_commits.json)的 Git 对象。离线构建和阅读不依赖这些外部仓库。
+
+
+## 第五篇的复算与回归
+
+构建与离线阅读使用仓库自带的样例。独立复核控制流时，`/path/to/repos` 下需要有 `DeepInfer` 和 `DualPipe` 的 Git 仓库及主清单中的提交。脚本从固定版本读取 Python 源码，用记录器代替设备计算与通信。`--write` 重新生成 `scripts/examples/training.json`。这组检查不加载模型。
+
+```bash
+python3 scripts/check_training.py /path/to/repos
+python3 scripts/compare_trajectory.py scripts/examples/trajectory.json --atol 0.005
+```
+
+第二条命令专门演示异常，预期退出码 1，首个超限位置 4。比较口径和输入字段见[第 19E 章](./textbook/19E_训推一致性与数值验收.md)。用 `python3 scripts/test_trajectory.py` 查看通过、超限与输入不可比的回归测试。完成 `python3 scripts/build_site.py` 后运行 `node scripts/check_part5.cjs`，也可以在命令末尾加上阅读器网址。
+
+在 Python 3.10 及以上、装有 `deepseek-recipe==0.2.0` 的环境里运行 `python3 scripts/check_recipe.py`，可以把第 18 章中的工具示例分别整段和逐字符送给三种协议适配器。脚本不会执行工具。
+
+用 `python3 scripts/training_lab.py` 在 CPU 上模拟缓冲区被提前覆盖和中断后复用历史。加上 `--export binary-6.json` 可以向一个新文件导出四份打分。对其运行 `python3 scripts/compare_trajectory.py binary-6.json --atol 1e-12` 预期通过。小模型使用标准库和双精度标量，仅用来验证原理。

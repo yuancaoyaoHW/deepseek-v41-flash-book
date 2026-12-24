@@ -1861,6 +1861,7 @@
     },
   };
 
+  Object.assign(REGISTRY, window.createTrainingWidgets({cardShell, stats:sysStats}));
   Object.assign(REGISTRY, window.createPerformanceWidgets({cardShell, stats:sysStats}));
 
   window.DEEPSEEK_WIDGETS = {
