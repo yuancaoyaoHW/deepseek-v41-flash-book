@@ -6,6 +6,8 @@
 
 本章沿着这条叫 **A4** 的回答往下走。v40、v41、v42 和所有时间、数组、阈值均为教学例子 [D]。实际机制以技术报告[第 30 页](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/DeepSeek_V41_Tech_Report.pdf#page=30)、[第 31 页](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/DeepSeek_V41_Tech_Report.pdf#page=31)、[第 32 页](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/DeepSeek_V41_Tech_Report.pdf#page=32) 为准 [B]。公开的 DeepInfer 能帮助理解生成状态，完整后训练控制器和训练损失代码没有随它发布 [U]。
 
+> 在 [Lab 5 · A4 恢复](#lab:tracer@S9?scene=resume) 看状态如何跨过一次更新，再到 [Lab 8](#lab:parity) 检查位置 4 的误差。
+
 ## 1. 异步发生在什么地方
 
 ### 1.1 三种时间

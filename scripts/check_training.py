@@ -90,8 +90,8 @@ def mask_cases(repos):
 
 class Recorder:
     """Record chunk calls in local order. No simulated device time."""
-    def __init__(self, rank):
-        self.rank, self.num_ranks = rank, 4
+    def __init__(self, rank, num_ranks):
+        self.rank, self.num_ranks = rank, num_ranks
         self.is_last_rank = rank == self.num_ranks - 1
         self.events, self.waiting = [], deque()
         self.index = Counter()
@@ -123,7 +123,7 @@ class Recorder:
     _recv_forward = _send_forward = _send_backward = _ignore_p2p
 
 
-def schedule(repos):
+def schedule(repos, num_ranks=4, num_chunks=10):
     tree = source(repos, "DualPipe", "dualpipe/dualpipev.py")
     step = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "step")
     # Keep rank setup, original chunk-count assertion and all eight loops. Stub tensor work.
@@ -131,21 +131,21 @@ def schedule(repos):
     code = compile(ast.Module(body=nodes, type_ignores=[]), "dualpipev.py", "exec")
 
     def trace(rank, chunks):
-        rec = Recorder(rank)
+        rec = Recorder(rank, num_ranks)
         exec(code, dict(self=rec, num_chunks=chunks))
         assert not rec.waiting
         assert all(rec.index[op, p] == chunks for op in "FB" for p in (0, 1))
         return rec.events
 
     try:
-        trace(0, 7)
+        trace(0, num_ranks * 2 - 1)
     except AssertionError as exc:
-        assert "num_chunks=7" in str(exc)
+        assert f"num_chunks={num_ranks * 2 - 1}" in str(exc)
     else:
         raise AssertionError("expected chunk-count check")
-    for rank in range(4):
-        trace(rank, 8)
-    return [trace(rank, 10) for rank in range(4)]
+    for rank in range(num_ranks):
+        trace(rank, num_ranks * 2)
+    return [trace(rank, num_chunks) for rank in range(num_ranks)]
 
 
 def check_gates(repos):

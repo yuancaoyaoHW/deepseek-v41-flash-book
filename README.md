@@ -3,7 +3,7 @@
 > 一套面向 **AI Infrastructure 架构师、GPU Kernel 工程师与 LLM 推理引擎开发者** 的一手源码深度教材：
 > 从 Transformer 数学公式与字节级 KV 布局，一路穿透至 **SM100/SM103 `tcgen05` PTX、NCCL GIN `GDAKI`、TileLang 编译管线、DeepInfer 零开销调度与 3FS 存储系统**。
 
-> **在线电子书（GitHub Pages）**：[https://yuancaoyaohw.github.io/deepseek-v41-flash-book/](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/)（支持 `Cmd/Ctrl+K` 或 `/` 全量小节检索直达、右侧系统层级与上下游导航、章节深链与前进/后退、TOC 实时高亮、证据等级筛选、术语悬浮速查卡、Mermaid 缩放灯箱、6 大交互式 AI Infra 工程实验室、移动端抽屉目录与打印/导出 PDF）
+> **在线电子书（GitHub Pages）**：[https://yuancaoyaohw.github.io/deepseek-v41-flash-book/](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/)（支持 `Cmd/Ctrl+K` 或 `/` 全量小节检索直达、右侧系统层级与上下游导航、章节深链与前进/后退、TOC 实时高亮、证据等级筛选、术语悬浮速查卡、Mermaid 缩放灯箱、8 大交互式 AI Infra 工程实验室、移动端抽屉目录与打印/导出 PDF）
 
 ## 证据分级与版本说明
 
@@ -14,8 +14,33 @@
 ## 快速阅读入口
 
 - **GitHub Pages 在线电子书（推荐）**：[https://yuancaoyaohw.github.io/deepseek-v41-flash-book/](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/)
-- **本地离线阅读门户**：运行 `./open_reader.sh` 或直接打开 [`docs/index.html`](./docs/index.html)（含 `Cmd/Ctrl+K` 全栈搜索、Mermaid 缩放灯箱、证据等级高亮过滤、以及 6 个交互式 AI Infra 工程实验室）。
+- **本地离线阅读门户**：运行 `./open_reader.sh` 或直接打开 [`docs/index.html`](./docs/index.html)（含 `Cmd/Ctrl+K` 全栈搜索、Mermaid 缩放灯箱、证据等级高亮过滤、以及 8 个交互式 AI Infra 工程实验室）。
 - **Markdown 直读入口**：从 [`textbook/00_总览与技术地图.md`](./textbook/00_总览与技术地图.md) 开始。
+
+## 八个交互实验室
+
+在阅读器侧栏选择 01–08，或从下面的入口开始。实验参数通过 URL 片段在实验室之间传递，进度和保存记录只在本浏览器内保留。导出 JSON 可在另一浏览器恢复设置。链接与保存记录不包含上传的日志、轨迹和配置文本，接收者需要在本地重新选择原始文件。
+
+| 入口 | 可以直接尝试的对照 |
+| --- | --- |
+| [01 层间数据流](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/#lab:layers) | 比较 L20、L24、L25，切换 Prefill、Decode 与 DSpark。 |
+| [02 容量与并发](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/#lab:kvcalc) | 按每个 DP 副本确定并发，分别核算最忙卡、主机和 3FS。 |
+| [03 Benchmark](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/#lab:roofline) | 选择工作点，查看显存与并发约束，导入两组 JSONL 比较服务或固定步速。 |
+| [04 配置与 PTX](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/#lab:envptx) | 检查配置差异，尝试六个指令与线程布局演算。 |
+| [05 请求追踪](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/#lab:tracer@S1) | 在八个场景里联动观察拓扑、执行时间线、状态与源码。 |
+| [06 反事实对照](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/#lab:whatif) | 在相同工作量下改一个结构条件，分开看确定的字节量和需要实测的速度。 |
+| [07 训练流水线](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/#lab:pipeline) | 跟踪微批、单跳通信和延后权重梯度。教学时钟不代表 GPU 实测。 |
+| [08 训推诊断](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/#lab:parity) | 复现 A4、导入四份固定历史打分、找首个超限位置并检查版本年龄。 |
+
+离线从 `docs/index.html` 打开。基准导入字段同 `scripts/performance.py`，轨迹同 `scripts/compare_trajectory.py`，样例在 `scripts/examples`。Lab 3 的文件按 JSONL 每行一个对象，Lab 8 接受一个包含 R、M、F、C 的 JSON 对象。单个文件最多 12 MiB，数据不离开本页。容量模型使用输入假设及整页对齐，不能替代生产压测。
+
+```bash
+python3 -B scripts/build_site.py
+node scripts/check_lab_models.cjs
+node scripts/check_labs.cjs
+```
+
+算术回归用 Node 直接核对 256 个开关组合和 108 组流水线参数。若要和上游 DualPipeV 的实际循环及 Python 参考逐项对照，另运行 `node scripts/check_lab_models.cjs /path/to/repos`，需 Python 3.12 和指定提交的 DualPipe 仓库。浏览器测试依赖 Chrome 与 playwright-core，可在命令末尾提供阅读器网址。
 
 ## 全书目录（总览与因果骨架 + 五篇 28 章 + 六份附录，共 36 篇）
 

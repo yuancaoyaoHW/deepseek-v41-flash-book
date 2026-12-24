@@ -132,7 +132,7 @@ CHAPTER_SYSTEM_META = {
         "downstream": ["06_FlashMLA源码", "10_DeepSelect源码", "12_KVCache与存储系统"],
         "causalChains": ["C1", "C2", "C4"],
         "traceSteps": ["S6", "S7", "S12", "S13"],
-        "ripple": "退回全层 FP8 独立 KV 使 128K Global KV 暴涨 ~29×；KEEP_TOKENS 不足破坏回溯采样。",
+        "ripple": "40 层独立 FP8、每层每位置一条时，全局记录净重约为基线 26.8 倍。",
     },
     "03_MoE与专家路由": {
         "layerId": "L1",
@@ -432,7 +432,7 @@ CAUSAL_CHAINS = [
         "modelMechanism": "CED 20+20 + CSA2 4 源层 (2.5 槽/tok) + FP4 E2M1 Main KV (去全局 scale)",
         "engineMechanism": "3FS 分片读入主机共享内存，再用 GDR 逐层换入 HBM。每页 128 个位置，HBM 步长 114,048 B。",
         "kernelPtx": "FlashMLA V41_FP4 extra_k_cache + PRMT scale 广播 + SW128 消 Bank Conflict",
-        "rippleFailure": "退回全层 FP8 独立 KV 使 Global KV 暴涨 ~29×，击穿 HBM 与 3FS",
+        "rippleFailure": "按 40 层独立 FP8、每层每位置一条估算约 26.8 倍，需重测容量和带宽。",
         "chapters": ["02_CED与Attention", "06_FlashMLA源码", "12_KVCache与存储系统", "12B_3FS分布式存储系统"],
     },
     {
@@ -574,12 +574,12 @@ def build_request_traces(commits: dict) -> dict:
         {
             "id": "S4", "phase": "Prefill", "title": "L0 前 Engram 单边 RDMA 异步预取",
             "layerId": "L2", "chapterId": "08_DeepEP源码", "tensorShape": "8,192 × 48 素数哈希槽",
-            "dtype": "FP8 E4M3 + UE8M0 SF", "memoryIo": "CPU DRAM 随机 GET (~264 B/row)", "latencyShare": "与 L0 重叠隐藏 [D]",
+            "dtype": "FP8 E4M3 + UE8M0 SF", "memoryIo": "主机 GET 256 B/行，设备缩放另取 8 B/行", "latencyShare": "与 L0 重叠隐藏 [D]",
             "hardwareUnit": "NIC GIN GDAKI ← Host DRAM", "sourceRepo": "DeepEP",
             "sourcePath": "deep_ep/include/deep_ep/impls/engram/engram_fetch.cuh#L54-L255",
             "sourceUrl": gh("DeepEP", "deep_ep/include/deep_ep/impls/engram/engram_fetch.cuh#L54-L255"),
             "microDetail": "因 N-gram 哈希仅依赖 token ID，Warp 专职化内核在 L0 计算前通过 NCCL GIN 单边 RDMA GET 从 183.11 GiB Host DRAM 异步拉取 L1/L14 嵌入行。",
-            "macroRole": "把原本必爆 B200 显存的 196.61B 记忆外置到廉价 DRAM，并用提前预取把跨机延迟隐藏在主干计算里（C3）。",
+            "macroRole": "表按 ENP 分片。需核对首次消费是否仍等待。Ascend 的表在设备上，不使用这条主机读取路径。",
         },
         {
             "id": "S5", "phase": "Prefill", "title": "Causal Encoder L0–L19 主干前向 (8B)",
@@ -589,7 +589,7 @@ def build_request_traces(commits: dict) -> dict:
             "sourcePath": "deepinfer/model_executor/models/decoder_layer.py#L48-L239",
             "sourceUrl": gh("DeepInfer", "deepinfer/model_executor/models/decoder_layer.py#L48-L239"),
             "microDetail": "L0–L1 纯 SWA，L2–L19 按 r=2 压缩（Full 源层 L2/8/14）。L1/L14 融合 Engram 查表且绕过 Mega-mHC，其余层走 Single-Pass mHC (10d) 与 MXFP4 MoE。",
-            "macroRole": "仅用全模型一半激活参数 (~8B/tok) 完成新输入 8,192 tok 的全部因果表征构建，奠定 TTFT 减半基础（C1/C3/C5）。",
+            "macroRole": "仅用全模型一半激活参数 (~8B/tok) 完成新输入 8,192 tok 的全部因果表征构建，整段 TTFT 仍受排队、图像与移交影响。",
         },
         {
             "id": "S6", "phase": "Prefill", "title": "L20 Global KV 投影与 YoCo 截断",
@@ -991,7 +991,7 @@ def build_layer_architecture(cfg: dict) -> list[dict]:
             "dspark_target": l in dspark_targets,
             "experts": tc["dspark_n_routed_experts"] if l >= n_total else tc["n_routed_experts"],
             "topk": tc["dspark_num_experts_per_tok"] if l >= n_total else tc["num_experts_per_tok"],
-            "shared_experts": tc["n_shared_experts"] if l < n_total else 0,
+            "shared_experts": tc["n_shared_experts"],  # DFlash overrides routed count and top-k only.
             "swa_window": tc["sliding_window"],
         })
     return layers
@@ -1169,6 +1169,8 @@ def main() -> int:
         "searchIndex": search_index,
         "commits": commits,
         "pareto": POINTS,
+        "labInputs": {name: (ROOT / f"scripts/examples/{name}.jsonl").read_text(encoding="utf-8")
+                      for name in ("stream", "decode")},
         "practice": dict(practice, results=analyze(practice),
                          source=(ROOT / "scripts/practice.py").read_text(encoding="utf-8")),
         "training": json.loads((ROOT / "scripts/examples/training.json").read_text(encoding="utf-8")),
@@ -1194,7 +1196,8 @@ def main() -> int:
     print(f"Built {out_file} ({out_file.stat().st_size / 1024 / 1024:.2f} MiB)")
     if SITE_DIR.exists():
         (SITE_DIR / "data").mkdir(parents=True, exist_ok=True)
-        for rel in ("index.html", "app.css", "app.js", "arch_diagrams.js", "figure_guides.js", "performance.js", "training.js", "handbook.js", "handbook.css", "widgets.js", "layer-lab.css", "layer-lab.js"):
+        for rel in ("index.html", "app.css", "app.js", "arch_diagrams.js", "figure_guides.js", "performance.js", "training.js", "handbook.js", "handbook.css", "widgets.js", "layer-lab.css", "layer-lab.js", "labs.css",
+                    "lab-model.js", "labs.js", "lab-budget.js", "lab-benchmark.js", "lab-ptx.js", "lab-tracer.js", "lab-pipeline.js", "lab-parity.js"):
             src = DOCS_DIR / rel
             if src.exists():
                 shutil.copy2(src, SITE_DIR / rel)

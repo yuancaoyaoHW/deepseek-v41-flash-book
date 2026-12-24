@@ -102,6 +102,12 @@ window.Handbook = (() => {
     for (const key of ["PREFILL_ATTEMPT_INTERVAL","PREFILL_ANY_ATTEMPT_INTERVAL","MOE_LB_STAT_INTERVAL","NCCL_MEMORY_SAMPLE_INTERVAL_STEPS"]) {
       if (v[key]<1) invalid.push(key+" 至少为 1。");
     }
+    const minimum = cfg.candidate_topk_blocks * cfg.candidate_block_size * 2 * 8;
+    if(v.INDEX_ATTN_MEMORY_LIMIT<minimum) invalid.push(`候选索引的 8 行 BF16 至少需要 ${minimum} B，完整位置层可能需要更多。`);
+    if(v.USE_MULTIMODAL_POOL && v.MULTIMODAL_POOL_SIZE_GB<=0) invalid.push("多模态池启用时容量必须大于 0。");
+    if(!v.ENFORCE_EAGER && mode!=="PROMPT" && (v.CUDAGRAPH_BATCH_SIZE_INTERVAL<=0 ||
+       (n>0&&!v.DFLASH_ENFORCE_EAGER&&v.DFLASH_CUDAGRAPH_BATCH_SIZE_INTERVAL<=0)))
+      invalid.push("启用的图档位步长必须大于 0。");
     if(!v.XGRAMMAR_DISABLE_CACHE && v.XGRAMMAR_CACHE_LIMIT_BYTES<=0) risks.push("语法缓存没有正的容量限制。");
     if(v.FORCE_LOAD_BALANCE) risks.push("使用了合成路由，不可作为真实业务和质量结果。");
     if(v.DECODE_PERF_CACHE_DIR!==null) risks.push("检查曲线目录是否独占。清理会尝试移除命名不合规的普通文件。");
@@ -115,7 +121,10 @@ window.Handbook = (() => {
     const table=rows*cfg.engram_head_dim/2**30;
     const placement=isAsc ? `Ascend 设备表与缩放约 ${(table*33/32).toFixed(2)} GiB/卡` :
       `NVIDIA ${v.ENGRAM_FORCE_GPU_STORAGE?"设备":"主机"}表约 ${table.toFixed(2)} GiB/rank，缩放另算`;
-    return {invalid,risks,seen,history,ring,graphs,slots,top,placement,deterministic,values:v};
+    const covered = new Set(("ACCELERATOR USE_NEXTN_DECODE DFLASH_CONFIDENCE_HEAD_TEMPERATURE MAX_BACKTRACKING_TOKENS YOCO_PREFILL_TRUNCATION_MODE YOCO_PREFILL_KEEP_TOKENS OVERRIDE_NUM_EXTRA_EXPERTS EXPERT_REARRANGEMENT_STEP_INTERVAL EXPERT_COUNT_WINDOW_SIZE SAMPLER_FORCE_TOPK MAX_TOP_LOGPROBS PREFILL_ATTEMPT_INTERVAL PREFILL_ANY_ATTEMPT_INTERVAL MOE_LB_STAT_INTERVAL NCCL_MEMORY_SAMPLE_INTERVAL_STEPS INDEX_ATTN_MEMORY_LIMIT USE_MULTIMODAL_POOL MULTIMODAL_POOL_SIZE_GB ENFORCE_EAGER CUDAGRAPH_BATCH_SIZE_INTERVAL DFLASH_CUDAGRAPH_BATCH_SIZE_INTERVAL XGRAMMAR_DISABLE_CACHE XGRAMMAR_CACHE_LIMIT_BYTES FORCE_LOAD_BALANCE DECODE_PERF_CACHE_DIR DISABLE_SYNC_GUARD TARGET_SAMPLING_ENFORCE_EAGER DFLASH_ENFORCE_EAGER BATCH_INVARIANT ENABLE_MTP_VARLEN ENGRAM_FORCE_GPU_STORAGE ZERO_OVERHEAD_SCHEDULING").split(" "));
+    const untested=[...seen].filter(k=>!covered.has(k));
+    if(untested.length)risks.push("仅完成类型解析，未核验运行约束 · "+untested.join("、"));
+    return {invalid,risks,seen,history,ring,graphs,slots,top,placement,deterministic,values:v,untested};
   }
 
   function widgets({cardShell,stats,esc}) {

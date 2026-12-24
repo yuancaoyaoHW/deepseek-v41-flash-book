@@ -1,5 +1,5 @@
 /* Lab 1. A classic script so the offline reader also works from file://. */
-window.mountLayerLab = function mountLayerLab(root, data) {
+window.mountLayerLab = function mountLayerLab(root, data, ctx) {
   "use strict";
   const { layers: records, config } = data;
   // SWA-only records have a local kv_source, but no global KV or index.
@@ -38,9 +38,9 @@ window.mountLayerLab = function mountLayerLab(root, data) {
   const lastUser = (field, source) => ends[field].get(source);
   const last = layers.length - 1;
   // Start on a reuse layer with distinct KV and Top-512 sources.
-  let n = Math.min(34, last),
-    lens = "path",
-    info = "",
+  let n = ctx.s.layer,
+    lens = ctx.s.lens,
+    info = ctx.s.info,
     speed = 1,
     timer = null;
   root.innerHTML = `
@@ -71,9 +71,11 @@ window.mountLayerLab = function mountLayerLab(root, data) {
         <button type="button" data-lens="range" aria-pressed="false"><svg viewBox="0 0 18 18"><path d="M9 3v4M3 12V9q0-2 2-2h8q2 0 2 2v3M9 7v5"/><circle cx="3" cy="14" r="1.5"/><circle cx="9" cy="14" r="1.5"/><circle cx="15" cy="14" r="1.5"/></svg>共享范围</button>
       </div>
     </div>
+    <div class="lx-layer-modes"></div>
     <div class="drawing"></div>
     <div class="reading"><div class="insight" aria-live="polite"></div><div class="increment"></div></div>
   </div>
+  <div class="lx-layer-exec"></div>
   <div class="nav-wrap">
     <div class="rail"></div>
     <div class="markers"></div>
@@ -86,12 +88,12 @@ window.mountLayerLab = function mountLayerLab(root, data) {
 </div>
 
  <div class="layer-notes">
-   <span>主干 Mega-mHC 资格 ${backbone.filter((l) => l.mega_mhc).length} / ${backbone.length} · Engram 表 196.61B + 投影 0.31B</span>
+   <span>结构取自固定配置，图中为跨层共享基线。融合须按每次调用判断。</span>
    <nav aria-label="相关章节">
      <a href="#ch:02_CED与Attention">02 CED 与 Attention</a>
      <a href="#ch:04_Engram与mHC">04 Engram 与 mHC</a>
    </nav>
-   <span>层配置来自 <code>sources/hf_v41_flash/config.json</code>，动画展示静态依赖关系。</span>
+   <span><a href="#ch:05_DSpark推测解码">05 DSpark</a></span>
  </div>`;
   const app = root.querySelector("#dsv41-flow");
   const el = (q) => app.querySelector(q),
@@ -552,7 +554,7 @@ window.mountLayerLab = function mountLayerLab(root, data) {
         ["路由专家", `${l.experts} 个 · Top-${l.topk}`],
         ["共享专家", l.shared_experts + " 个"],
         ["Engram", l.eng ? "注入" : "无"],
-        ["Mega-mHC 资格", l.draft ? "不适用" : l.mega_mhc ? "具备" : "绕过"],
+        ["注意力前的 mHC 边界", l.draft ? "另查草稿路径" : !n ? "首层无前序 post" : l.mega_mhc ? "还需匹配形状与延后数据" : "Engram 干预，绕过"],
         ["DSpark 特征", l.draft ? "使用 " + targetLabel + " 特征" : l.dspark_target ? "提供特征" : "无"],
       ];
       extra.innerHTML = "<dl>" + vals.map(([key, v]) => `<div><dt>${key}</dt><dd>${v}</dd></div>`).join("") + "</dl>";
@@ -568,6 +570,38 @@ window.mountLayerLab = function mountLayerLab(root, data) {
         "</div><div>每个条目包含 288 B 的主 KV 和 68 B 的 Indexer K。L2、L8、L14 每两个 token 写入一条，L20 每个 token 写入一条。这里仅计全局缓存。</div>";
     } else extra.innerHTML = "";
   }
+  const {group,mark,grid,src,hop,chapter,num}=ctx;
+  el(".lx-layer-modes").innerHTML=group("phase",[["prefill","Prefill"],["decode","Decode"],["draft","DSpark"]],ctx.s.phase);
+  const comparison=document.createElement("div");
+  comparison.className="lx-card";
+  root.append(comparison);
+  function renderExecution(l){
+    const s=ctx.s,r=ctx.budget(s),prefill=s.phase==="prefill",draft=s.phase==="draft";
+    mark(app,"phase",s.phase);
+    const q=l.draft ? (draft ? s.b*s.nextn : 0) : draft?0:prefill?(n<20?r.work:r.decoder):r.queries;
+    const note=l.draft ? (prefill?"预填充只播种草稿窗口，不做完整草稿前向。":draft?
+       (s.nextn?"三层草稿接收主干特征，生成下一轮候选。":"未启用推测。"):"先由目标模型验证前一轮草稿。"):
+       draft?(l.dspark_target?"当前层提供特征，交给草稿分支。":"此阶段不重复执行主干。"):
+       prefill&&n===20?`所有 ${num(r.work)} 个新增位置投影 KV，只有尾部查询。`:
+       prefill?"按单个请求新增段计算。":"按一个 DP 副本算，动态验证显示行数上限。";
+    const size=!q?"本阶段无新增查询":l.draft?`${num(q)} 个草稿位置`:`[${num(q)}, 4, 5120]`;
+    el(".lx-layer-exec").innerHTML=`<div><b>${size} · BF16</b><span>${note}</span></div>
+      <small>${s.reuse&&s.fp4?"图示为模型的静态依赖，行数为逻辑工作量。":"反事实仅在容量推演中生效，层图保留原始结构。"}${s.cp>1?"CP 重排前。":""}</small>`;
+    const origin=l.draft?"model_executor/models/v4_modules/builder.py#L108-L124":l.eng?"model_executor/models/decoder_layer.py#L111-L118":
+      l.m==="Reindex"?"model_executor/models/v4_modules/index_attn.py#L96-L118":"model_executor/models/v4_modules/attn.py#L719-L728";
+    comparison.innerHTML=`<div class="lx-cardline"><h2>同一份缓存，三种读法</h2><span class="lx-tag">点击层号定位</span></div>
+      <div class="lx-three">${[20,24,25].map((id,i)=>`<button type="button" data-layer-jump="${id}" aria-pressed="${n===id}">
+        <b>L${id}　${layers[id].m}</b><span>KV 源 L${layers[id].k} · 索引源 L${layers[id].t}</span><small>${["写入全局 KV，产生候选池","在候选池内重新打分","按已有位置取值，仍计算自己的查询"][i]}</small></button>`).join("")}</div>
+      <div class="lx-links">${src("DeepInfer","deepinfer/"+origin,"L"+l.n+" 实现入口")}
+      ${l.draft?chapter("05","草稿模型"):l.eng?chapter("04","嵌入与干预"):l.m==="Reindex"?chapter("10","稀疏选择"):chapter("06","注意力算子")}
+      ${hop("kvcalc","带入容量模型")}${hop("tracer","沿请求追踪")}</div>`;
+  }
+  comparison.onclick=e=>{const b=e.target.closest("[data-layer-jump]");if(b){choose(+b.dataset.layerJump);app.scrollIntoView({block:"start"});}};
+  ctx.buttons(app,"data-phase",phase=>{
+    ctx.commit({phase});
+    choose(phase==="draft"?40:n>=40?24:n);
+  });
+
   function transport() {
     const b = el("[data-play]");
     b.querySelector("path").setAttribute("d", timer ? "M5 4h3v12H5zM12 4h3v12h-3z" : "M5 3.5 16 10 5 16.5Z");
@@ -581,6 +615,8 @@ window.mountLayerLab = function mountLayerLab(root, data) {
   }
   function paint() {
     const l = layers[n];
+    ctx.commit({layer:n,lens,info});
+    renderExecution(l);
     el("select").value = n;
     el(".phase").textContent = l.stage;
     el(".mode").textContent = l.m;
@@ -609,6 +645,7 @@ window.mountLayerLab = function mountLayerLab(root, data) {
     stop();
     if (n === last) {
       n = 0;
+      if(ctx.s.phase==="draft")ctx.commit({phase:"decode"});
       paint();
     }
     timer = setInterval(() => {
@@ -617,6 +654,7 @@ window.mountLayerLab = function mountLayerLab(root, data) {
         return;
       }
       n++;
+      if(n===config.num_hidden_layers && ctx.s.phase==="decode")ctx.commit({phase:"draft"});
       if (n >= last) stop();
       paint();
     }, 1650 / speed);
@@ -627,6 +665,8 @@ window.mountLayerLab = function mountLayerLab(root, data) {
     const focused = app.contains(document.activeElement) ? document.activeElement : null;
     stop();
     n = id;
+    if(n>=config.num_hidden_layers && ctx.s.phase==="decode")ctx.commit({phase:"draft"});
+    if(n<config.num_hidden_layers && ctx.s.phase==="draft" && !layers[n].dspark_target)ctx.commit({phase:"decode"});
     paint();
     if (focused && !focused.isConnected) el('.col[aria-pressed="true"]').focus({ preventScroll: true });
   }
@@ -647,6 +687,7 @@ window.mountLayerLab = function mountLayerLab(root, data) {
     } else if ("info" in d) {
       stop();
       info = d.info === info ? "" : d.info;
+      ctx.commit({info});
       updateInfo();
       if (info) el(".extra").scrollIntoView({ block: "nearest" });
     } else if ("lens" in d) {

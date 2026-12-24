@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="DeepSeek-V4.1-Flash 全栈架构与底层推理系统源码导读在线电子书：从 CED/CSA2/MoE/Engram/mHC/DSpark 到 FlashMLA/DeepGEMM/DeepEP/DeepSelect/DeepInfer/3FS、分布式训练、异步后训练与训推一致性，含 6 大交互式 AI Infra 工程实验室。" />
+  <meta name="description" content="DeepSeek-V4.1-Flash 全栈架构与底层推理系统源码导读在线电子书：从 CED/CSA2/MoE/Engram/mHC/DSpark 到 FlashMLA/DeepGEMM/DeepEP/DeepSelect/DeepInfer/3FS、分布式训练、异步后训练与训推一致性，含 8 大交互式 AI Infra 工程实验室。" />
   <meta property="og:title" content="DeepSeek-V4.1-Flash · AI Infra 全栈源码导读在线电子书" />
-  <meta property="og:description" content="36 篇源码与系统导读、全栈因果地图与单请求解剖标本、交互式架构图、KaTeX 公式、证据筛选与 6 大 AI Infra 工程实验室。" />
+  <meta property="og:description" content="36 篇源码与系统导读、全栈因果地图与单请求解剖标本、交互式架构图、KaTeX 公式、证据筛选与 8 大 AI Infra 工程实验室。" />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%232563eb'/%3E%3Cstop offset='100%25' stop-color='%237c3aed'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='url(%23g)'/%3E%3Ctext x='50%25' y='54%25' text-anchor='middle' dominant-baseline='middle' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='28' font-weight='800' fill='%23ffffff'%3EDS%3C/text%3E%3C/svg%3E" />
   <title>DeepSeek-V4.1-Flash · AI Infra 全栈源码导读在线电子书</title>
@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="./app.css" />
   <link rel="stylesheet" href="./layer-lab.css" />
   <link rel="stylesheet" href="./handbook.css" />
+  <link rel="stylesheet" href="./labs.css" />
 </head>
 <body>
   <!-- Top Bar -->
@@ -50,31 +51,15 @@
     <!-- Left Sidebar -->
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-section">
-        <div class="sidebar-section-title">交互式工程实验室</div>
-        <button class="nav-lab-btn" data-lab="layers">
-          <span class="lab-ico">▤</span>
-          <span>40+3 层架构解剖器</span>
-        </button>
-        <button class="nav-lab-btn" data-lab="kvcalc">
-          <span class="lab-ico">⛁</span>
-          <span>KV / 显存预算计算器</span>
-        </button>
-        <button class="nav-lab-btn" data-lab="roofline">
-          <span class="lab-ico">⟠</span>
-          <span>Roofline &amp; P:D 配比</span>
-        </button>
-        <button class="nav-lab-btn" data-lab="envptx">
-          <span class="lab-ico">⌘</span>
-          <span>环境变量 &amp; PTX 速查</span>
-        </button>
-        <button class="nav-lab-btn" data-lab="tracer">
-          <span class="lab-ico">▸</span>
-          <span>单请求步进追踪器</span>
-        </button>
-        <button class="nav-lab-btn" data-lab="whatif">
-          <span class="lab-ico">⇄</span>
-          <span>因果反事实沙盘</span>
-        </button>
+        <div class="sidebar-section-title">交互式工程实验室 · 8</div>
+        <button class="nav-lab-btn" data-lab="layers"><span class="lab-ico">01</span><span>层间数据流</span></button>
+        <button class="nav-lab-btn" data-lab="kvcalc"><span class="lab-ico">02</span><span>容量与并发预算</span></button>
+        <button class="nav-lab-btn" data-lab="roofline"><span class="lab-ico">03</span><span>Benchmark 与配卡</span></button>
+        <button class="nav-lab-btn" data-lab="envptx"><span class="lab-ico">04</span><span>配置对照与 PTX</span></button>
+        <button class="nav-lab-btn" data-lab="tracer"><span class="lab-ico">05</span><span>请求执行追踪</span></button>
+        <button class="nav-lab-btn" data-lab="whatif"><span class="lab-ico">06</span><span>架构反事实对照</span></button>
+        <button class="nav-lab-btn" data-lab="pipeline"><span class="lab-ico">07</span><span>分布式训练流水线</span></button>
+        <button class="nav-lab-btn" data-lab="parity"><span class="lab-ico">08</span><span>训推一致性诊断</span></button>
       </div>
       <div class="sidebar-divider"></div>
       <div id="nav-tree" class="nav-tree"></div>
@@ -182,6 +167,14 @@
   <script src="./handbook.js"></script>
   <script src="./widgets.js"></script>
   <script src="./layer-lab.js"></script>
+  <script src="./lab-model.js"></script>
+  <script src="./labs.js"></script>
+  <script src="./lab-budget.js"></script>
+  <script src="./lab-benchmark.js"></script>
+  <script src="./lab-ptx.js"></script>
+  <script src="./lab-tracer.js"></script>
+  <script src="./lab-pipeline.js"></script>
+  <script src="./lab-parity.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

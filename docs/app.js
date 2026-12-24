@@ -13,14 +13,7 @@
   const STORAGE_THEME = "dsv41_theme";
   const STORAGE_READ = "dsv41_read_chapters";
   const STORAGE_MINIMAP = "dsv41_minimap_collapsed";
-  const LAB_TITLES = {
-    layers: "Lab 1 · 40+3 层架构解剖器",
-    kvcalc: "Lab 2 · KV / 显存预算计算器",
-    roofline: "Lab 3 · Roofline & P:D 配比",
-    envptx: "Lab 4 · 环境变量 & PTX 速查",
-    tracer: "Lab 5 · 单请求步进追踪器",
-    whatif: "Lab 6 · 因果反事实沙盘",
-  };
+  const LAB_TITLES=Object.fromEntries(window.Labs.keys.map((id,i)=>[id,`Lab ${i+1} · ${window.Labs.titles[id]}`]));
   const chapterMap = new Map(DATA.chapters.map((c) => [c.id, c]));
   const filenameToId = new Map(DATA.chapters.map((c) => [c.filename, c.id]));
   const glossaryMap = new Map();
@@ -37,8 +30,7 @@
   let dimUnmatchedEv = false;
   let minimapCollapsed = localStorage.getItem(STORAGE_MINIMAP) === "1";
   let sectionIndexCache = null;
-  let tracerTimer = null;
-  let disposeLayerLab = null;
+  let disposeLab = null;
   let focusedChainId = null;
   let lbState = { scale: 1, tx: 0, ty: 0, w: 0, h: 0, svgText: "" };
   let renderSeq = 0;
@@ -46,17 +38,9 @@
   let scrollRafPending = false;
 
   function leaveCurrentView() {
-    stopTracerPlay();
-    disposeLayerLab?.();
-    disposeLayerLab = null;
+    disposeLab?.();
+    disposeLab = null;
     hideGlossaryPopover();
-  }
-
-  function stopTracerPlay() {
-    if (tracerTimer) {
-      clearInterval(tracerTimer);
-      tracerTimer = null;
-    }
   }
 
   const $ = (sel) => document.querySelector(sel);
@@ -1487,16 +1471,16 @@
     if (!q) {
       const secs = buildFullSectionIndex();
       $("#search-stats").textContent = `全量小节检索：${DATA.chapters.length} 章 · ${secs.length} 个小节 · ${DATA.environVars.length} 个 DEEPINFER_* 变量 · ${(DATA.glossary || []).length} 条术语`;
-      res.innerHTML = `
-        <div class="search-hit" data-lab-go="tracer"><div class="search-hit-title">▸ 打开 Lab 5「单请求步进追踪器」</div><div class="search-hit-sub">逐阶段追踪 128K Prefill 与 EP64 Decode 的张量、带宽与源码</div></div>
-        <div class="search-hit" data-lab-go="whatif"><div class="search-hit-title">⇄ 打开 Lab 6「因果反事实沙盘」</div><div class="search-hit-sub">拨动 8 个架构开关，实时模拟 KV/3FS/HBM/吞吐连锁雪崩</div></div>
-        <div class="search-hit" data-lab-go="envptx"><div class="search-hit-title">⌘ 打开 Lab 4「环境变量 &amp; PTX 速查工作台」</div><div class="search-hit-sub">浏览全部 ${DATA.environVars.length} 个 DEEPINFER_* 配置与 ${DATA.symbolCatalog.length} 个 Kernel/PTX 符号</div></div>
-      `;
+      res.innerHTML=window.Labs.keys.map(id=>`<button type="button" class="search-hit" data-lab-go="${id}"><span class="search-hit-title">${escapeHtml(LAB_TITLES[id])}</span></button>`).join("");
       res.querySelectorAll("[data-lab-go]").forEach((el) => el.addEventListener("click", () => { closeSearch(); openLab(el.dataset.labGo); }));
       return;
     }
     const tokens = q.split(/\s+/).filter(Boolean);
     const hits = [];
+    for (const lab of window.Labs.keys) {
+      const title=LAB_TITLES[lab];
+      if(tokens.every(t=>(title+" "+lab).toLowerCase().includes(t)))hits.push({kind:"lab",lab,score:27,title,sub:"打开交互实验",snip:""});
+    }
 
     // 1. Env vars
     DATA.environVars.forEach((ev) => {
@@ -1553,125 +1537,36 @@
       el.addEventListener("click", () => {
         const h = shown[Number(el.dataset.idx)];
         closeSearch();
-        if (h.ch) navigateToChapter(h.ch, true, h.secId || null);
+        if (h.lab) openLab(h.lab);
+        else if (h.ch) navigateToChapter(h.ch, true, h.secId || null);
         else if (h.url) window.open(h.url, "_blank");
       });
     });
   }
 
-  // ---------- 6 Interactive AI Infra Labs ----------
+  // ---------- Offline experiment workbench ----------
   function openLab(labId, pushHash = true, initialStepId = null) {
+    if (!window.Labs.keys.includes(labId)) return navigateToChapter(DATA.chapters[0].id,false);
     leaveCurrentView();
     activeView = { type: "lab", id: labId };
-    document.title = `${LAB_TITLES[labId] || labId} · ${BASE_TITLE}`;
+    document.title = `${LAB_TITLES[labId]} · ${BASE_TITLE}`;
     closeMobileSidebar();
     if (pushHash) {
-      const nextHash = `lab:${labId}${labId === "tracer" && initialStepId ? "@" + initialStepId : ""}`;
-      if (location.hash.slice(1) !== nextHash) {
-        if (history.pushState) history.pushState(null, "", `#${nextHash}`);
-        else location.hash = nextHash;
-      }
+      const next = window.Labs.route(labId);
+      if (location.hash !== next) history.pushState(null,"",next);
     }
     updateActiveNav();
     $("#chapter-view").classList.add("hidden");
     const lv = $("#lab-view");
     lv.classList.remove("hidden");
-    $("#right-rail").style.visibility = "hidden";
-    $("#main-pane").scrollTo({ top: 0, behavior: "instant" });
-
-    if (labId === "layers") disposeLayerLab = window.mountLayerLab(lv, DATA);
-    else if (labId === "kvcalc") renderLabKvCalc(lv);
-    else if (labId === "roofline") renderLabRoofline(lv);
-    else if (labId === "envptx") renderLabEnvPtx(lv);
-    else if (labId === "tracer") renderLabTracer(lv, initialStepId);
-    else if (labId === "whatif") renderLabWhatIf(lv);
+    $("#right-rail").style.visibility="hidden";
+    $("#main-pane").scrollTo({top:0,behavior:"instant"});
+    disposeLab = window.Labs.mount(lv,labId,{
+      readHash:!pushHash,initialStep:initialStepId,go:id=>openLab(id),chapterGo:navigateToChapter,
+      toast:showToast,chain:focusedChainId,envLab:renderLabEnvPtx,perfLab:renderLabRoofline
+    });
+    focusedChainId=null;
     updateScrollState();
-  }
-
-  function renderLabKvCalc(root) {
-    root.innerHTML = `
-      <div class="lab-header">
-        <h1>Lab 2 · KV Cache 与 HBM / Host DRAM / SSD 预算计算器</h1>
-        <p>严格依据教材第 02、04、12、16 章核验公式：<code>V4.1-Flash = 890 B/tok</code>（Main FP4 288B + Index MXFP4 68B，<code>2.5 entry/tok</code>），部署问答中的主机 SWA 快照为 <code>1,415,040 B/seq</code>（开源状态与移交量见第 12 章），路由权重 MXFP4 EP 分片 + Engram <code>183.11 GiB</code> DRAM / <code>5.72 GiB</code> HBM SF。这里假设 ENP 与 EP 相等、组内只有一个高速互联域，缩放按组均分。跨域或设备驻留见附录 C。</p>
-      </div>
-      <div class="lab-card lab-grid-2">
-        <div>
-          <div class="ctrl-row"><label><span>Context Length（tokens）</span><strong id="kv-ctx-lbl">131,072</strong></label><input type="range" id="kv-ctx" min="2" max="10" step="1" value="7" /></div>
-          <div class="ctrl-row"><label><span>并发请求数 Batch Size</span><strong id="kv-bs-lbl">64</strong></label><input type="range" id="kv-bs" min="1" max="512" step="1" value="64" /></div>
-        </div>
-        <div>
-          <div class="ctrl-row"><label><span>EP 并行规模</span><strong id="kv-ep-lbl">EP64</strong></label>
-            <select id="kv-ep"><option value="4">EP4 (SM100 Prefill)</option><option value="8">EP8 (Ascend Prefill)</option><option value="16">EP16</option><option value="32">EP32</option><option value="64" selected>EP64 (Decode)</option></select>
-          </div>
-          <div class="ctrl-row"><label><span>SWA 持久化模式</span><strong>对比参考</strong></label>
-            <select id="kv-swa"><option value="replay" selected>V4.1 Bounded Replay（不存 SSD，仅 1.35 MiB DRAM/seq）</option><option value="ssd">传统全量持久化（参考对比）</option></select>
-          </div>
-        </div>
-      </div>
-      <div class="lab-grid-4" id="kv-kpis" style="margin-bottom:16px"></div>
-      <div class="lab-card">
-        <h3 style="margin-top:0">各代模型的全局 KV 占用</h3>
-        <p class="w-muted">按当前上下文长度和批量计算。条长使用对数刻度，右侧为实际容量。</p>
-        <div id="kv-bars"></div>
-      </div>
-    `;
-    const ctxValues = [4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576];
-    function update() {
-      const ctx = ctxValues[Number($("#kv-ctx").value) - 2];
-      const bs = Number($("#kv-bs").value);
-      const ep = Number($("#kv-ep").value);
-      const swaMode = $("#kv-swa").value;
-      $("#kv-ctx-lbl").textContent = ctx.toLocaleString();
-      $("#kv-bs-lbl").textContent = String(bs);
-      $("#kv-ep-lbl").textContent = `EP${ep}`;
-
-      const v41GlobalGiB = (ctx * bs * 890) / 1024 ** 3;
-      const v41BlockAlignedGiB = (Math.ceil(ctx / 128) * bs * 114048) / 1024 ** 3;
-      const swaHostBytes = bs * 1415040;
-      const swaHostMiB = swaHostBytes / 1024 ** 2;
-      const swaFullBytes = 40 * 528 * ctx * bs;
-      const swaFullGiB = swaFullBytes / 1024 ** 3;
-      const swaRatio = swaHostBytes > 0 ? swaFullBytes / swaHostBytes : 0;
-      const swaKpiTitle = swaMode === "replay" ? "Enc 20L SWA 短期池" : "40L 全量 SWA 持久化对比";
-      const swaKpiValue = swaMode === "replay"
-        ? `${swaHostMiB.toFixed(1)} MiB`
-        : `${swaFullGiB >= 1024 ? (swaFullGiB / 1024).toFixed(2) + " TiB" : swaFullGiB.toFixed(2) + " GiB"}`;
-      const swaKpiSub = swaMode === "replay"
-        ? "Host DRAM 1.35 MiB/seq · SSD 写 0 B"
-        : `40×528 B/tok · Replay 省 ${swaRatio.toFixed(0)}×`;
-
-      const routedPerGpuGiB = 268.95 / ep; // 543.58B * 0.53125 B / 1024^3 ≈ 268.95 GiB
-      const sharedAndAttnGiB = 15.0; // approx FP8 shared + attn + dense/norm/head
-      const engramSfHbmGiB = 5.72 / ep; // LSA sharded across EP
-      const totalV41HbmPerGpu = routedPerGpuGiB + sharedAndAttnGiB + engramSfHbmGiB + v41BlockAlignedGiB / ep;
-
-      $("#kv-kpis").innerHTML = `
-        <div class="kpi-card"><div class="kpi-label">Global KV（集群净载荷）</div><div class="kpi-value">${v41GlobalGiB.toFixed(2)} GiB</div><div class="kpi-sub">128-tok 对齐后 ${v41BlockAlignedGiB.toFixed(2)} GiB</div></div>
-        <div class="kpi-card"><div class="kpi-label">${swaKpiTitle}</div><div class="kpi-value">${swaKpiValue}</div><div class="kpi-sub">${swaKpiSub}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Engram 分层（全量）</div><div class="kpi-value">183.11 GiB</div><div class="kpi-sub">FP8 Host DRAM + 5.72 GiB HBM SF</div></div>
-        <div class="kpi-card"><div class="kpi-label">单卡粗估 HBM 占用</div><div class="kpi-value">${totalV41HbmPerGpu.toFixed(1)} GiB</div><div class="kpi-sub">按 DP=EP 平均分摊全局 KV，未计设备状态池、图池和临时工作区</div></div>
-      `;
-
-      const gens = [
-        { name: "DeepSeek-V1 (389 KB)", b: 389120 },
-        { name: "DeepSeek-V3 (70.3 KB)", b: 70272 },
-        { name: "DeepSeek-V3.2 (~47.2 KB)", b: 47200 },
-        { name: "V4-Pro (~4.86 KB)", b: 4862 },
-        { name: "V4-Flash (~3.40 KB)", b: 3395 },
-        { name: "V4.1-Flash (890 B)", b: 890 },
-      ];
-      const maxVal = (ctx * bs * gens[0].b) / 1024 ** 3;
-      $("#kv-bars").innerHTML = gens.map((g) => {
-        const gib = (ctx * bs * g.b) / 1024 ** 3;
-        const pct = Math.max(0.8, (Math.log10(Math.max(1, gib * 100)) / Math.log10(Math.max(10, maxVal * 100))) * 100);
-        return `<div class="bar-row"><div class="bar-label">${g.name}</div><div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%"></div></div><div class="bar-val">${gib >= 1024 ? (gib/1024).toFixed(2) + " TiB" : gib.toFixed(2) + " GiB"}</div></div>`;
-      }).join("");
-    }
-    $("#kv-ctx").addEventListener("input", update);
-    $("#kv-bs").addEventListener("input", update);
-    $("#kv-ep").addEventListener("change", update);
-    $("#kv-swa").addEventListener("change", update);
-    update();
   }
 
   function renderLabRoofline(root) {
@@ -1771,268 +1666,6 @@
     render();
   }
 
-  // ---------- Lab 5: End-to-End Request Stepper ----------
-  function renderLabTracer(root, initialStepId = null) {
-    const traces = DATA.requestTraces || {};
-    let scenarioKey = "decode_ep64";
-    if (initialStepId && traces.prefill_128k?.steps?.some((s) => s.id === initialStepId)) {
-      scenarioKey = "prefill_128k";
-    }
-    let stepIdx = 0;
-    if (initialStepId && traces[scenarioKey]) {
-      const found = traces[scenarioKey].steps.findIndex((s) => s.id === initialStepId);
-      if (found >= 0) stepIdx = found;
-    }
-
-    root.innerHTML = `
-      <div class="lab-header">
-        <h1>Lab 5 · 单请求 / 单 Token 全栈步进追踪器</h1>
-        <p>跟随一个 <strong>128K 请求</strong>，逐步核对输入形状、执行条件和源码。阶段编号用于定位各个模块，计算可能跨轮或重叠。S12、S13 放大 L24 的一次查询。时间份额为教学估算。</p>
-      </div>
-      <div class="lab-card">
-        <div class="tracer-bar">
-          <div class="chip-bar" style="margin-bottom:0">
-            <button type="button" class="filter-pill" data-sc="prefill_128k">${escapeHtml(traces.prefill_128k?.label || "Prefill 128K")}</button>
-            <button type="button" class="filter-pill" data-sc="decode_ep64">${escapeHtml(traces.decode_ep64?.label || "Decode EP64")}</button>
-          </div>
-          <div class="tracer-controls">
-            <button type="button" class="btn-sm" id="tr-prev">← 上一步</button>
-            <button type="button" class="btn-sm" id="tr-play">▶ 自动播放</button>
-            <button type="button" class="btn-sm" id="tr-next">下一步 →</button>
-            <button type="button" class="btn-sm" id="tr-reset">⟲ 重置</button>
-          </div>
-        </div>
-        <div id="tr-subtitle" style="font-size:12px;color:var(--text-muted);margin-top:8px"></div>
-        <div id="tr-steps" class="tracer-steps"></div>
-      </div>
-      <div class="lab-card" id="tr-detail"></div>
-    `;
-
-    function draw() {
-      const sc = traces[scenarioKey];
-      if (!sc || !sc.steps?.length) return;
-      root.querySelectorAll("[data-sc]").forEach((b) => b.classList.toggle("active", b.dataset.sc === scenarioKey));
-      $("#tr-subtitle").textContent = sc.subtitle || "";
-      $("#tr-steps").innerHTML = sc.steps.map((st, i) => `
-        <button type="button" class="tracer-step-pill${i === stepIdx ? " active" : ""}" data-st="${i}">
-          <strong>${escapeHtml(st.id)} · ${escapeHtml(st.layerId)}</strong>
-          <span>${escapeHtml(st.title)}</span>
-        </button>
-      `).join("");
-      $("#tr-steps").querySelectorAll("[data-st]").forEach((b) => b.addEventListener("click", () => {
-        stopTracerPlay();
-        $("#tr-play").textContent = "▶ 自动播放";
-        stepIdx = Number(b.dataset.st);
-        draw();
-      }));
-
-      const st = sc.steps[stepIdx];
-      // Keep the selected step when copying a link or using Back, without a history entry per frame.
-      if (location.hash.startsWith("#lab:tracer") && history.replaceState) {
-        history.replaceState(history.state, "", `#lab:tracer@${st.id}`);
-      }
-      const layers = DATA.systemLayers || [];
-      const radar = layers.map((l) => `<span class="tracer-layer-badge${l.id === st.layerId ? " active" : ""}">${escapeHtml(l.short)}</span>`).join("");
-      const chLabel = chapterMap.get(st.chapterId)?.label || st.chapterId;
-      const related = chapterMap.get(st.relatedChapter);
-      $("#tr-detail").innerHTML = `
-        <div class="tracer-radar">${radar}</div>
-        <h2 style="margin:0 0 12px;font-size:19px">${escapeHtml(st.id)} · ${escapeHtml(st.title)} <span class="meta-pill" style="margin-left:6px">${escapeHtml(st.phase)}</span></h2>
-        <div class="lab-grid-4" style="margin-bottom:14px">
-          <div class="kpi-card"><div class="kpi-label">张量 Shape / 数据格式</div><div class="kpi-value" style="font-size:14.5px">${escapeHtml(st.tensorShape)}</div><div class="kpi-sub">${escapeHtml(st.dtype)}</div></div>
-          <div class="kpi-card"><div class="kpi-label">显存 / 通信流量</div><div class="kpi-value" style="font-size:14.5px">${escapeHtml(st.memoryIo)}</div><div class="kpi-sub">示例输入下的估算</div></div>
-          <div class="kpi-card"><div class="kpi-label">耗时占比 / 瓶颈</div><div class="kpi-value" style="font-size:14.5px">${escapeHtml(st.latencyShare)}</div><div class="kpi-sub">整体基准与阶段估算分开看</div></div>
-          <div class="kpi-card"><div class="kpi-label">执行硬件单元</div><div class="kpi-value" style="font-size:14.5px">${escapeHtml(st.hardwareUnit)}</div><div class="kpi-sub">${escapeHtml(st.sourceRepo)}</div></div>
-        </div>
-        <div class="lab-grid-2">
-          <div class="kpi-card"><div class="kpi-label" style="color:var(--ev-c);font-weight:700">微观执行细节（Micro）</div><p style="margin:6px 0 0;font-size:13px">${escapeHtml(st.microDetail)}</p></div>
-          <div class="kpi-card"><div class="kpi-label" style="color:var(--ev-a);font-weight:700">在整体系统中的作用（Macro）</div><p style="margin:6px 0 0;font-size:13px">${escapeHtml(st.macroRole)}</p></div>
-        </div>
-        <div class="tracer-footer">
-          <button type="button" class="btn-primary" id="tr-go-ch">${escapeHtml(chLabel)} →</button>
-          ${related ? `<button type="button" class="btn-sm" id="tr-go-related">${escapeHtml(related.label)} →</button>` : ""}
-          ${st.sourceUrl ? `<a class="btn-sm ext-link" href="${escapeHtml(st.sourceUrl)}" target="_blank" rel="noopener">源码 · ${escapeHtml(st.sourceRepo)}/${escapeHtml(st.sourcePath)}</a>` : ""}
-          <button type="button" class="btn-sm" id="tr-go-00b" style="margin-left:auto">查看 00B 全栈瀑布总账</button>
-        </div>
-      `;
-      $("#tr-go-ch")?.addEventListener("click", () => navigateToChapter(st.chapterId));
-      $("#tr-go-related")?.addEventListener("click", () => navigateToChapter(related.id));
-      $("#tr-go-00b")?.addEventListener("click", () => navigateToChapter("00B_全栈因果地图与单请求解剖标本"));
-      $("#tr-prev").disabled = stepIdx === 0;
-      $("#tr-next").disabled = stepIdx >= sc.steps.length - 1;
-    }
-
-    root.querySelectorAll("[data-sc]").forEach((b) => b.addEventListener("click", () => {
-      stopTracerPlay();
-      $("#tr-play").textContent = "▶ 自动播放";
-      scenarioKey = b.dataset.sc;
-      stepIdx = 0;
-      draw();
-    }));
-    $("#tr-prev").addEventListener("click", () => { if (stepIdx > 0) { stepIdx--; draw(); } });
-    $("#tr-next").addEventListener("click", () => {
-      const len = traces[scenarioKey]?.steps?.length || 0;
-      if (stepIdx < len - 1) { stepIdx++; draw(); }
-    });
-    $("#tr-reset").addEventListener("click", () => {
-      stopTracerPlay();
-      $("#tr-play").textContent = "▶ 自动播放";
-      stepIdx = 0;
-      draw();
-    });
-    $("#tr-play").addEventListener("click", () => {
-      if (tracerTimer) {
-        stopTracerPlay();
-        $("#tr-play").textContent = "▶ 自动播放";
-        return;
-      }
-      $("#tr-play").textContent = "⏸ 暂停";
-      tracerTimer = setInterval(() => {
-        const len = traces[scenarioKey]?.steps?.length || 1;
-        stepIdx = (stepIdx + 1) % len;
-        draw();
-      }, 2400);
-    });
-    draw();
-  }
-
-  // ---------- Lab 6: Causal DAG & What-If Simulator ----------
-  function renderLabWhatIf(root) {
-    const SWITCHES = [
-      { id: "ced", label: "启用 CED 20+20 Prefill 截断", def: true, desc: "关闭 → Prefill 全量穿透 40L（激活 8B→16B，TTFT 近乎 2×）", ch: "02_CED与Attention", chain: "C1", ripple: "L20–L39 被迫处理全部 Prompt token，Prefill 算力与 TTFT 飙升约 2×，打破 8B/16B 非对称设计。" },
-      { id: "csa2_reuse", label: "启用 CSA2 跨层 KV 复用", def: true, desc: "关闭 → 40 层各自存独立 Global KV（槽位 2.5→40，~16× 膨胀）", ch: "02_CED与Attention", chain: "C1", ripple: "Global KV 暴涨至 16×，3FS 集群容量与 HBM 并发上限彻底击穿。" },
-      { id: "fp4_kv", label: "启用 FP4 E2M1 Main KV Cache", def: true, desc: "关闭 → 回退 FP8 Main KV（288B→576B，890→1,610 B/tok）", ch: "06_FlashMLA源码", chain: "C1", ripple: "FlashMLA 需切回 FP8 反量化路径，Global KV 与 3FS 读写流量同比增 +80.9%。" },
-      { id: "swa_replay", label: "启用 SWA Bounded Replay", def: true, desc: "关闭 → 全量 40L SWA 持久化落盘 3FS（1.35 MiB→2.58 GiB/seq）", ch: "12_KVCache与存储系统", chain: "C2", ripple: "SSD 写入从 0 B 飙升至每请求 2.58 GiB (128K)，3FS 写带宽与盘寿瞬间耗尽。" },
-      { id: "engram_dram", label: "Engram 主表分片驻留主机", def: true, desc: "教学假设 ENP = EP 且在同一高速互联域。移到 GPU 后 ENP4 每卡增加 45.78 GiB，ENP64 增加 2.86 GiB，缩放另算。", ch: "04_Engram与mHC", chain: "C3", ripple: "按 ENP 和实际设备驻留重算本地分片、缩放与初始化峰值。" },
-      { id: "dspark", label: "启用 DSpark 3L 投机解码（假设 τ=3.25）", def: true, desc: "关闭时每步产出 1 个，教学模型假设吞吐倍率 0.38 [D]", ch: "05_DSpark推测解码", chain: "C7", ripple: "草稿和验证工作也会改变。需同时复测步速与真实提交数。" },
-      { id: "wide_ep", label: "启用 Wide-EP64 (而非 EP8/TP)", def: true, desc: "关闭 → 退回 EP8 基线（官方消融：B=64 -19.5%，B=8 -27.9% [B]）", ch: "08_DeepEP源码", chain: "C6", ripple: "单卡路由权重从 4.20 GiB 涨至 33.62 GiB，Decode 低批算力/带宽严重受限。" },
-      { id: "batch_inv", label: "开启 DEEPINFER_BATCH_INVARIANT=1", def: false, desc: "此处同时关闭变长验证并固定种子，吞吐折减 10% 为教学假设 [D]", ch: "11_DeepInfer推理引擎", chain: "C9", ripple: "批不变性开关不会自动关闭变长验证。复现实验还要单独配置 ENABLE_MTP_VARLEN=0 和 seq_seed。" },
-    ];
-    const state = {};
-    SWITCHES.forEach((sw) => { state[sw.id] = sw.def; });
-
-    root.innerHTML = `
-      <div class="lab-header">
-        <h1>Lab 6 · 因果约束图谱 &amp; 反事实沙盘（What-If Simulator）</h1>
-        <p>拨动 DeepSeek-V4.1-Flash 的 <strong>8 个核心架构开关</strong>，实时计算对 <code>Global KV</code>、<code>3FS 持久化</code>、<code>单卡 HBM</code>、<code>Prefill/Decode 相对吞吐</code> 与 <code>RL 确定性</code> 的跨层连锁雪崩（对齐第 00B / 02 / 04 / 12 / 15 章公式）。</p>
-      </div>
-      <div class="lab-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">
-          <h3 style="margin:0">架构开关矩阵（默认 = V4.1-Flash 生产基线）</h3>
-          <button type="button" class="btn-sm" id="wi-reset">⟲ 恢复全部基线</button>
-        </div>
-        <div class="whatif-grid" id="wi-switches"></div>
-      </div>
-      <div class="lab-grid-4" id="wi-kpis" style="margin-bottom:16px"></div>
-      <div class="lab-card">
-        <h3 style="margin-top:0">连锁冲击分析（受波及的底层模块与章节）</h3>
-        <div id="wi-ripples"></div>
-      </div>
-      <div class="lab-card">
-        <h3 style="margin-top:0">全栈十条因果传导链速查表（C1–C10）</h3>
-        <div class="table-scroll">
-          <table>
-            <thead><tr><th>链号</th><th>顶层约束 → 底层实现</th><th>破坏后果</th><th>关联章节</th></tr></thead>
-            <tbody id="wi-chains"></tbody>
-          </table>
-        </div>
-      </div>
-    `;
-
-    function compute() {
-      // Base: Global KV 890 B/tok (2.5 * (288+68))
-      const mainKvBytes = state.fp4_kv ? 288 : 576;
-      const idxBytes = 68;
-      const slotsPerTok = state.csa2_reuse ? 2.5 : 40.0;
-      const kvBpt = slotsPerTok * (mainKvBytes + idxBytes);
-      const ctx = 131072;
-      const kvBatchGiB = (kvBpt * ctx * 64) / 1024 ** 3;
-      const swaPersistMiB = state.swa_replay ? (1415040 / 1024 ** 2) : (40 * 528 * ctx / 1024 ** 2);
-      const persistPerReqMiB = (kvBpt * ctx) / 1024 ** 2 + (state.swa_replay ? 0 : swaPersistMiB);
-      const routedEp64 = state.wide_ep ? (268.95 / 64) : (268.95 / 8);
-      const engramEp64 = state.engram_dram ? 0 : (183.11 / 64);
-      const engramEp4 = state.engram_dram ? 0 : (183.11 / 4);
-      const hbmEp64 = routedEp64 + 15.0 + (5.72 / 64) + engramEp64 + (kvBatchGiB / 64);
-      const hbmEp4 = (268.95 / 4) + 15.0 + (5.72 / 4) + engramEp4 + ((kvBpt * ctx) / 1024 ** 3);
-      const prefillMult = state.ced ? 1.0 : 0.52;
-      const decodeMult = (state.dspark ? 1.0 : 0.38) * (state.wide_ep ? 1.0 : 0.805) * (state.batch_inv ? 0.90 : 1.0) * (state.fp4_kv ? 1.0 : 0.86) * (state.csa2_reuse ? 1.0 : 0.45);
-      const baseKvBatch = (890 * ctx * 64) / 1024 ** 3;
-      const basePersist = (890 * ctx) / 1024 ** 2;
-      return { kvBpt, kvBatchGiB, swaPersistMiB, persistPerReqMiB, hbmEp64, hbmEp4, prefillMult, decodeMult, baseKvBatch, basePersist };
-    }
-
-    function draw() {
-      const m = compute();
-      const swBox = $("#wi-switches");
-      swBox.innerHTML = SWITCHES.map((sw) => {
-        const changed = state[sw.id] !== sw.def;
-        return `
-          <label class="whatif-item${changed ? " changed" : ""}">
-            <input type="checkbox" class="whatif-switch" data-sw="${sw.id}" ${state[sw.id] ? "checked" : ""} />
-            <div>
-              <div class="whatif-title">${escapeHtml(sw.label)}${changed ? `<span class="delta-tag warn">已偏离基线</span>` : ""}</div>
-              <div class="whatif-desc">${escapeHtml(sw.desc)}</div>
-            </div>
-          </label>
-        `;
-      }).join("");
-      swBox.querySelectorAll("[data-sw]").forEach((inp) => {
-        inp.addEventListener("change", () => {
-          state[inp.dataset.sw] = inp.checked;
-          draw();
-        });
-      });
-
-      const kvRatio = m.kvBpt / 890;
-      const pRatio = m.persistPerReqMiB / m.basePersist;
-      $("#wi-kpis").innerHTML = `
-        <div class="kpi-card"><div class="kpi-label">Global KV / token</div><div class="kpi-value">${m.kvBpt.toFixed(0)} B${kvRatio > 1.01 ? `<span class="delta-tag warn">${kvRatio.toFixed(1)}×</span>` : `<span class="delta-tag ok">基线</span>`}</div><div class="kpi-sub">128K×B64 合计 ${m.kvBatchGiB.toFixed(1)} GiB (基线 ${m.baseKvBatch.toFixed(1)})</div></div>
-        <div class="kpi-card"><div class="kpi-label">3FS 单请求落盘 (128K)</div><div class="kpi-value">${m.persistPerReqMiB >= 1024 ? (m.persistPerReqMiB / 1024).toFixed(2) + " GiB" : m.persistPerReqMiB.toFixed(1) + " MiB"}${pRatio > 1.05 ? `<span class="delta-tag warn">${pRatio.toFixed(1)}×</span>` : `<span class="delta-tag ok">SWA=0</span>`}</div><div class="kpi-sub">${state.swa_replay ? "Enc SWA 仅 1.35 MiB DRAM" : "含 2.58 GiB 全量 40L SWA!"}</div></div>
-        <div class="kpi-card"><div class="kpi-label">单卡粗估 HBM (EP64 / EP4)</div><div class="kpi-value" style="font-size:16.5px">${m.hbmEp64.toFixed(1)} / ${m.hbmEp4.toFixed(1)} GiB</div><div class="kpi-sub">${m.hbmEp4 > 140 ? "⚠ EP4 逼近/超出 B200 180GB 余量" : "静态权重+KV 粗估"}</div></div>
-        <div class="kpi-card"><div class="kpi-label">相对吞吐倍数 (P / D)</div><div class="kpi-value" style="font-size:16.5px">${m.prefillMult.toFixed(2)}× / ${m.decodeMult.toFixed(2)}×</div><div class="kpi-sub">RL 批不变性：${state.batch_inv ? "✓ 已开启 (禁用变长 MTP)" : "默认吞吐模式"}</div></div>
-      `;
-
-      const changedSw = SWITCHES.filter((sw) => state[sw.id] !== sw.def);
-      const rip = $("#wi-ripples");
-      if (!changedSw.length) {
-        rip.innerHTML = `<div style="color:var(--ok);font-size:13px">✓ 当前展示 DeepSeek-V4.1-Flash 教学基线。试着关闭任意开关（如取消 <strong>FP4 Main KV</strong> 或 <strong>Engram 放 CPU DRAM</strong>）观察跨层雪崩。</div>`;
-      } else {
-        rip.innerHTML = changedSw.map((sw) => `
-          <div class="ripple-card">
-            <strong>[${escapeHtml(sw.chain)}] ${escapeHtml(sw.label)} → ${state[sw.id] ? "已开启" : "已关闭"}：</strong>
-            ${escapeHtml(sw.ripple)}
-            <a href="#ch:${encodeURIComponent(sw.ch)}" data-wi-go="${escapeHtml(sw.ch)}" style="margin-left:8px">直达章节 →</a>
-          </div>
-        `).join("");
-        rip.querySelectorAll("[data-wi-go]").forEach((a) => a.addEventListener("click", (ev) => {
-          ev.preventDefault();
-          navigateToChapter(a.dataset.wiGo);
-        }));
-      }
-
-      const chains = DATA.causalChains || [];
-      $("#wi-chains").innerHTML = chains.map((c) => `
-        <tr class="chain-row${focusedChainId === c.id ? " highlight" : ""}">
-          <td><code>${escapeHtml(c.id)}</code></td>
-          <td><strong>${escapeHtml(c.title)}</strong><div style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(c.modelMechanism)} → ${escapeHtml(c.kernelPtx)}</div></td>
-          <td style="font-size:12px">${escapeHtml(c.rippleFailure)}</td>
-          <td>${(c.chapters || []).map((cid) => `<a href="#ch:${encodeURIComponent(cid)}" data-wc-go="${escapeHtml(cid)}" style="margin-right:6px;white-space:nowrap">${escapeHtml(cid.split("_")[0])}</a>`).join("")}</td>
-        </tr>
-      `).join("");
-      $("#wi-chains").querySelectorAll("[data-wc-go]").forEach((a) => a.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        navigateToChapter(a.dataset.wcGo);
-      }));
-    }
-
-    $("#wi-reset").addEventListener("click", () => {
-      SWITCHES.forEach((sw) => { state[sw.id] = sw.def; });
-      focusedChainId = null;
-      draw();
-    });
-    draw();
-  }
-
   // 15 was split into three chapters and a reference appendix. Keep the original
   // sec-N URLs; new anchors on 15 itself use perf-N so the two maps cannot collide.
   const legacy15 = [
@@ -2081,7 +1714,7 @@
   function handleRouteFromHash() {
     const h = location.hash.slice(1);
     if (h.startsWith("lab:")) {
-      const [lab, step] = h.slice(4).split("@");
+      const [lab, step] = h.slice(4).split("?")[0].split("@");
       openLab(lab, false, lab === "tracer" ? step : null);
     } else if (h.startsWith("ch:")) {
       const raw = h.slice(3);

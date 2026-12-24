@@ -70,17 +70,20 @@ window.createPerformanceWidgets = function (helpers) {
       const ridge = peak/bw, compute = work*1000/peak, memory = bytes/bw;
       $("output").textContent = extra.toFixed(1) + " GB";
       mark(root,"traffic",extra);
-      const x = i => 20 + 320 * (Math.log2(i)-4)/7;
+      const low=Math.min(4,Math.floor(Math.log2(intensity))), high=Math.max(11,Math.ceil(Math.log2(intensity)));
+      const ticks=low===4&&high===11 ? [16,64,256,1024,2048] :
+        Array.from({length:5},(_,i)=>2**Math.round(low+(high-low)*i/4));
+      const x = i => 20 + 320 * (Math.log2(i)-low)/(high-low);
       const y = t => 155 - 114*t/peak;
       const px = x(intensity), py = y(Math.min(peak,intensity*bw));
       $(".pf-roof").innerHTML = `<svg viewBox="0 0 360 196" role="img" aria-label="Roofline 理论上限，交点 ${n(ridge)}，当前强度 ${n(intensity)} FLOP/B">
         <text x="20" y="19">理论上限 · ${fmt(peak)} TFLOP/s</text>
         <path d="M20 30 V155 H340" stroke="var(--border)" fill="none"/>
         <path d="M${x(ridge)} 41 V155" stroke="var(--text-muted)" stroke-dasharray="4 3"/>
-        <path d="${Array.from({length:151},(_,j)=>{const i=16*2**(7*j/150);return (j?"L":"M")+x(i)+" "+y(Math.min(peak,i*bw));}).join(" ")}" stroke="var(--ev-b)" stroke-width="2.5" fill="none"/>
+        <path d="${Array.from({length:151},(_,j)=>{const i=2**(low+(high-low)*j/150);return (j?"L":"M")+x(i)+" "+y(Math.min(peak,i*bw));}).join(" ")}" stroke="var(--ev-b)" stroke-width="2.5" fill="none"/>
         <text x="${x(ridge)+7}" y="86" text-anchor="start">交点 ${n(ridge)}</text>
         <circle cx="${px}" cy="${py}" r="5" fill="var(--ev-d)" stroke="var(--bg-panel)" stroke-width="1.5"/>
-        ${[16,64,256,1024,2048].map(i=>`<text x="${x(i)}" y="171" text-anchor="middle">${i}</text>`).join("")}
+        ${ticks.map(i=>`<text x="${x(i)}" y="171" text-anchor="middle">${i}</text>`).join("")}
         <text x="180" y="190" text-anchor="middle">算术强度 · FLOP/B（对数轴）</text>
       </svg>`;
       $(".w-kpi-row").innerHTML = stats([["基线加额外流量",bytes.toFixed(2)+" GB"],["计算项",compute.toFixed(2)+" ms"],["访存项",memory.toFixed(2)+" ms"]]);

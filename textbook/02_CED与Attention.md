@@ -21,7 +21,7 @@
 > - **全栈坐标与上下游**：`L1 · 模型算法架构` · 上游 [01 模型架构](./01_DeepSeek模型架构.md) → **本章** → 下游 [06 FlashMLA](./06_FlashMLA源码.md) · [10 DeepSelect](./10_DeepSelect源码.md) · [12 KV Cache 与存储](./12_KVCache与存储系统.md)  
 > - **服务的因果主链**：`C1`（72h 3FS 成本墙 → FP4 `890 B/tok`）· `C2`（SWA 零落盘 → Replay）· `C4`（L20 候选块池 `2048×8`）  
 > - **128K 统一标本账单**：主导 `S6`（`L20` KV 投影 + `clip=140` 截断）、`S7`（140 tok Bounded Replay）及 Decode `S12/S13`（40L CSA2 仅 **2.5 槽位/tok**，128K 净载荷 **111.25 MiB**）`[A][D]`。  
-> - **反事实雪崩（缺省/写坏后果）**：若退回全层 FP8 独立 KV，128K Global KV 暴涨 **~29×**；若 `KEEP_TOKENS < 128 + MAX_BACKTRACKING`，回溯采样行缺失将引发断言或静默精度崩塌。
+> - **容量对照**　按每条 FP8 主记录 528 B、索引 68 B 保持不变，2.5 条合计 1,490 B/token。另假定 40 层各位置均存一条时为 23,840 B/token，约为原基线 26.8 倍。见 [Lab 6](#lab:whatif)。
 
 ## 1. 本章技术目标
 
