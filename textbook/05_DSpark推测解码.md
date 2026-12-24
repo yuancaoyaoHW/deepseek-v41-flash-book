@@ -62,6 +62,7 @@
 ### 图 10：DSpark 端到端执行图 `[A][B]`
 
 ```mermaid
+%% arch: dspark-cycle
 flowchart TB
     subgraph TARGET["① 目标模型前向"]
         direction LR
@@ -699,7 +700,7 @@ DeepInfer 将一轮带 DSpark 的 Decode 拆解为两个紧耦合的 CUDA Graph 
 
 #### 图 A：`MTPInfoPool` 槽位布局与 `force_topk=1024` vs 全词表显存对比（`max_num_seqs=256, nextn=5`）`[A][C]`
 
-```text
+```layout:pool
 MTPInfoPool 槽位表：num_rows = (max_num_seqs + 1) × nextn = (256 + 1) × 5 = 1,285 rows
 ────────────────────────────────────────────────────────────────────────────────────────────
 行索引 (Row)   调度槽位 (Slot)   token_ids [int32]   confidence [fp32]   写入与保护规则
@@ -733,7 +734,7 @@ MTPInfoPool 槽位表：num_rows = (max_num_seqs + 1) × nextn = (256 + 1) × 5 
 
 #### 图 B：半自回归验证窗口与 `target_layer_ids=[37, 38, 39]` 特征拼接缓冲布局 `[A][C]`
 
-```text
+```layout:draft
 (1) 半自回归起草块 vs 变长验证窗口（dspark_block_size = 5, max seqlens_q = 6）
 ────────────────────────────────────────────────────────────────────────────────────────────
 Draft 起草输入块 [req, 5] (3 层纯 SWA 并行前向 1 次；块内 5 token 非因果双向注意力)

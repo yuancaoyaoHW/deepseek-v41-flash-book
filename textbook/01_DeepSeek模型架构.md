@@ -45,6 +45,7 @@
 ### 2.1 图 1：DeepSeek-V4.1-Flash 整体架构图
 
 ```mermaid
+%% arch: architecture-ced
 flowchart TB
     subgraph IN["① 输入与嵌入"]
         direction LR
@@ -88,6 +89,7 @@ flowchart TB
 视觉分支与 DSpark 草稿头（上图之外的两条旁路）：
 
 ```mermaid
+%% arch: architecture-branches
 
 flowchart TB
     subgraph VIS["视觉分支 · DeepSeek-ViT（独立于 LLM 主干）"]
@@ -586,7 +588,7 @@ class Aligner(nn.Module):
 
 ### 7.3 ASCII/Unicode 字节级内存布局图：40+3 层 CED 参数分布与异构存储切分
 
-```text
+```layout:topology
 ╔══════════════════════════════════════════════════════════════════════════════╗
 ║  DeepSeek-V4.1-Flash (763.21B)  40+3 层 CED 拓扑 × GPU HBM / Host DRAM 切分  ║
 ╠══════════════════════════════════════════════════════════════════════════════╣

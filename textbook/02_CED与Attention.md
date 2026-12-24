@@ -613,11 +613,11 @@ $$\underbrace{3 \times \frac{1}{2} \times (256 + 32 + 64 + 4)}_{\text{Encoder: }
 
 ### 7.2 把图 4 的查询对应到 KV Cache 字节布局
 
-再次跟踪「项目代号是什么？」的最后一个查询。**先打分，再读取，同时看近处**，分别用到下面三种缓存。每张图都从左到右读，数字表示字节偏移，SF 表示量化的缩放因子。可对照 [缓存格式](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cache_common.py#L95-L120)、[内存分配](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cache_common.py#L212-L229)、[数据和缩放因子的切分](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cache_common.py#L252-L270) 以及 [写入算子](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/store_kv_cache.py#L115-L185) `[A]`。
+再次跟踪「项目代号是什么？」的最后一个查询。**先打分，再读取，同时看近处**，分别用到下面三种缓存。先看各字段所占字节数。切换到「布局明细」可按偏移核对原图，SF 表示量化的缩放因子。可对照 [缓存格式](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cache_common.py#L95-L120)、[内存分配](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cache_common.py#L212-L229)、[数据和缩放因子的切分](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cache_common.py#L252-L270) 以及 [写入算子](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/store_kv_cache.py#L115-L185) `[A]`。
 
 **① 先用 Indexer K 筛位置。** 每条索引包含 64 B 数据和 4 B 缩放因子，合计 **68 B**。注意看整页的分界线。一页有 P 条索引，先连续存完 P 条的数据，才开始存它们的缩放因子。下面的单条拆分只用来核算大小。
 
-```text
+```layout:index
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ (1) Global Indexer K Cache — FP4_INDEX_KV_FORMAT (ica_cache, block-wide)     │
 │     Tensor: [num_blocks, P, 1, 68] uint8,  P = block_size // ratio           │
@@ -640,7 +640,7 @@ $$\underbrace{3 \times \frac{1}{2} \times (256 + 32 + 64 + 4)}_{\text{Encoder: }
 
 **② 选中位置后，读取 Main KV。** 与索引按页分区的方式不同，每条主缓存的数据后面紧跟着自己的缩放因子。256 B 数据加 32 B 缩放因子，共 **288 B**。其中已经包含位置编码用的 64 个通道。
 
-```text
+```layout:main
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ (2) Global Main KV Cache — V41_FP4_FORMAT (ca_cache, token_interleaved=True) │
 │     Tensor: [num_blocks, block_size // ratio, 1, 288] uint8                  │
@@ -669,7 +669,7 @@ $$\underbrace{3 \times \frac{1}{2} \times (256 + 32 + 64 + 4)}_{\text{Encoder: }
 
 **③ 最近的提问还走局部窗口。** SWA 每个位置、每层需要 512 B 数据和 16 B 缩放因子，共 **528 B**。下图的 134 是部署文档里编码器短期缓存的槽位数，图 2 的 140 是解码器保留的查询数。前者计存储，后者计计算位置。
 
-```text
+```layout:window
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ (3) SWA State Cache — V41_FORMAT (swa_cache, token_interleaved=True)         │
 │     Tensor: [num_state_slots, swa_block_size, 1, 528] uint8                  │
@@ -693,7 +693,7 @@ $$\underbrace{3 \times \frac{1}{2} \times (256 + 32 + 64 + 4)}_{\text{Encoder: }
 
 **④ 合起来看全局缓存。** 前两张图合计每条 **68 + 288 = 356 B**。每两个连续 token，编码器的三个源层各写一条，解码器的 L20 写两条，平均每个 token 占 **5 × 356 ÷ 2 = 890 B**。图 2 的 8,192 个输入位置共占约 **6.95 MiB** 全局缓存净载荷，局部窗口和对齐填充另计。`[D]`
 
-```text
+```layout:tokens
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ (4) Global KV 全模型字节构成总图: 2.5 entry/tok × (288 + 68) = 890 B/tok     │
 │     (每 2 个连续 Token 精确整除: 5 entries × 356 B = 1,780 B / 2 tokens)     │

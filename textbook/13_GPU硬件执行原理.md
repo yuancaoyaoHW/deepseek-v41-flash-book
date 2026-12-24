@@ -23,6 +23,7 @@ A 有 120K 命中历史，按净载荷需取回 104.30 MiB 全局 KV。就算独
 [A] [主模型](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L196-L251) 提前发起 Engram 查表，在相应层消费。[Worker](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/worker/worker.py#L114-L171) 发射前向后处理上一轮结果，然后才发射采样。下图把前向缩成三段，箭头表示必须满足的依赖。CPU 提交动作与 GPU 执行并不同时结束。
 
 ```mermaid
+%% arch: gpu-overlap
 flowchart TB
     A["提交本轮前向"] --> B["GPU 执行第 0 层"]
     A --> C["发起词表预取"]
@@ -152,6 +153,7 @@ $$
 以普通 `head64` 为例。一个线程块（CTA）有 384 个线程，分成三个 128 线程的 Warpgroup（WG）。共享内存 SMEM 暂存输入和还原后的 tile，张量内存 TMEM 保存查询 Q、点积 P 和输出累加值 O。Q 反复使用，O 跨多块累加，而当前 KV 在用完以后可以让出空间。
 
 ```mermaid
+%% arch: gpu-barriers
 flowchart TB
     I["Warp 7 · 生成离散坐标"] --> T["Warp 5 · TMA 搬运原始记录"]
     T -->|"raw_ready"| U["WG2 · 解码到 BF16"]
@@ -161,7 +163,7 @@ flowchart TB
     O -.->|"sv_done · 归还槽位"| U
 ```
 
-沿箭头读同一块的先后依赖。不同块可以同时在取数、解码和计算。图中五个角色共享一个 CTA 的资源，CUDA Stream 则负责设备任务的提交顺序。
+沿流程读同一块的先后依赖。不同块可以同时在取数、解码和计算。图中五个角色共享一个 CTA 的资源，CUDA Stream 则负责设备任务的提交顺序。
 
 | 等待点 | 真正要等的条件 | 如果这里反复停顿 |
 | --- | --- | --- |

@@ -57,6 +57,7 @@ B6 收到一份激活，里面还记录了专家号、权重和来源。`do_expa
 **图 7a · 跟随 A0 的一份输入**
 
 ```mermaid
+%% arch: ep-forward
 flowchart TB
     A["A0 · 一行激活"] --> L["本机 · A1 和 A3"]
     A -->|"跨机 1 份"| B["B0 接力"]
@@ -85,6 +86,7 @@ DeepEP V2.6 将专家通信交给 `EPBuffer`。它用 NCCL GIN 从 GPU 发起网
 **图 7b · 直连、中转与单边读取**
 
 ```mermaid
+%% arch: ep-transport
 flowchart TB
     subgraph HYB["Hybrid 两级路由 · num_scaleout_ranks > 1"]
         direction LR
@@ -679,7 +681,7 @@ Engram 的读请求可以提前提交。`hooks = engram_buf.fetch(indices)` 一�
 
 依据真实源码 [token.cuh#L10-L82](https://github.com/deepseek-ai/DeepEP/blob/009ee50ae7f076c2e73a15318a4429a442971c5f/deep_ep/include/deep_ep/layout/ep/token.cuh#L10-L82) 与 [ptx.cuh#L12](https://github.com/deepseek-ai/DeepEP/blob/009ee50ae7f076c2e73a15318a4429a442971c5f/deep_ep/include/deep_ep/common/ptx.cuh#L12)（代入 V4.1-Flash FP8 Dispatch：`d = 5120`, `K = 6`, `per-32 ue8m0`, `with_metadata = true`）：
 
-```text
+```layout:wire
 Byte Offset   Size     Field                                Alignment / Notes
 ────────────  ───────  ───────────────────────────────────  ─────────────────────────────────
 0x0000 (   0) 5,120 B  ┌─────────────────────────────────┐  base = get_hidden_ptr()
@@ -709,7 +711,7 @@ Byte Offset   Size     Field                                Alignment / Notes
 
 依据真实源码 [ep.hpp#L528-L564](https://github.com/deepseek-ai/DeepEP/blob/009ee50ae7f076c2e73a15318a4429a442971c5f/csrc/buffers/ep.hpp#L528-L564)、[hybrid_dispatch.cuh#L467-L479](https://github.com/deepseek-ai/DeepEP/blob/009ee50ae7f076c2e73a15318a4429a442971c5f/deep_ep/include/deep_ep/impls/ep/hybrid_dispatch.cuh#L467-L479)、[dispatch_copy_epilogue.cuh#L132-L225](https://github.com/deepseek-ai/DeepEP/blob/009ee50ae7f076c2e73a15318a4429a442971c5f/deep_ep/include/deep_ep/impls/ep/dispatch_copy_epilogue.cuh#L132-L225) 与 [hybrid_combine.cuh#L151-L166](https://github.com/deepseek-ai/DeepEP/blob/009ee50ae7f076c2e73a15318a4429a442971c5f/deep_ep/include/deep_ep/impls/ep/hybrid_combine.cuh#L151-L166)：
 
-```text
+```layout:peers
 channel_linked_list: int32[kNumChannels, L, R_su]    (L = R_so * T_ch + 1; 4 B/元素)
   扁平下标 (hybrid_dispatch.cuh#L475-L479):
     flat_idx = channel_idx * (L * R_su) + seq_idx * R_su + scaleup_rank_idx
@@ -743,7 +745,7 @@ channel_linked_list: int32[kNumChannels, L, R_su]    (L = R_so * T_ch + 1; 4 B/�
 
 依据真实源码 [DeepEP-Ascend/handle.hpp#L25-L39](https://github.com/deepseek-ai/DeepEP-Ascend/blob/f5ea3045ba7f5c181b10f804f1eabd572db7b431/deep_ep/include/deep_ep/comm/handle.hpp#L25-L39)、[#L281-L342](https://github.com/deepseek-ai/DeepEP-Ascend/blob/f5ea3045ba7f5c181b10f804f1eabd572db7b431/deep_ep/include/deep_ep/comm/handle.hpp#L281-L342)、[#L676-L706](https://github.com/deepseek-ai/DeepEP-Ascend/blob/f5ea3045ba7f5c181b10f804f1eabd572db7b431/deep_ep/include/deep_ep/comm/handle.hpp#L676-L706) 与 [dispatch.hpp#L357-L376](https://github.com/deepseek-ai/DeepEP-Ascend/blob/f5ea3045ba7f5c181b10f804f1eabd572db7b431/deep_ep/include/deep_ep/impls/ep/dispatch.hpp#L357-L376)（`EP_STATIC_ASSERT(sizeof(HcommUrmaSqeCtx)==48 && sizeof(HcommUrmaSgeCtx)==16)`）：
 
-```text
+```layout:sqe
 标准 READ / WRITE: 1 × WQEBB = 64 B (8 × uint64_t, sqe[0..7])
   写入顺序 (handle.hpp#L712-L714): 先写 word[1..7], 最后提交 word[0] (含 owner 翻转位)
 
@@ -886,7 +888,7 @@ Byte   Word     Bit Layout (Little-Endian, 高位在左)
 
 DeepEP V2.6 共收录 **128 个文件**，采用“薄 Python 包装 + C++20 宿主扩展 + DeepJIT 运行时编译 Header-only CUDA 内核”的三层解耦设计 `[A]`：
 
-```text
+```layout:ep-files
 repos/DeepEP/
 ├── deep_ep/
 │   ├── __init__.py                     # 包导出与 NCCL 兼容性检查

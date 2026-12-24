@@ -87,6 +87,7 @@ _, index = topk(p_sum, 512, sorted=False, sorted_index=True,
 `DeepSelect` 对外暴露极简的 Python 接口 `deep_select.topk`，在导入期探测 `/dev/davinci_manager` 自动切换 CUDA 后端（`deep_select_cuda`）或昇腾 NPU 后端（`deep_select_npu`），随后经 `csrc/api.cpp` 根据 `dtype`、`batch_size`、`vocab_size`、`topk`、`num_waves` 分发至预生成的模板实例化核函数 `[A]`。
 
 ```mermaid
+%% arch: select-branches
 flowchart TB
     IA["index_attn.py<br/>候选块 / Token Top-K · bf16"]:::model --> PY
     SU["sampler_utils.py<br/>采样 Top-K · fp32"]:::model --> PY
@@ -115,6 +116,7 @@ flowchart TB
 若只剩四行，每行交给一个线程块就只有四个块工作。Cluster 路径将一行分给 16 个 CTA。每个 CTA 先找出本地候选，再把结果送给 CTA 0。本地第 k 名以后的元素已有至少 k 个同片竞争者不小于它，因此全局归并只需考虑各片保留的候选。`[D]`
 
 ```mermaid
+%% arch: select-cluster
 flowchart TB
     subgraph ROW["① 一行超长 BF16 序列（行宽 ≥ 524,288）切成 16 片"]
         direction LR
@@ -334,7 +336,7 @@ for (uint32_t k = 0; k < 5; ++k) {
 
 下图逐 bit 还原 `common_parts.cuh#L1416-L1431` 中单次迭代（以 4 个 `bf16` 元素 `{e0, e1, e2, e3}` 为例，假设 `e0=命中, e1=未命中, e2=NaN, e3=命中`）的 5 条 PTX 指令变换过程 `[A]`：
 
-```text
+```layout:mask
 输入寄存器 (per thread, values[j..j+3], 与 threshold_x2_bits = {T, T} 比较)
 ┌─────────────────────────────────┬─────────────────────────────────┐
 │ %1 = { e1 (hi16) , e0 (lo16) }  │ %2 = { e3 (hi16) , e2 (lo16) }  │
@@ -433,7 +435,7 @@ uint32_t scratch_bucket_idx_x2 = 0x01000100; // 双路均指向 sink 槽 256
 
 基于 `common_parts.cuh#L313-L370, L439-L459, L944`，下图展示单行逻辑序列如何被切分为 **Perm 前缀（伪随机段序）+ Tail 后缀（原序 4096 elems）**，以及 `incoming_topk_pairs`（Init 阶段作 32 KiB `init_buf`）与 `reconstruct_bucket_counter[2][260]` 的字节布局 `[A]`：
 
-```text
+```layout:segments
 逻辑输入行 [0 .. end_vocab_idx)  (段粒度 NUM_ELEMS_PER_SEG = 512 elems; bf16=1024B/seg, fp32=2048B/seg)
 ┌──────────────────────────────────────────────────────────┬───────────────────────────────┐
 │        perm 前缀: num_perm_segs 个 512-elem 段           │ tail 后缀: 末段 ≤4096 个有效值    │
@@ -511,6 +513,7 @@ Ascend 后端（`csrc/ascend_kernels/{bf16,fp32}/kernel_body.h`）复用相同�
 下面按模型模块列出可用入口。表中有可替代的实现，例如同一层的专家计算会根据拓扑走 Mega-MoE 或 DeepEP 分步路径。具体判断见[第 07 章](./07_DeepGEMM源码.md)。
 
 ```mermaid
+%% arch: select-stack
 flowchart TB
     R1["① 模型模块"]:::muted ~~~ R2["② 数学运算"]:::muted ~~~ R3["③ 算子 API"]:::muted ~~~ R4["④ Kernel 仓库"]:::muted ~~~ R5["⑤ 硬件单元"]:::muted
 

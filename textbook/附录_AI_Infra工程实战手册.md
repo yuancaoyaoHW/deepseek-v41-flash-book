@@ -21,6 +21,7 @@
 ### 1.2 全角色学习路径总图（Mermaid）
 
 ```mermaid
+%% arch: appendix-roadmap
 flowchart TB
     START["第 00 章<br/>总览与参数账本"]:::key --> MODEL["模型底座速通 · 01–05<br/>CED / CSA2 · MoE · Engram / mHC · DSpark"]:::model
 

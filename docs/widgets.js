@@ -35,7 +35,7 @@
   }
 
   function makeSvgLineChart(el, opts) {
-    const W = opts.w || 400, H = opts.h || 175;
+    const W = opts.w || 360, H = opts.h || 176;
     const p = { l: 42, r: 12, t: 10, b: 24 };
     const sx = (x) => p.l + ((x - opts.xMin) / (opts.xMax - opts.xMin)) * (W - p.l - p.r);
     const sy = (y) => p.t + (1 - y / opts.yMax) * (H - p.t - p.b);
@@ -193,9 +193,9 @@
 
       body.innerHTML = `
         <div class="w-tabs">
-          <button type="button" class="w-tab active" data-tab="curve">① sqrtsoftplus vs sigmoid</button>
-          <button type="button" class="w-tab" data-tab="route">② 双模态 noaux_tc + EPLB</button>
-          <button type="button" class="w-tab" data-tab="swiglu">③ SwiGLU 截断 (10.0)</button>
+          <button type="button" class="w-tab active" data-tab="curve">打分曲线</button>
+          <button type="button" class="w-tab" data-tab="route">路由与副本</button>
+          <button type="button" class="w-tab" data-tab="swiglu">SwiGLU 截断</button>
         </div>
         <div class="w-pane" data-pane="curve">
           <div class="w-ctrl-inline">
@@ -205,8 +205,8 @@
             </div>
           </div>
           <div class="w-grid-2">
-            <div><div class="w-chart-ttl">打分值 s(z) vs σ(z)</div><div id="w3-c1"></div></div>
-            <div><div class="w-chart-ttl">一阶导数 s'(z) vs σ'(z)</div><div id="w3-c2"></div></div>
+            <div><div class="w-chart-ttl">打分值 · 实线 sqrtsoftplus，虚线 sigmoid</div><div id="w3-c1"></div></div>
+            <div><div class="w-chart-ttl">一阶导数 · 两条曲线的斜率</div><div id="w3-c2"></div></div>
           </div>
           <div class="w-readout" id="w3-knote"></div>
         </div>

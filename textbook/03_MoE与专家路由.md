@@ -58,7 +58,7 @@
 
 ## 2. 架构图与文字解读
 
-下图（**图 3**）完整展示了单个 Token 经过 `ffn_norm` 后进入 DeepSeek-V4.1-Flash MoE 层的全链路：左侧为轻量级 `Gate` 路由器与双模态 `noaux_tc` 逻辑，中部并行展开 **Shared Expert**（本卡常驻，FP8）与 **Routed Experts**（跨卡 EP，MXFP4）两条分支，右侧经 `EP Combine` 加和并交还 `hc_post` 更新 4 路 Hyper-Connections 残差流。
+读**图 3** 时先追踪路由分数，再比较两条专家分支。一个 token 经过 `ffn_norm` 后，`Gate` 分别决定选谁和各占多大权重。常驻本卡的 FP8 共享专家与 MXFP4 路由专家的结果合并后，`hc_post` 更新 4 路残差流。展开「工程详图」可以查看完整连线。
 
 ```mermaid
 %% arch: ch03-moe-arch
@@ -539,7 +539,7 @@ if to_physical_map_exists and lane_idx < num_physical_topk:
 
 #### 图 7.1a：MXFP4（32×E2M1 + `UE8M0`）权重与 `int32` SF 位/字节布局
 
-```text
+```layout:mxfp4
 ╔══════════════════════════════════════════════════════════════════════════════╗
 ║  1 个 MXFP4 量化块（沿 K 维连续 32 个权重元素）= 16 B 数据 + 1 B 缩放因子    ║
 ║  平均存储开销 = 17 B / 32 elem = 0.53125 B/elem (4.25 bit/elem)              ║
@@ -570,7 +570,7 @@ if to_physical_map_exists and lane_idx < num_physical_topk:
 
 #### 图 7.1b：Mega-MoE L1 `8-row` gate/up 交错与 UTCCP `4×32` 预转置
 
-```text
+```layout:interleave
 Step A: _interleave_weights(t, gran=8)  ── 仅作用于 L1 的 weight 与 SF
   交错前 [gate | up] (共 2×2304 = 4608 行):
   +----------+----------+-----+----------+----------+----------+-----+----------+
@@ -599,7 +599,7 @@ Step B: _transpose_sf_for_utccp(sf)     ── 作用于 L1 SF (4608=36×128) �
 
 > 来源：`deep_ep/include/deep_ep/layout/ep/token.cuh#L10-L82` 与 `common/compiled.cuh#L67-L68`（`kNumTMAAlignmentBytes=32`、`kNumRDMAAlignmentBytes=64`）`[A]`。注意：**`TokenLayout` 线协议中 `topk_idx` 固定为 32-bit `int32`**（而非 HF/PyTorch 外层的 `int64`）。以 `hidden=5120, fp8_e4m3, gran_k=32, num_topk=6, with_metadata=true` 计算单槽位字节偏移：
 
-```text
+```layout:dispatch
 Offset (B)  0                 5120     5280   5304   5328 5332     5356  5376    5408
             +-------------------+--------+------+------+----+--------+-----+-------+
 Field:      |  hidden (x_fp8)   |   sf   | idx  |  w   |src | llist  | pad | mbar  |

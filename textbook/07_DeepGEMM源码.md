@@ -63,6 +63,7 @@ deep_gemm.fp8_fp4_gemm_nt((a, sfa), (b, sfb), d, recipe=(1, 1, 32))
 **图 6 · 一块输出的两条输入路径**
 
 ```mermaid
+%% arch: gemm-warp
 flowchart TB
     X["A、B 与两份 scale"] --> T["Warp 0 · TMA 搬运"]
     T --> V["SMEM · 低精度数据"]
@@ -178,7 +179,7 @@ packed |= (values[3] <<  1u);   // exp(sf[4k+3]) -> bits [31:24]
 
 下图依据 [docs/scaling-factor-format.md#L39-L63](https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/docs/scaling-factor-format.md#L39-L63)、[L423-L448](https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/docs/scaling-factor-format.md#L423-L448)、[smxx_layout.cuh#L178-L186](https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/deep_gemm/include/deep_gemm/impls/smxx_layout.cuh#L178-L186)、[deep_gemm/mega_moe/utils.py#L4-L18](https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/deep_gemm/mega_moe/utils.py#L4-L18) 及 [sm100_fp8_fp4_mega_moe_inference.cuh#L152-L155](https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/deep_gemm/include/deep_gemm/impls/sm100_fp8_fp4_mega_moe_inference.cuh#L152-L155) 精确绘制 `[A]`：
 
-```text
+```layout:ue8m0
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ (1) 单元素 int32 packed UE8M0 位域布局（小端，4 个连续 K 指数打成 1 u32）    │
 ├──────────────────────────────────────────────────────────────────────────────┤
@@ -447,7 +448,7 @@ L2 Epilogue 在读取 TMEM 前提前拉取 `cached_src_metadata[j]`（`(dst_rank
 1. **计算期（Dispatch + L1/L2 GEMM）**：`expert_token_count[kNumExperts]` → `dispatch_send_buffer` → `union { smem_d.l1 (2-stage FP8 + packed_sf); smem_d.l2 (1-stage BF16) }` → `smem_a[kNumStages]` / `smem_b[kNumStages]` / `smem_sfa` / `smem_sfb` → `union { amax; sum_sq }` → `task_infos[2]` → 各类 `ClusterTransactionBarrier`。
 2. **Combine 期**：`offsetof(SharedStorage, reduction)` 之前的所有区域被重新映射为每 Epilogue Warp 双缓冲的 `combine_load_buffer[2]` 与共享的 `smem_rms_weights[kHidden]`（FP32），在隐藏维度过大时自动切换为 `kNumChunks = 2`（由同 CTA 相邻两个 warp 协同计算并经 `reduction.sum_sq[2]` 交换平方和）`[A]`（[L1438-L1441](https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/deep_gemm/include/deep_gemm/impls/sm100_fp8_fp4_mega_moe_inference.cuh#L1438-L1441)、[L1581-L1589](https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/deep_gemm/include/deep_gemm/impls/sm100_fp8_fp4_mega_moe_inference.cuh#L1581-L1589)）。
 
-```text
+```layout:reuse
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ Mega-MoE SharedStorage 两阶段 SMEM 复用图（硬上限 232,448 B ≈ 227 KiB）       │
 │ 对齐粒度: kSharedMemoryAlignment = 1024 B                                    │
@@ -612,7 +613,7 @@ DeepGEMM-Ascend 使用相同的包名 `deep_gemm`，底层以 DeepJIT 调用 `bi
 
 ### 11.1 目录与调用链
 
-```text
+```layout:gemm-files
 Python API: deep_gemm/__init__.py
   ├── 导出: fp8_fp4_gemm_{nt,nn,tn,tt}, m_grouped_*, k_grouped_*, bf16_mega_gate, mega_mhc, ...
   └── MegaMoE Python 封装: deep_gemm/mega_moe/inference.py (get_symm_buffer, transform_weights, fp8_fp4_mega_moe_inference)

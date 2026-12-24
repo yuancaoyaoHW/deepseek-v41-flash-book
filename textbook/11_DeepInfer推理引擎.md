@@ -65,6 +65,7 @@ flowchart TB
 先忽略具体算子，观察谁等待谁。图中 `N` 是已有在途结果的稳态一步。图末单独画出最后一轮，没有下一轮前向时也能取回结果。
 
 ```mermaid
+%% arch: engine-stages
 sequenceDiagram
     participant U as 入口
     participant E as 引擎
@@ -224,6 +225,7 @@ CPU 发现 EOS 时，设备可能已经为 A 多做了一轮准备。分开处�
 结构化输出要求每个位置只采样合法 token。GPU 从 pinned 主机内存读取掩码。CPU 调用 `replay()` 返回时，GPU 可能还在读上一轮的掩码。
 
 ```mermaid
+%% arch: mask-reuse
 flowchart TB
     W["CPU 写本轮合法词掩码"] --> R["发射目标采样图"]
     R --> E["同一流在图外记录 replay_done"]
