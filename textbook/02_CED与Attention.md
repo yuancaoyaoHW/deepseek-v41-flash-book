@@ -388,9 +388,9 @@ $$\underbrace{3 \times \frac{1}{2} \times (256 + 32 + 64 + 4)}_{\text{Encoder: }
 #### 第三步：顺带核算 SWA KV Cache（独立状态池，不计入 890 B/token）
 
 - 格式 `V41_FORMAT`：MXFP8（`512` B E4M3 data + `512/32 = 16` B UE8M0 scale = **528 B/token**）`[A]`（[`cache_common.py#L95-L103`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cache_common.py#L95-L103)、[`cache_engine.py#L155-L157`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/worker/cache_engine.py#L155-L157)）。
-- 持久化/DRAM 短期池大小（仅前 20 层 Encoder SWA，保留 `128` 窗口 + `6` 投机回退 = `134` token/seq）：
+- 生产问答的 DRAM 短期池大小（仅前 20 层 Encoder SWA，保留 `128` 窗口 + `6` 投机回退 = `134` token/seq）：
   $$\text{state\_size\_to\_disk} = 20 \times 134 \times 528\text{ B} = \mathbf{1,415,040\;\text{B}} \approx 1.35\;\text{MiB/seq}$$
-  与 [`inference_deployment_qa.md#L223`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L223) 一致 `[C]`。
+  与 [`inference_deployment_qa.md#L223`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L223) 一致 `[B]`。开源运行时另按最大推测宽度预留，保存切片和 P→D 传输量见[第 12 章第 4 节](./12_KVCache与存储系统.md)。
 
 ---
 

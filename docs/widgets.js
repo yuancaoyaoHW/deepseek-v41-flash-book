@@ -1182,225 +1182,351 @@
 
 
   // =========================================================================
-  // 9. Ch 12: 3FS 10+2 EC Tail-Latency Simulator & StateBlock Slice
-  // =========================================================================
-  REGISTRY["kv-3fs-ec"] = {
-    badge: "交互微模型 · 第 12 章",
-    title: "3FS 10+2 EC 读削尾（区分首轮 11→10 与二次补读第 12 盘）& O(N)/O(1) 双物种容量",
-    subtitle: "114,048 B / 页块",
-    mount(root) {
-      root.innerHTML = cardShell(this.badge, this.title, this.subtitle);
-      const body = root.querySelector(".w-body");
-      const baseLat = [1.8, 2.0, 1.9, 2.1, 2.2, 2.0, 2.3, 1.9, 2.4, 2.5, 2.6, 2.7];
-      const slow = new Set([3]);
-      body.innerHTML = `
-        <div class="w-readout">点击任意分片模拟 <b>慢盘/宕机 (18 ms 抖动)</b>，对比 <code>ReadQuorum(k=10, extra=1)</code> 的三档行为：0 故障 / 1 故障首轮无重试掩盖 / 2 故障补读第 12 盘恢复 / ≥3 不可恢复：</div>
-        <div id="w12-shards" class="w-shard-grid"></div>
-        <div class="w-kpi-row" id="w12-kpi"></div>
-        <div class="w-ctrl-inline" style="margin-top:4px">
-          <label class="w-ctrl flex1"><span>上下文长度 (双物种增长对比)</span><input id="w12-ctx" type="range" min="32" max="1024" step="32" value="128"/><strong id="w12-ctxv" class="w-mono">128K tok</strong></label>
-        </div>
-        <div id="w12-cap" class="w-cap-bars"></div>
-      `;
-      const draw = () => {
-        const lats = baseLat.map((b, i) => ({ i, lat: slow.has(i) ? 18.0 : b, isParity: i >= 10, bad: slow.has(i) }));
-        // First wave requests 11 shards (indices 0..10)
-        const wave1 = lats.slice(0, 11);
-        const wave1Good = wave1.filter((x) => !x.bad).sort((a, b) => a.lat - b.lat);
-        const allGood = lats.filter((x) => !x.bad).sort((a, b) => a.lat - b.lat);
-        const noEcLatency = Math.max(...lats.slice(0, 10).map((x) => x.lat));
-        const ok = allGood.length >= 10;
-        let ecText = "";
-        let ecColor = "var(--ok)";
-        let statusTxt = "";
-        if (!ok) {
-          ecText = "失败 (不可恢复)";
-          ecColor = "var(--danger)";
-          statusTxt = "✕ 坏盘 > 2";
-        } else if (wave1Good.length >= 10) {
-          const lat10 = wave1Good[9].lat;
-          ecText = `${lat10.toFixed(1)} ms (零重试)`;
-          statusTxt = slow.size === 0 ? "✓ 全健康" : "✓ 首轮 11→10 削尾";
-        } else {
-          // Need retry shard 11 (P2), modeled as +2.7ms extra RTT
-          const latRetry = allGood[9].lat + 2.7;
-          ecText = `${latRetry.toFixed(1)} ms (补读 P2)`;
-          ecColor = "var(--ev-d)";
-          statusTxt = "⚠ 触发第 12 盘重试";
-        }
-        body.querySelector("#w12-shards").innerHTML = lats.map((x) => `
-          <button type="button" class="w-shard${x.bad ? " bad" : ""}${x.isParity ? " parity" : ""}${x.i === 11 && !x.bad ? " spare" : ""}" data-s="${x.i}">
-            <b>${x.isParity ? `P${x.i - 9}` : `D${x.i}`}</b>
-            <span class="w-mono">${x.lat.toFixed(1)}ms</span>
-            <span class="w-muted">${x.bad ? "慢/故障" : x.i === 11 ? "备用盘" : "首轮发"}</span>
-          </button>
-        `).join("");
-        body.querySelectorAll("[data-s]").forEach((b) => b.addEventListener("click", () => {
-          const i = Number(b.dataset.s);
-          if (slow.has(i)) slow.delete(i); else slow.add(i);
-          draw();
-        }));
-        body.querySelector("#w12-kpi").innerHTML = `
-          <div class="w-kpi"><span>慢盘/故障分片数</span><strong class="w-mono">${slow.size} / 12</strong></div>
-          <div class="w-kpi"><span>无 EC 读 10 盘耗时</span><strong class="w-mono" style="color:${noEcLatency > 5 ? "var(--danger)" : "var(--text)"}">${noEcLatency.toFixed(1)} ms</strong></div>
-          <div class="w-kpi"><span>10+2 EC (发11取10)</span><strong class="w-mono" style="color:${ecColor}">${ecText}</strong></div>
-          <div class="w-kpi"><span>容错判定</span><strong style="color:${ecColor}">${statusTxt}</strong></div>
-        `;
-      };
-      const drawCap = () => {
-        const ctxK = Number(body.querySelector("#w12-ctx").value);
-        body.querySelector("#w12-ctxv").textContent = ctxK === 1024 ? "1M tok" : `${ctxK}K tok`;
-        const tokens = ctxK * 1024;
-        const globalMiB = (tokens * 890) / (1024 * 1024);
-        const globalMaxMiB = (1024 * 1024 * 890) / (1024 * 1024); // ~890 MiB
-        const swaMiB = 1.35; // constant O(1)
-        const gPct = Math.max(2, (globalMiB / globalMaxMiB) * 100);
-        const sPct = 1.5;
-        body.querySelector("#w12-cap").innerHTML = `
-          <div class="w-cap-row">
-            <span class="w-mono">Global KV (3FS)</span>
-            <div class="w-bar-track"><div class="w-bar-seg" style="width:${gPct.toFixed(1)}%;background:var(--ev-a)"></div></div>
-            <strong class="w-mono" style="color:var(--ev-a)">${globalMiB.toFixed(1)} MiB (${Math.ceil(tokens / 128)} 块)</strong>
-          </div>
-          <div class="w-cap-row">
-            <span class="w-mono">Enc SWA (DRAM)</span>
-            <div class="w-bar-track"><div class="w-bar-seg" style="width:${sPct}%;background:var(--ev-d)"></div></div>
-            <strong class="w-mono" style="color:var(--ev-d)">${swaMiB.toFixed(2)} MiB (恒定 O(1))</strong>
-          </div>
-          <div class="w-muted">SSD SWA 写入量：<b>0 B</b>（Global KV 在 1M 上下文约 ${(globalMiB * 1.048576).toFixed(0)} MB；10+2 EC 实际落盘仅 <b>1.2×</b>）</div>
-        `;
-      };
-      body.querySelector("#w12-ctx").addEventListener("input", drawCap);
-      draw();
-      drawCap();
-    },
-  };
+  // Part III. Workload assumptions are local to each experiment.
+  const sysNumber = n => n.toLocaleString("en-US");
+  function sysStats(rows) {
+    return rows.map(([label, value]) =>
+      `<div class="w-kpi"><span>${esc(label)}</span><strong class="w-mono">${esc(value)}</strong></div>`).join("");
+  }
 
-  // =========================================================================
-  // 10. Ch 13: SM100 5-Stream Overlap & PDL (griddepcontrol) / ZOS Timeline
-  // =========================================================================
-  REGISTRY["gpu-pdl-streams"] = {
-    badge: "交互微模型 · 第 13 章",
-    title: "SM100 异步重叠流水线：ZOS + PDL (griddepcontrol) 消气泡",
-    subtitle: "Decode 11.52 ms 关键路径",
+  REGISTRY["engine-step"] = {
     mount(root) {
-      root.innerHTML = cardShell(this.badge, this.title, this.subtitle);
+      root.innerHTML = cardShell("11 · 调度", "跨过第 128 个位置时，第二页还能不能用", "nextn = 3");
       const body = root.querySelector(".w-body");
       body.innerHTML = `
         <div class="w-ctrl-inline">
-          <label class="w-chk"><input type="checkbox" id="w13-zos" checked/><span>启用 ZOS 零开销调度</span></label>
-          <label class="w-chk"><input type="checkbox" id="w13-pdl" checked/><span>启用 PDL (griddepcontrol)</span></label>
-          <label class="w-chk"><input type="checkbox" id="w13-eng" checked/><span>启用 L0 前 engram_fetch 预取</span></label>
+          <label>接受的草稿数 <select id="w11-accepted">
+            <option>0</option><option selected>1</option><option>2</option><option>3</option>
+          </select></label>
+          <label class="w-chk"><input type="checkbox" id="w11-stop"/> 第一个输出即 EOS</label>
+        </div>
+        <div class="w-tabs" id="w11-phase">
+          ${["① 预留", "② 验证", "③ 提交", "④ 收尾"].map((label, i) =>
+            `<button type="button" data-phase="${i}" class="w-tab">${label}</button>`).join("")}
+        </div>
+        <div class="sys-pages" id="w11-pages"></div>
+        <div class="w-kpi-row" id="w11-kpi"></div>
+        <div class="w-readout" aria-live="polite" id="w11-note"></div>`;
+      const buttons = [...body.querySelectorAll("[data-phase]")];
+      let phase = 2;
+      function draw() {
+        const accepted = Number(body.querySelector("#w11-accepted").value);
+        const eos = body.querySelector("#w11-stop").checked;
+        const committed = eos ? 1 : accepted + 1;
+        const valid = 126 + (phase >= 2 ? committed : 0);
+        const released = phase === 3 && eos;
+        buttons.forEach((b, i) => {
+          b.setAttribute("aria-pressed", String(i === phase));
+          b.classList.toggle("active", i === phase);
+        });
+        const positions = [124,125,126,127,128,129];
+        body.querySelector("#w11-pages").innerHTML = [0,1].map(page => {
+          const cells = positions.filter(p => Math.floor(p / 128) === page).map(p => {
+            const [state, label] = released ? ["", "释放"] : p < 126 ? ["old", "历史"] :
+              phase === 0 ? ["held", "预留"] : phase === 1 ? ["held", "待确认"] :
+              p < valid ? ["new", "提交"] : ["", "无效"];
+            return `<div class="${state}"><b>${p}</b>${label}</div>`;
+          });
+          return `<div><small>第 ${page + 1} 页 · ${page ? "开头" : "末尾"}</small><div>${cells.join("")}</div></div>`;
+        }).join("");
+        body.querySelector("#w11-kpi").innerHTML = sysStats([
+          ["调度覆盖到的长度", "130"], ["有效 KV 位置数", released ? "已释放" : valid],
+          ["本步已提交输出", phase >= 2 ? committed : 0],
+        ]);
+        body.querySelector("#w11-note").textContent = [
+          "CPU 还不知道会采纳几个草稿。先按 126 + 4 预留两页的空间，已确认的 KV 仍是 126 个。",
+          "设备已计算 4 个查询位置。即使结果已经写入，也要等采样和停止条件确定后才更新有效长度。",
+          (eos ? "首个输出遇到 EOS，停止追加。" : `接受 ${accepted} 个草稿，再输出 1 个目标 token。`) +
+            `KV 进度增至 ${valid}。${valid <= 128 ? "第二页目前没有有效历史。" : "第二页已有 " + (valid - 128) + " 个有效位置。"}`,
+          eos ? "A 已结束。此处假设在途访问已完成、没有共享引用，才归还资源。没有下一批时仍要排空在途输出。" :
+            `A 仍在运行，从位置 ${valid} 继续。现有页能否归还由引用和后续预留决定。`,
+        ][phase];
+      }
+      buttons.forEach((b, i) => b.addEventListener("click", () => { phase = i; draw(); }));
+      body.addEventListener("change", () => { phase = 2; draw(); });
+      draw();
+    },
+  };
+
+  REGISTRY["state-layout"] = {
+    mount(root) {
+      root.innerHTML = cardShell("12 · 状态", "保存一段历史和移交当前请求，相差多少", "DeepInfer cdd32f0c");
+      const body = root.querySelector(".w-body");
+      body.innerHTML = `
+        <div class="w-ctrl-inline">
+          <label>截断 <select id="w12-mode"><option>compact</option><option>mask</option><option>off</option></select></label>
+          <label>nextn <select id="w12-n"><option>0</option><option>1</option><option selected>3</option><option>5</option></select></label>
+          <label>业务回退上限 <select id="w12-back"><option>0</option><option>1</option><option>6</option><option>12</option><option>20</option></select></label>
+        </div>
+        <div class="sys-stack" aria-hidden="true" id="w12-stack"></div>
+        <div class="w-kpi-row" id="w12-state"></div>
+        <div class="w-readout" id="w12-note" aria-live="polite"></div>`;
+      const cfg = window.DEEPSEEK_BOOK_DATA.config;
+      const align = (n, a) => Math.ceil(n / a) * a;
+      function draw() {
+        const truncated = body.querySelector("#w12-mode").value !== "off";
+        const n = Number(body.querySelector("#w12-n").value);
+        const business = Number(body.querySelector("#w12-back").value);
+        const reserve = Math.max(business, n ? 3 * cfg.dspark_block_size + 1 : 1);
+        const layers = cfg.num_hidden_layers + cfg.num_nextn_predict_layers;
+        const storedLayers = truncated ? cfg.compress_ratios.indexOf(1) : layers;
+        const ring = cfg.sliding_window + reserve;
+        const bytes = align(ring * 528, 32);
+        const stored = storedLayers * bytes;
+        // Only the three C2 main compressors own a state. Index uses K projection.
+        const comp = cfg.kv_source_layer_ids.filter(l => cfg.compress_ratios[l] === 2).length *
+          (reserve + 1) * 2 * cfg.head_dim * 4;
+        const total = align(layers * bytes + comp, 1056);
+        const pad = total - (layers * bytes + comp);
+        body.querySelector("#w12-stack").innerHTML = [stored, (layers - storedLayers) * bytes, comp + pad].map(
+          v => `<i style="width:${100 * v / total}%"></i>`).join("");
+        body.querySelector("#w12-state").innerHTML = sysStats([
+          ["每层的环长度", ring + " 个位置"], ["① 保存区", sysNumber(stored) + " B"],
+          ["② 额外窗口", sysNumber((layers - storedLayers) * bytes) + " B"],
+          ["③ 累加器及填充", sysNumber(comp) + " + " + pad + " B"],
+        ]);
+        const keep = Math.max(140, cfg.sliding_window + business);
+        body.querySelector("#w12-note").innerHTML = `<b>P → D 合计 ${sysNumber(total)} B</b>（${(total / 1048576).toFixed(2)} MiB）。保存区取 ${storedLayers} 层，完整移交含 ${layers} 层。<br>
+          预留 max(${business}, ${n ? "3 × " + cfg.dspark_block_size + " + 1" : "1"}) = ${reserve}。
+          ${truncated ? "保留查询设为 " + keep + "，满足窗口和业务回退要求。" : "截断已关，全部窗口进入保存区。"}本例关闭额外历史。`;
+      }
+      body.addEventListener("change", draw);
+      draw();
+    },
+  };
+
+
+  REGISTRY["kv-3fs-ec"] = {
+    mount(root) {
+      root.innerHTML = cardShell("12 · 3FS", "慢响应和丢失分片，哪种要等", "教学模型 · 10 + 2");
+      const body = root.querySelector(".w-body");
+      const normal = [1.8,2.0,1.9,2.1,2.2,2.0,2.3,1.9,2.4,2.5,2.6,2.7];
+      const names = normal.map((_, i) => i < 10 ? "D" + i : "P" + (i - 9));
+      const modes = ["正常", "慢 18 ms", "失效"];
+      const status = normal.map((_, i) => i === 3 ? 1 : 0);
+      body.innerHTML = `
+        <div>点击分片，依次切换正常、慢响应、失效。先发 D0 至 P1，3 ms 仍未凑齐 10 份就补发 P2。忽略解码与校验耗时。</div>
+        <div id="w12-shards" class="w-shard-grid">${names.map((name, i) =>
+          `<button type="button" class="w-shard" data-s="${i}"><b>${name}</b><span></span></button>`).join("")}</div>
+        <div class="w-ctrl-inline">
+          <label>读超时 <select id="w12-limit"><option value="25">25 ms</option><option value="10">10 ms</option></select></label>
+          <button class="w-tab" type="button" id="w12-reset">全部正常</button>
+        </div>
+        <div id="w12-kpi" class="w-kpi-row"></div>
+        <div class="w-readout" id="w12-explain" aria-live="polite"></div>
+        <label class="w-ctrl">上下文长度 <input id="w12-ctx" type="range" min="32" max="1024" step="32" value="128"><output for="w12-ctx" id="w12-ctxv"></output></label>
+        <div class="w-readout" id="w12-cap"></div>`;
+      const buttons = [...body.querySelectorAll("[data-s]")];
+      const draw = () => {
+        const limit = Number(body.querySelector("#w12-limit").value);
+        const arrivals = normal.map((t, i) => [t,18,Infinity][status[i]]);
+        const tenth = arr => [...arr].sort((a, b) => a - b)[9];
+        const initial = tenth(arrivals.slice(0, 11));
+        const retry = initial > 3;
+        if (retry) arrivals[11] += 3;
+        const end = retry ? tenth(arrivals) : initial;
+        const late = end > limit;
+        const failed = !Number.isFinite(end);
+        buttons.forEach((b, i) => {
+          b.dataset.state = status[i];
+          b.querySelector("span").textContent = status[i] ? modes[status[i]] : normal[i].toFixed(1) + " ms";
+          b.setAttribute("aria-label", names[i] + " " + modes[status[i]] + "，切换到" + modes[(status[i]+1)%3]);
+        });
+        body.querySelector("#w12-kpi").innerHTML = sysStats([
+          ["慢响应 / 失效", status.filter(s => s === 1).length + " / " + status.filter(s => s === 2).length],
+          ["补读 P2", retry ? "3 ms 发出" : "未发"],
+          ["本次读取", failed ? "无法恢复" : late ? "超时" : end.toFixed(1) + " ms"],
+        ]);
+        body.querySelector("#w12-explain").textContent = failed ? "不足 10 个可用分片。即使延长超时也无法从这一组恢复。" :
+          late ? `到 ${limit} ms 仍不够 10 份。第 10 份预计在 ${end.toFixed(1)} ms 到达，分片没有永久丢失。` :
+          `第 10 份有效响应在 ${end.toFixed(1)} ms 到达。` + (retry ? "补读与首轮的慢响应并行等待。" : "首轮已经够用。");
+      };
+      buttons.forEach((b, i) => b.addEventListener("click", () => { status[i] = (status[i] + 1) % 3; draw(); }));
+      body.querySelector("#w12-reset").onclick = () => { status.fill(0); draw(); };
+      body.querySelector("#w12-limit").onchange = draw;
+      const length = body.querySelector("#w12-ctx");
+      const capacity = () => {
+        const tokens = Number(length.value) * 1024;
+        const bytes = tokens * 890;
+        body.querySelector("#w12-ctxv").textContent = tokens === 1048576 ? "1M" : length.value + "K";
+        body.querySelector("#w12-cap").innerHTML = `全局 KV 共 ${sysNumber(tokens/128)} 页，净载荷 <b>${(bytes / 1048576).toFixed(2)} MiB</b>。
+          按 10+2 编码约 ${(bytes * 1.2 / 1048576).toFixed(2)} MiB，不计填充和元数据。按生产问答，窗口仍占主机约 1.35 MiB，写入 SSD 为 0 B。`;
+      };
+      length.oninput = capacity;
+      draw();
+      capacity();
+    },
+  };
+
+
+  REGISTRY["gpu-pdl-streams"] = {
+    mount(root) {
+      root.innerHTML = cardShell("13 · 关键路径", "这一步的采样在等谁", "教学时间 · 非实测");
+      const body = root.querySelector(".w-body");
+      const parts = [["cpu","CPU 后处理",3],["l0","第 0 层",1],["fetch","词表取数",2],["rest","其余前向",5]];
+      body.innerHTML = `
+        <div class="w-ctrl-grid">${parts.map(([id,label,v]) =>
+          `<label class="w-ctrl">${label}<input id="w13-${id}" type="range" min="1" max="10" value="${v}">
+            <output for="w13-${id}"></output></label>`).join("")}</div>
+        <div class="w-ctrl-inline">
+          <label class="w-chk"><input id="w13-zos" type="checkbox" checked>允许 ZOS 重叠</label>
+          <label class="w-chk"><input id="w13-eng" type="checkbox" checked>提前取词表</label>
+          <button class="w-tab" type="button" id="w13-reset">恢复初值</button>
         </div>
         <div id="w13-gantt"></div>
         <div class="w-kpi-row" id="w13-kpi"></div>
-      `;
-      const draw = () => {
+        <div class="w-readout" id="w13-note" aria-live="polite"></div>`;
+      const inputs = [...body.querySelectorAll("input")];
+      function draw() {
+        const [cpu, l0, fetch, rest] = parts.map(([id]) => {
+          const input = body.querySelector("#w13-" + id);
+          input.nextElementSibling.value = input.value + " ms";
+          return Number(input.value);
+        });
         const zos = body.querySelector("#w13-zos").checked;
-        const pdl = body.querySelector("#w13-pdl").checked;
-        const eng = body.querySelector("#w13-eng").checked;
-        const host = zos ? 0.28 : 2.1;
-        const engramWait = eng ? 0.0 : 1.85;
-        const attn = 2.65;
-        const pdlGap = pdl ? 0.0 : 1.25;
-        const moe = 4.85;
-        const dspark = 2.45;
-        const mhc = 1.29;
-        const tTotal = host + engramWait + attn + pdlGap + moe + mhc + dspark;
-        const W = 680;
-        const scale = (W - 96) / 18;
-        const seg = (label, s, d, y, col) =>
-          `<rect x="${86 + s * scale}" y="${y}" width="${Math.max(4, d * scale)}" height="18" rx="4" fill="${col}"/>` +
-          (d * scale > 34 ? `<text x="${86 + (s + d / 2) * scale}" y="${y + 13}" text-anchor="middle" class="w-svg-lbl" style="fill:var(--bg)">${label}</text>` : "");
-        const t1 = host;
-        const t2 = t1 + engramWait;
-        const t3 = t2 + attn;
-        const t4 = t3 + pdlGap;
-        const t5 = t4 + moe;
-        const t6 = t5 + mhc;
-        const gantt = `
-          <svg viewBox="0 0 ${W} 142" class="w-svg">
-            <text x="6" y="25" class="w-svg-lbl">Host / ZOS</text>
-            <text x="6" y="51" class="w-svg-lbl">RDMA Stream</text>
-            <text x="6" y="77" class="w-svg-lbl">Attn / Index</text>
-            <text x="6" y="103" class="w-svg-lbl">Mega-MoE+EP</text>
-            <text x="6" y="129" class="w-svg-lbl">mHC / DSpark</text>
-            ${seg(zos ? "ZOS" : "CPU Bubble", 0, host, 12, zos ? "var(--ev-a)" : "var(--danger)")}
-            ${seg(eng ? "engram预取(重叠)" : "停顿等网卡", eng ? 0.05 : t1, 1.85, 38, eng ? "var(--ev-c)" : "var(--danger)")}
-            ${seg("Attn+Idx", t2, attn, 64, "var(--ev-b)")}
-            ${pdl ? "" : seg("Gap", t3, pdlGap, 90, "var(--danger)")}
-            ${seg("Mega-MoE", t4, moe, 90, "var(--ev-d)")}
-            ${seg("mHC", t5, mhc, 116, "var(--ev-c)")}
-            ${seg("DSpark", t6, dspark, 116, "var(--ev-a)")}
-            <line x1="${86 + tTotal * scale}" y1="6" x2="${86 + tTotal * scale}" y2="138" stroke="var(--text)" stroke-dasharray="3 3"/>
-          </svg>
-        `;
-        body.querySelector("#w13-gantt").innerHTML = gantt;
-        const diff = ((tTotal - 11.52) / 11.52) * 100;
-        body.querySelector("#w13-kpi").innerHTML = `
-          <div class="w-kpi"><span>估算单步墙钟 (基线 11.52ms)</span><strong class="w-mono" style="color:${tTotal <= 11.8 ? "var(--ok)" : "var(--danger)"}">${tTotal.toFixed(2)} ms</strong></div>
-          <div class="w-kpi"><span>相对全开基线退化</span><strong class="w-mono">${diff <= 0.5 ? "0% (最优)" : "+" + diff.toFixed(1) + "%"}</strong></div>
-          <div class="w-kpi"><span>暴露的气泡总和</span><strong class="w-mono">${((zos ? 0 : 1.82) + engramWait + pdlGap).toFixed(2)} ms</strong></div>
-          <div class="w-kpi"><span>PDL 安全门禁</span><strong class="w-mono">${pdl ? "禁 __ldg 防脏读" : "传统 Grid 屏障"}</strong></div>
-        `;
+        const first = zos ? 0 : cpu;
+        const remote = first + (body.querySelector("#w13-eng").checked ? 0 : l0);
+        const consume = Math.max(first + l0, remote + fetch);
+        const fwdDone = consume + rest;
+        const sample = Math.max(cpu, fwdDone);
+        const end = sample + 1;
+        const serial = cpu + l0 + fetch + rest + 1;
+        const rows = [
+          ["CPU 后处理", 0, cpu, "c"], ["第 0 层", first, l0, "b"],
+          ["词表取数", remote, fetch, "d"], ["其余前向", consume, rest, "b"],
+          ["采样", sample, 1, "a"],
+        ];
+        const chart = body.querySelector("#w13-gantt");
+        chart.innerHTML = rows.map(([label, start, len, color]) => `
+          <div class="sys-time"><span>${label}</span>
+            <div><i style="margin-left:${100*start/serial}%;width:${100*len/serial}%;background:var(--ev-${color})"></i>
+            <b style="left:${100*end/serial}%"></b></div>
+            <span>${start}–${start+len} ms</span>
+          </div>`).join("") + `<div class="w-muted">虚线表示完成时刻，横轴从 0 到完全串行的 ${serial} ms。</div>`;
+        body.querySelector("#w13-kpi").innerHTML = sysStats([
+          ["前向耗时", (fwdDone-first) + " ms"],["采样开始", sample + " ms"],
+          ["单步完成", end + " ms"],["相对串行省下", (serial-end) + " ms"],
+        ]);
+        const join = !zos ? "后处理与前向串行，CPU 时间直接计入本步。" :
+          cpu === fwdDone ? "CPU 与前向同时完成，单独缩短一边无法再提前采样。" :
+          cpu > fwdDone ? `前向完成后还要等 CPU ${cpu-fwdDone} ms。` :
+          `CPU 提前 ${fwdDone-cpu} ms 就绪，采样在等设备前向。`;
+        body.querySelector("#w13-note").textContent = `第 0 层结束后还需等待取数 ${consume-first-l0} ms。${join}采样固定 1 ms。`;
+      }
+      inputs.forEach(input => input.addEventListener("input", draw));
+      body.querySelector("#w13-reset").onclick = () => {
+        inputs.forEach(input => {
+          if (input.type === "checkbox") input.checked = input.defaultChecked;
+          else input.value = input.defaultValue;
+        });
+        draw();
       };
-      ["#w13-zos", "#w13-pdl", "#w13-eng"].forEach((s) => body.querySelector(s).addEventListener("change", draw));
       draw();
     },
   };
 
-  // =========================================================================
-  // 11. Ch 14: DP+Wide-EP64 vs Pure TP64 & SM100 vs Ascend 950DT Ridge Point
-  // =========================================================================
   REGISTRY["epd-topology"] = {
-    badge: "交互微模型 · 第 14 章",
-    title: "DP+Wide-EP64 vs 纯 TP64 显存账本 & SM100 / 950DT 屋脊拐点",
-    subtitle: "1-KV-head 约束",
     mount(root) {
-      root.innerHTML = cardShell(this.badge, this.title, this.subtitle);
+      root.innerHTML = cardShell("14 · 部署", "同一批长请求，历史放在哪些卡上", "128K / 请求 · NVIDIA");
       const body = root.querySelector(".w-body");
       body.innerHTML = `
         <div class="w-ctrl-grid">
-          <label class="w-ctrl"><span>并行规模 (GPUs)</span><input id="w14-n" type="range" min="8" max="64" step="8" value="64"/><strong id="w14-nv" class="w-mono">64</strong></label>
-          <label class="w-ctrl"><span>每卡并发请求 (B_d, 128K)</span><input id="w14-b" type="range" min="8" max="96" step="8" value="64"/><strong id="w14-bv" class="w-mono">64</strong></label>
+          <label class="w-ctrl">并行卡数 <select id="w14-n"><option>8</option><option>16</option><option>32</option><option selected>64</option></select></label>
+          <label class="w-ctrl">互联域 <select id="w14-domain"><option value="8">每域 8 卡</option><option value="all">全组在单域</option></select></label>
+          <label class="w-ctrl">DP 每卡请求 <input type="range" min="8" max="96" step="8" value="64" id="w14-b"/><output for="w14-b" id="w14-bv"></output></label>
+          <label class="w-ctrl">每卡全局 KV 预算 <select id="w14-pool"><option>4</option><option>8</option><option>32</option><option selected>80</option><option>128</option></select> GiB</label>
         </div>
+        <div id="w14-domains" class="sys-domains" aria-hidden="true"></div>
+        <div id="w14-route" class="w-readout" aria-live="polite"></div>
         <div id="w14-cmp" class="w-grid-2"></div>
-        <div class="w-readout">硬件屋脊拐点（Ridge Point）参考：<b>SM100</b> 约 <code>562.5 F/B</code> vs <b>Ascend 950DT</b> 约 <code>216.3 F/B</code>（EPD 分离需独立定标 EP4/EP8 与 P:D 卡数比）。</div>
-      `;
-      const draw = () => {
-        const N = Number(body.querySelector("#w14-n").value);
-        const B = Number(body.querySelector("#w14-b").value);
-        body.querySelector("#w14-nv").textContent = String(N);
-        body.querySelector("#w14-bv").textContent = String(B);
-        const routedW = 268.95 / N; // GiB
-        const kvPerReq = (890 * 131072) / 1024 ** 3; // 0.1086 GiB
-        // DP+EP: each GPU stores only its own B requests
-        const epKv = kvPerReq * B;
-        // Pure TP: 1-KV-head must be replicated on ALL N GPUs!
-        const tpKv = kvPerReq * B * N;
-        body.querySelector("#w14-cmp").innerHTML = `
-          <div class="w-cmp-box ok">
-            <div class="w-cmp-ttl">✓ Attention DP + MoE Wide-EP${N}</div>
-            <div class="w-mono">单卡路由专家：<b>${routedW.toFixed(2)} GiB</b></div>
-            <div class="w-mono">单卡 Global KV：<b>${epKv.toFixed(2)} GiB</b> (每 req 仅存 1 份)</div>
-            <div class="w-mono">通信形态：All-to-All (GIN GDAKI)</div>
-            <div class="w-muted">1-KV-head 天然零复制，可撑起 B_d=64 高并发。</div>
-          </div>
-          <div class="w-cmp-box bad">
-            <div class="w-cmp-ttl">✕ 纯 TP${N} (若强行切分 1-KV-head)</div>
-            <div class="w-mono">单卡路由专家：<b>${routedW.toFixed(2)} GiB</b></div>
-            <div class="w-mono" style="color:var(--danger)">单卡复制 Global KV：<b>${tpKv.toFixed(2)} GiB</b> (${N}× 膨胀!)</div>
-            <div class="w-mono">通信形态：每层 2× 全网 AllReduce</div>
-            <div class="w-muted">单卡 KV 直接 OOM，且跨节点同步开销剧增。</div>
-          </div>
-        `;
-      };
-      ["#w14-n", "#w14-b"].forEach((s) => body.querySelector(s).addEventListener("input", draw));
+        <div class="w-muted">每条请求按 1,024 页计。页池预算已扣掉其他占用，每卡留 1 个哨兵页，不含后续生成预留。只检查 KV 容量。</div>`;
+      function draw() {
+        const n = Number(body.querySelector("#w14-n").value);
+        const b = Number(body.querySelector("#w14-b").value);
+        const pool = Number(body.querySelector("#w14-pool").value);
+        const domain = body.querySelector("#w14-domain").value === "all" ? n : 8;
+        body.querySelector("#w14-bv").value = b;
+        body.querySelector("#w14-domains").innerHTML = Array.from({length:n/domain}, (_, d) =>
+          `<div style="grid-template-columns:repeat(${domain === n && n > 8 ? 16 : 4},1fr)">${Array.from({length:domain}, (_, i) =>
+            `<i class="${i === 0 && d === 0 ? "owner" : ""}"></i>`).join("")}</div>`).join("");
+        body.querySelector("#w14-route").innerHTML = `共 <b>${sysNumber(n*b)} 条请求</b>，${n/domain} 个互联域，每域 ${domain} 张卡。绿色为 DP 中持有 A 的 rank 0。<br>` +
+          (n === domain ? "本例精度符合条件，可使用同域 SymmBuffer 和 Mega-MoE。" :
+            "EP 组跨域，使用 EPBuffer，由 DeepEP 分发、分组计算后合并。");
+        const show = (label, count) => {
+          const payload = 890 * 131072 * count / 2**30;
+          const requested = 1024 * count;
+          const available = Math.floor(pool * 2**30 / 114048) - 1;
+          const fits = requested <= available;
+          return `<div class="sys-budget">
+            <b>${label}</b><div>每卡保存 ${sysNumber(count)} 条历史</div>
+            <div>净载荷 ${payload.toFixed(2)} GiB</div>
+            <div>对齐页 ${(requested * 114048 / 2**30).toFixed(2)} GiB</div>
+            <div class="sys-meter"><i style="width:${Math.min(100,requested/available*100)}%;background:var(--${fits?"ok":"danger"})"></i></div>
+            <strong style="color:var(--${fits?"ok":"danger"})">${fits ? "预算内，余 " : "超预算，缺 "}${sysNumber(Math.abs(available-requested))} 页</strong>
+          </div>`;
+        };
+        body.querySelector("#w14-cmp").innerHTML = show("DP + EP" + n, b) + show("复制 KV 的 TP" + n, n*b);
+      }
+      body.addEventListener("input", draw);
       draw();
     },
   };
 
-  // =========================================================================
+
+  REGISTRY["mirror-cp"] = {
+    mount(root) {
+      root.innerHTML = cardShell("14 · 上下文并行", "首尾配对后，各卡还差多少工作", "CP = 4 · r = 2");
+      const body = root.querySelector(".w-body");
+      body.innerHTML = `
+        <div class="w-ctrl-grid">
+          <label class="w-ctrl">历史位置 <input id="w14-prefix" type="range" min="0" max="8" value="3"><output for="w14-prefix"></output></label>
+          <label class="w-ctrl">本次查询 <input id="w14-q" type="range" min="8" max="32" value="15"><output for="w14-q"></output></label>
+        </div>
+        <div class="w-ctrl-inline">${[[3,15],[2,15],[2,16]].map(([p,q]) =>
+          `<button type="button" class="w-tab" data-cp="${p},${q}">历史 ${p} ＋ 查询 ${q}</button>`).join("")}</div>
+        <div class="w-muted">蓝色为前半段，绿色为后半段。空位不参与求和。每个 q 的下标从 0 开始。</div>
+        <div id="w14-cp"></div>
+        <div id="w14-sum" class="w-readout" aria-live="polite"></div>`;
+      const prefix = body.querySelector("#w14-prefix");
+      const count = body.querySelector("#w14-q");
+      const presets = [...body.querySelectorAll("[data-cp]")];
+      function draw() {
+        const c = Number(prefix.value), q = Number(count.value);
+        prefix.nextElementSibling.value = c;
+        count.nextElementSibling.value = q;
+        for (const b of presets) {
+          const active = b.dataset.cp === [c,q].join(",");
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-pressed", String(active));
+        }
+        const a = c % 2, groups = Math.ceil((q+a)/2), ps = 2*Math.ceil(groups/8);
+        const rows = Array.from({length:4}, () => Array(2*ps).fill(-1));
+        for (let j=0; j<q; j++) {
+          const blk = Math.floor(Math.floor((j+a)/2)*8/groups);
+          const rank = Math.min(blk, 7-blk);
+          const offset = j+a - 2*Math.ceil(blk*groups/8);
+          rows[rank][(blk < 4 ? 0 : ps)+offset] = j;
+        }
+        const sums = rows.map(row => row.reduce((s,j) => s+(j<0 ? 0 : c+j+1),0));
+        body.querySelector("#w14-cp").innerHTML = rows.map((row, rank) => `
+          <div class="sys-cp-row"><b>Rank ${rank}</b>
+            <div>${[0,ps].map(half => `<div>${row.slice(half,half+ps).map(j => j < 0 ?
+              '<span class="pad">空</span>' : `<span title="因果长度 ${c+j+1}">q${j}</span>`).join("")}</div>`).join("")}</div>
+            <strong>${sums[rank]}</strong>
+          </div>`).join("");
+        body.querySelector("#w14-sum").textContent = `${groups} 个压缩组，每卡 ${2*ps} 个槽。有效因果长度之和 ${sums.join(" / ")}。` +
+          (Math.min(...sums) === Math.max(...sums) ? "本例四卡相等，实际稀疏计算量还取决于选中的位置。" :
+            a ? "前缀末尾有半组。还要检查尾部空位和组数。" : "前缀已经对齐，但末尾或分块仍有空位。");
+      }
+      presets.forEach(b => b.onclick = () => {
+        [prefix.value, count.value] = b.dataset.cp.split(",");
+        draw();
+      });
+      body.addEventListener("input", draw);
+      draw();
+    },
+  };
+
   // 12. Ch 16: V1 -> V4.1-Flash 437.21× Global KV Compression Builder
   // =========================================================================
   REGISTRY["kv-evolution"] = {

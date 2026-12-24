@@ -266,7 +266,7 @@ $$T_{\text{step}}(B) \approx \max\!\left(\frac{\text{Bytes}(B)}{BW_{\text{eff}}}
   - Main KV（FP4 E2M1 + per-16 E4M3）：$512\times 0.5 + 32 = 288\text{ B/slot} \implies 720\text{ B/tok}$ `[A]`/`[B]`。
   - Indexer K（MXFP4 + per-32 UE8M0）：$128\times 0.5 + 4 = 68\text{ B/slot} \implies 170\text{ B/tok}$ `[A]`/`[D]`。
   - **合计**：$720 + 170 = \mathbf{890\text{ B/token}}$ `[B]`/`[D]`（与第 1、2 章逐字节一致）。
-- **SWA 持久状态（仅前 20L，每请求固定，不随上下文增长）**：
+- **生产问答的 SWA 主机短期快照**。仅用于下次请求恢复，设备状态与 P→D 完整移交另见[第 12 章](./12_KVCache与存储系统.md)第 4 节。
   $$\text{state\_size\_to\_disk} = 20 \times 134 \times 528 = \mathbf{1,415,040\text{ B}} \approx 1.35\text{ MiB/req} \quad [B]$$
 
 ### 4.2 单卡静态权重读压（按并行度分摊）

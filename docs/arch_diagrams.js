@@ -886,204 +886,81 @@
   }
 
   // =========================================================================
-  // 8. Ch 12 · 图 13 — KV Cache 双物种分流与三类命中决策
-  // =========================================================================
-  function renderCh12Bifur(id, mode) {
-    const H = 468;
-    let s = svgOpen(id, 920, H, "KV Cache 双物种分流与三类命中决策");
-
-    s += txt(24, 30, "图 13 · KV Cache 最核心的架构分叉：Global KV 与 SWA 状态是两个完全不同的物种", { size: 13.5, weight: 700 });
-    s += txt(24, 49, "切分存储命运：Global KV 随 N 线性增长上 3FS 共享；SWA 是 O(1) 定长边界状态，只留 DRAM，永不落 3FS SSD", { size: 11, fill: "var(--text-muted)" });
-
-    // Top half: Two-species bifurcation (y=68..224)
-    s += box(24, 68, 424, 154, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 1.6, rx: 9 });
-    s += txt(42, 92, "物种 A · Global KV（可跨请求前缀共享）", { size: 12, weight: 700, fill: "var(--ev-a)" });
-    s += txt(42, 114, "• 来源：L2/L8/L14 (m=2) + L20 (m=1) = 890 B/tok", { size: 10.4, mono: true });
-    s += txt(42, 134, "• 粒度：128-tok 页块 = 113,920 → 114,048 B", { size: 10.4, mono: true });
-    s += txt(42, 154, "• 增长：O(N) 线性（128K≈114 MiB，1M≈933 MiB）", { size: 10.4 });
-    s += box(42, 168, 388, 38, { fill: "var(--bg-panel)", stroke: "var(--ev-a)", rx: 6 });
-    s += txt(236, 185, "HBM BuddyBlockAllocator (ref_count Prefix Fork)", { size: 9.9, weight: 700, anchor: "middle", mono: true, fill: "var(--ev-a)" });
-    s += txt(236, 199, "↔ 3FS vnext 专用持久化池（100 PiB · 10+2 EC）", { size: 9.6, anchor: "middle", fill: "var(--text-muted)" });
-
-    s += box(472, 68, 424, 154, { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", sw: 1.6, rx: 9 });
-    s += txt(490, 92, "物种 B · SWA State（仅定长滑窗边界状态）", { size: 12, weight: 700, fill: "var(--ev-d)" });
-    s += txt(490, 114, "• Stored 区：Enc L0–L19 · 134 tok ≈ 1.35–1.42 MiB", { size: 10.4, mono: true });
-    s += txt(490, 134, "• Dropped 区：Dec L20–L39 + ca/ica_state（不存）", { size: 10.4, mono: true });
-    s += txt(490, 154, "• 增长：O(1) 恒定，与上下文长度 N 无关！", { size: 10.4, weight: 700, fill: "var(--ev-d)" });
-    s += box(490, 168, 388, 38, { fill: "var(--bg-panel)", stroke: "var(--ev-d)", rx: 6 });
-    s += txt(684, 185, "本机 Host DRAM 短期池 + 400G VLAN 跨机拉取", { size: 9.9, weight: 700, anchor: "middle", fill: "var(--ev-d)" });
-    s += txt(684, 199, "🚫 永不写入 3FS SSD（避免海量碎片写入放大）", { size: 9.6, weight: 700, anchor: "middle", fill: "var(--danger)" });
-
-    // Bottom half: Interactive 3-case request timeline (y=242..448)
-    s += box(24, 242, 872, 206, { fill: "var(--bg-panel)", stroke: "var(--border)", rx: 9 });
-    const cTitle =
-      mode === "both"
-        ? "Case 1 · Global KV + SWA 双命中（最优热路径：前缀 0 重算）"
-        : mode === "gonly"
-        ? "Case 2 · 仅 Global 命中（DRAM SWA 过期 → 回退 128 tok 救回 128K 缓存！）"
-        : "Case 3 · 冷启动未命中（全量 Prefill → 双物种分流落位）";
-    s += txt(42, 268, cTitle, { size: 12, weight: 700, fill: mode === "both" ? "var(--ev-a)" : mode === "gonly" ? "var(--ev-d)" : "var(--ev-b)" });
-
-    // Token ribbon [42..878] (w=836)
-    const rx = 42, rw = 836, ry = 288, rh = 58;
-    if (mode === "both") {
-      s += box(rx, ry, 540, rh, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 1.6 });
-      s += txt(rx + 270, ry + 24, "前缀 0 … H−1（Global 命中 3FS + SWA 命中 DRAM）", { size: 11, weight: 700, anchor: "middle", fill: "var(--ev-a)" });
-      s += txt(rx + 270, ry + 43, "GDR 逐层换入 Global KV + 400G VLAN 拉 1.42 MiB SWA · 0 FLOPs 重算", { size: 9.8, anchor: "middle", fill: "var(--text-muted)" });
-
-      s += box(rx + 548, ry, 180, rh, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", sw: 1.5 });
-      s += txt(rx + 638, ry + 24, "新后缀 (Enc)", { size: 10.8, weight: 700, anchor: "middle", fill: "var(--ev-b)" });
-      s += txt(rx + 638, ry + 43, "增量 Prefill", { size: 9.8, anchor: "middle", fill: "var(--text-muted)" });
-
-      s += box(rx + 736, ry, 100, rh, { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", sw: 1.5 });
-      s += txt(rx + 786, ry + 24, "Dec 重放", { size: 10.5, weight: 700, anchor: "middle", fill: "var(--ev-c)" });
-      s += txt(rx + 786, ry + 43, "140 tok", { size: 9.8, anchor: "middle", mono: true, fill: "var(--text-muted)" });
-    } else if (mode === "gonly") {
-      s += box(rx, ry, 424, rh, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 1.6 });
-      s += txt(rx + 212, ry + 24, "前缀 0 … H−129（3FS Global 仍完整复用）", { size: 10.8, weight: 700, anchor: "middle", fill: "var(--ev-a)" });
-      s += txt(rx + 212, ry + 43, "0 FLOPs 重算 · 救回 ~99.9% 长前缀成本！", { size: 9.8, anchor: "middle", fill: "var(--ev-a)" });
-
-      s += box(rx + 432, ry, 146, rh, { fill: "rgba(248,81,73,0.16)", stroke: "var(--danger)", sw: 2 });
-      s += txt(rx + 505, ry + 22, "↺ 回退 128 tok", { size: 10.8, weight: 700, anchor: "middle", fill: "var(--danger)" });
-      s += txt(rx + 505, ry + 41, "重建 Enc SWA", { size: 9.6, anchor: "middle", fill: "var(--text)" });
-      s += txt(rx + 505, ry + 53, "(O(1) 代价)", { size: 8.6, anchor: "middle", fill: "var(--danger)" });
-
-      s += box(rx + 586, ry, 148, rh, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", sw: 1.5 });
-      s += txt(rx + 660, ry + 24, "新后缀 (Enc)", { size: 10.8, weight: 700, anchor: "middle", fill: "var(--ev-b)" });
-      s += txt(rx + 660, ry + 43, "拼入同次前向", { size: 9.8, anchor: "middle", fill: "var(--text-muted)" });
-
-      s += box(rx + 742, ry, 94, rh, { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", sw: 1.5 });
-      s += txt(rx + 789, ry + 24, "Dec 重放", { size: 10.5, weight: 700, anchor: "middle", fill: "var(--ev-c)" });
-      s += txt(rx + 789, ry + 43, "140 tok", { size: 9.8, anchor: "middle", mono: true, fill: "var(--text-muted)" });
-    } else {
-      s += box(rx, ry, 720, rh, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", sw: 1.6 });
-      s += txt(rx + 360, ry + 24, "全长 Prompt 0 … N−1（Encoder Prefill · ~8B 激活）", { size: 11.2, weight: 700, anchor: "middle", fill: "var(--ev-b)" });
-      s += txt(rx + 360, ry + 43, "产出 Global KV (890 B/tok) + Enc SWA 尾部 StateBlock (1.42 MiB)", { size: 9.8, anchor: "middle", fill: "var(--text-muted)" });
-
-      s += box(rx + 728, ry, 108, rh, { fill: "var(--ev-c-bg)", stroke: "var(--ev-c)", sw: 1.5 });
-      s += txt(rx + 782, ry + 24, "Dec 重放", { size: 10.5, weight: 700, anchor: "middle", fill: "var(--ev-c)" });
-      s += txt(rx + 782, ry + 43, "140 tok", { size: 9.8, anchor: "middle", mono: true, fill: "var(--text-muted)" });
-    }
-
-    // Lifecycle footer steps
-    const steps =
-      mode === "both"
-        ? ["① 前缀哈希 CHECK（只查元数据）", "② GDR 换入 + VLAN 拉 SWA", "③ P→D 传 Global + StateBlock", "④ 结束时引用归零，增量异步写回"]
-        : mode === "gonly"
-        ? ["① SWA DRAM TTL 已淘汰", "② 命中长度安全回退 128 tok", "③ 重建 Enc SWA 并拼入新后缀", "④ 新 SWA 刷新回本机 DRAM 池"]
-        : ["① 按 128-tok 粒度分块 (KVSTORE_GRAIN)", "② Global KV 异步 10+2 EC 写回 3FS", "③ SWA 仅存本机 DRAM (分钟级 TTL)", "④ Dec SWA 结束立即丢弃"];
-    steps.forEach((st, i) => {
-      const sx = 42 + i * 212;
-      s += box(sx, 368, 200, 44, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
-      s += txt(sx + 100, 394, st, { size: 9.4, weight: 600, anchor: "middle", fill: "var(--text)" });
-      if (i < 3) s += line(sx + 200, 390, sx + 212, 390, { stroke: "var(--text-muted)", sw: 1.4, arrow: `${id}-arr-n` });
-    });
-    s += txt(42, 434, "注：压缩边界天然对齐 KVSTORE_GRAIN = 128，故 ca_state / ica_state 无跨块依赖，无需持久化。", { size: 9.8, mono: true, fill: "var(--text-dim)" });
-
-    s += "</svg>";
-    return s;
+  // Follow the same request through the control, data and resource lifetimes.
+  function renderCh11(id, mode, stacked) {
+    const pair = (from, to, label, color = "a") =>
+      guideNode(0, 27, 130, from) + guideArrow(id, "M 134 43 H 216") +
+      guideText(175, 29, label, "text-muted", "middle", 13) + guideNode(220, 27, 130, to, color);
+    const views = {
+      plan: [
+        ["接入请求 A", "入口创建带 ID 的序列。", "引擎把新请求送入等待队列。", pair("LLM", "LLMEngine", "提交")],
+        ["挑选这一批", "调度器选择序列，申请页与状态槽。", "资源不足时，等待队列可能继续增长。", pair("Scheduler", "BlockManager", "申请")],
+        ["发射计算", "Worker 据本批计划准备设备输入。", "ModelRunner 提交前向和采样。", pair("Worker", "ModelRunner", "发射")],
+        ["根据结果更新下一批", "引擎只提交实际接受的结果。", "未结束的序列还可以再次参与调度。", pair("后处理", "下一轮调度", "更新")],
+      ],
+      data: [
+        ["定位历史", "入口先查命中长度，设备据页表读取。", "生产服务的前缀查询位于引擎外。", pair("入口 CHECK", "预填充", "命中长度")],
+        ["准备第一个输出", "编码器处理新增的 8,192 个位置。", "解码器保留末尾 140 个查询。", pair("编码器", "解码器", "裁剪查询")],
+        ["移交给 Decode", "目标池需要全局 KV 和活动状态。", "短期快照只用于下次恢复。", pair("Prefill", "Decode", "完整状态")],
+        ["逐层执行专家计算", "A 的 KV 留在源卡，激活往返专家卡。", "跨域时需要分发与合并。", pair("请求所在卡", "专家所在卡", "当前激活")],
+      ],
+      release: [
+        ["借用的输出", "调用方在下一轮前复制所需的结果。", "否则对象池可能复用旧地址。", pair("RequestOutput", "调用方副本", "clone")],
+        ["共享的主机输入", "采样图在设备端读取合法词掩码。", "完成事件保护 CPU 下一次覆写。", pair("采样图", "写新掩码", "读完", "d")],
+        ["共享的源页", "分支复制可能仍在执行。", "等复制完成，再解除源页的保护。", pair("克隆源页", "解除 pin", "复制完", "d")],
+        ["最后一批", "队列为空也可能仍有在途输出。", "离线循环主动排空后再退出。", pair("在途结果", "最终输出", "flush")],
+      ],
+    };
+    return guideFigure(id, stacked, "DeepInfer 引擎交接关系", views[mode]);
   }
 
+  // 8. Ch 12 · 图 13 — KV Cache 的三类命中决策
   // =========================================================================
-  // 9. Ch 12 · 图 2.2 — 3FS vnext 旁路直连 Chunk API + 10+2 EC 削尾
-  // =========================================================================
-  function renderCh12ThreeFs(id, mode) {
-    const H = 472;
-    const isRead = mode === "read";
-    let s = svgOpen(id, 920, H, "3FS vnext 直连 Chunk API 与 10+2 EC 并发削尾");
+  // Chapter 12. The same 128K request, with the saved prefix held fixed.
+  function renderCh12Bifur(id, mode, stacked) {
+    const cold = mode === "miss", replay = mode === "gonly";
+    const positions = cold ? 131072 : replay ? 8320 : 8192;
+    const input = cold
+      ? guideNode(0, 24, 350, "完整输入 131,072", "a")
+      : guideNode(0, 24, 222, "旧前缀 122,880") + guideNode(226, 24, 124, "新增 8,192", "a");
+    const restore = cold
+      ? guideNode(0, 24, 350, "从位置 0 开始建立全部 KV", "")
+      : guideNode(0, 24, 151, "全局 KV · 960 页") + guideText(174, 46, "+") +
+        guideNode(198, 24, 152, replay ? "补算旧窗口 128" : "取回窗口状态", replay ? "d" : "b");
+    return guideFigure(id, stacked, "请求 A 的缓存恢复", [
+      ["入口能匹配到哪里", cold ? "没有兼容的历史可供复用。" : "先查元数据，找到连续的 120K。",
+        "总输入保持 128K，图中各段未按比例绘制。", input],
+      ["在旧前缀末尾恢复状态", cold ? "不需要读先前的全局记录或窗口。" :
+        replay ? "窗口缺失，重放位置 122,752 至 122,879。" : "窗口可用，直接从位置 122,880 继续。",
+        replay ? "这 128 个位置的全局 KV 仍然复用。" : cold ? "顺序读入后建立一份新的窗口。" : "全局记录取自 3FS，窗口另从内存取。",
+        restore],
+      ["哪些位置还要发起查询", "编码器处理 " + guideCount(positions) + " 个位置。",
+        "解码器只保留输入最末尾的 140 个查询。",
+        guideNode(0, 24, 150, "编码器 " + guideCount(positions), "a") +
+        guideArrow(id, "M 153 40 H 192") + guideNode(196, 24, 154, "解码器 140", "c") +
+        guideText(175, 80, "compact · 单次读入", "text-muted")],
+    ]);
+  }
 
-    s += txt(24, 30, "图 2.2 · 3FS vnext 核心架构：旁路 FUSE/MDS 直连 Chunk API · 10+2 EC 并发削尾 · ChunkEngine", { size: 13.5, weight: 700 });
-    s += txt(24, 49, "专用 3FS 集群（~300 节点 / 100 PiB，每机 20×30.73TB SSD，400 Gbps / 8 卡 RDMA 直连）", { size: 11, fill: "var(--text-muted)" });
-
-    // Top演进对比条: Old main crossed out vs vnext bypass
-    s += box(24, 68, 872, 74, { fill: "var(--bg-panel)", stroke: "var(--border)", rx: 9 });
-    s += txt(42, 92, "旧 main（已弃热路径）", { size: 10.2, fill: "var(--text-dim)" });
-    s += box(196, 77, 420, 22, { fill: "var(--bg-code)", stroke: "var(--border-soft)", dash: "4 3", rx: 4 });
-    s += txt(406, 92, "FUSE / USRBIO  →  Metadata Server (FDB 文件树锁)  →  SSD", { size: 9.8, anchor: "middle", fill: "var(--text-dim)" });
-    s += line(202, 88, 610, 88, { stroke: "var(--danger)", sw: 1.5 });
-
-    s += txt(42, 124, "现行 vnext 旁路", { size: 10.4, weight: 700, fill: "var(--ev-a)" });
-    s += box(196, 108, 494, 24, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 1.5, rx: 5 });
-    s += txt(443, 124, "libhf3fs_kvcache.so  ──(RDMA 直连 Chunk API，零 FUSE/MDS)──►  storage_main", { size: 10, weight: 700, anchor: "middle", mono: true, fill: "var(--ev-a)" });
-    s += box(706, 108, 174, 24, { fill: "var(--bg-code)", stroke: "var(--border)", rx: 5 });
-    s += txt(793, 124, "mgmtd+FDB 仅控面路由", { size: 9.4, anchor: "middle", fill: "var(--text-muted)" });
-
-    // Three core columns (y=158..444)
-    // Col 1: 4 Chunk prefixes (x=24..286)
-    s += box(24, 158, 262, 286, { fill: "var(--bg-panel)", stroke: "var(--border)", rx: 9 });
-    s += txt(40, 182, "① 4 类 Chunk 前缀隔离", { size: 11.4, weight: 700 });
-    s += txt(40, 199, "物理隔离 BlobKV (0x00..0x03)", { size: 9.5, mono: true, fill: "var(--text-dim)" });
-    const pfxs = [
-      { code: "0x10", name: "KvDataChunk", desc: "<64KB 小对象 · CR 链复制", col: "var(--ev-b)", bg: "var(--ev-b-bg)" },
-      { code: "0x11", name: "KvMetaChunk", desc: "etag / root / depth / ec_groups", col: "var(--ev-c)", bg: "var(--ev-c-bg)" },
-      { code: "0x12", name: "KvGcChunk", desc: "EC 切换与清理期间 GC 跟踪", col: "var(--ev-d)", bg: "var(--ev-d-bg)" },
-      { code: "0x13", name: "KvECFragment", desc: "≥64KB 大块 · 10+2 EC 分片", col: "var(--ev-a)", bg: "var(--ev-a-bg)" },
-    ];
-    pfxs.forEach((p, i) => {
-      const py = 216 + i * 52;
-      s += box(40, py, 230, 44, { fill: p.bg, stroke: p.col, sw: p.code === "0x13" ? 1.8 : 1.1, rx: 6 });
-      s += pill(48, py + 11, 44, 22, p.code, { fill: "var(--bg-panel)", stroke: p.col, color: p.col, size: 9.8 });
-      s += txt(102, py + 20, p.name, { size: 10.4, weight: 700, mono: true });
-      s += txt(102, py + 35, p.desc, { size: 9, fill: "var(--text-muted)" });
-    });
-
-    // Col 2: 10+2 EC quorum (x=302..612)
-    s += box(302, 158, 310, 286, { fill: "var(--bg-panel)", stroke: isRead ? "var(--ev-a)" : "var(--accent)", sw: 1.5, rx: 9 });
-    s += txt(318, 182, isRead ? "② 读削尾：ReadQuorum (发11取10)" : "② 写编码：ISA-L 10+2 EC 旋转分发", { size: 11.2, weight: 700, fill: isRead ? "var(--ev-a)" : "var(--accent)" });
-    s += txt(318, 200, "113,920 B → 12 shard × 11,392 B (1.2× 空间)", { size: 9.4, mono: true, fill: "var(--text-muted)" });
-
-    // 12 disk tiles (4 cols x 3 rows)
+  function renderCh12ThreeFs(id, mode, stacked) {
+    const read = mode === "read";
+    const flow = (a, b) => guideNode(0, 28, 152, a) + guideArrow(id, "M 156 44 H 192") + guideNode(197, 28, 153, b, "a");
+    let pieces = "";
     for (let i = 0; i < 12; i++) {
-      const col = i % 4, row = Math.floor(i / 4);
-      const dx = 318 + col * 71, dy = 216 + row * 48;
-      const isParity = i >= 10;
-      const isSlow = isRead && i === 3;
-      const isUnused = isRead && i === 11;
-      const fill = isSlow ? "rgba(248,81,73,0.2)" : isUnused ? "var(--bg-code)" : isParity ? "var(--ev-d-bg)" : "var(--ev-a-bg)";
-      const stroke = isSlow ? "var(--danger)" : isUnused ? "var(--border)" : isParity ? "var(--ev-d)" : "var(--ev-a)";
-      s += box(dx, dy, 63, 40, { fill, stroke, sw: isSlow ? 1.8 : 1.1, dash: isUnused ? "3 2" : "", rx: 5 });
-      s += txt(dx + 31.5, dy + 17, isParity ? `P${i - 9}` : `D${i}`, { size: 10.2, weight: 700, anchor: "middle", mono: true, fill: isSlow ? "var(--danger)" : isUnused ? "var(--text-dim)" : isParity ? "var(--ev-d)" : "var(--ev-a)" });
-      s += txt(dx + 31.5, dy + 32, isSlow ? "18ms 慢盘" : isUnused ? "备用未发" : isRead ? "2.1ms ✓" : "11.4KB", { size: 8.4, anchor: "middle", mono: true, fill: isSlow ? "var(--danger)" : "var(--text-muted)" });
+      const color = read && i === 3 ? "d" : read && i === 11 ? "" : i >= 10 ? "a" : "b";
+      pieces += guideNode(2 + (i % 6) * 58, 6 + Math.floor(i / 6) * 42, 54, i < 10 ? "D" + i : "P" + (i - 9), color);
     }
-
-    s += box(318, 366, 278, 64, { fill: "var(--bg-code)", stroke: isRead ? "var(--ev-a)" : "var(--border-soft)", rx: 6 });
-    if (isRead) {
-      s += txt(330, 386, "✓ 凑齐先到的 10 个 ETag 匹配分片立即返回", { size: 9.8, weight: 700, fill: "var(--ev-a)" });
-      s += txt(330, 404, "• D3 慢盘抖动被 P1 免费掩盖（零长尾阻塞）", { size: 9.4, fill: "var(--text-muted)" });
-      s += txt(330, 420, "• 若缺数据片则 EC 解码 + CRC32C combine", { size: 9.4, fill: "var(--text-muted)" });
-    } else {
-      s += txt(330, 386, "✓ 1.2× 空间开销 vs 3 副本 3.0×（省 60% SSD）", { size: 9.8, weight: 700, fill: "var(--accent)" });
-      s += txt(330, 404, "• 静态链接 ISA-L 编码，按 ecOffset 旋转打散", { size: 9.4, fill: "var(--text-muted)" });
-      s += txt(330, 420, "• 最多容忍任意 2 盘同时损坏/失联无损恢复", { size: 9.4, fill: "var(--text-muted)" });
-    }
-
-    // Col 3: ChunkEngine + gc_worker (x=628..896)
-    s += box(628, 158, 268, 286, { fill: "var(--bg-panel)", stroke: "var(--border)", rx: 9 });
-    s += txt(644, 182, "③ ChunkEngine + GC 服务", { size: 11.4, weight: 700 });
-    s += txt(644, 199, "Rust + io_uring + O_DIRECT + RocksDB", { size: 9.2, mono: true, fill: "var(--text-dim)" });
-
-    s += box(644, 216, 236, 66, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 6 });
-    s += txt(656, 235, "30 TB SSD 盘内分层", { size: 10.2, weight: 700 });
-    s += txt(656, 252, "→ 256 Files/尺寸档 (11 档标准尺寸)", { size: 9.2, mono: true, fill: "var(--text-muted)" });
-    s += txt(656, 268, "→ Group 256 Chunks (__builtin_ctz)", { size: 9.2, mono: true, fill: "var(--text-muted)" });
-
-    s += box(644, 292, 236, 68, { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", rx: 6 });
-    s += txt(656, 311, "原子写 & 无锁读", { size: 10.2, weight: 700, fill: "var(--ev-b)" });
-    s += txt(656, 328, "1. 先写新物理盘位 (CoW 零覆盖)", { size: 9.2, fill: "var(--text-muted)" });
-    s += txt(656, 344, "2. RocksDB WriteBatch 提交 + Arc 读", { size: 9.2, fill: "var(--text-muted)" });
-
-    s += box(644, 370, 236, 60, { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", rx: 6 });
-    s += txt(656, 389, "gc_worker_main (每机 1 实例)", { size: 10, weight: 700, mono: true, fill: "var(--ev-d)" });
-    s += txt(656, 406, "300s 周期 · 0.9 水位 · root/table 配额", { size: 9.1, fill: "var(--text-muted)" });
-    s += txt(656, 421, "PriorityCalculator → 条件 CAS 删除", { size: 9.1, fill: "var(--text-muted)" });
-
-    s += "</svg>";
-    return s;
+    return guideFigure(id, stacked, "3FS 大对象分片示意", read ? [
+      ["先定位对象和版本", "客户端按元数据找到可用分片。", "同一组里的响应要通过版本校验。", flow("KV 客户端", "路由与元数据")],
+      ["首轮发 11 份，等 10 份", "假设 D3 很慢，P2 暂未发送。", "先到的 9 个数据片和 P1 足以恢复。", pieces],
+      ["恢复缺片与校验", "需要时先解码，再检查完整性。", "之后还要经过主机内存和设备换入。", flow("9 个数据片 + P1", "重建 D3")],
+    ] : [
+      ["先确定对象边界", "以一个需要纠删编码的大对象为例。", "生产中如何聚合多个 KV 页尚未披露。", flow("新增全局记录", "KV 对象")],
+      ["把 10 份数据编码成 12 份", "D0 至 D9 是数据片，P1、P2 是校验片。", "编码后的净载荷是原来的 1.2 倍。", pieces],
+      ["按版本管理读写", "对象元数据与 EC 分片使用不同键。", "回收时还要考虑访问记录和容量水位。", flow("分片 0x13", "元数据 0x11")],
+    ]);
   }
 
-  // =========================================================================
-  // 10. Ch 18 · 图 16 — 协议层、多模态零拷贝 E 端与 XGrammar 约束解码
-  // =========================================================================
   function renderCh18Protocol(id, mode) {
     const H = 468;
     const isXg = mode === "xgrammar";
@@ -1395,7 +1272,7 @@
   }
 
   // =========================================================================
-  // Registry of all 11 Precision Interactive Blueprints
+  // Interactive blueprints
   // =========================================================================
   const BLUEPRINTS = {
     "ch02-ced-yoco": {
@@ -1532,19 +1409,30 @@
         { id: "wg0", label: "WG0 Softmax+PDL", render: (id) => renderCh06Pipe(id, "wg0"), takeaway: "<b>WG0</b> 负责 Online Softmax、按需缩放 O 并写回结果。启用 Split-KV 时，Combine 核可以借助 PDL 提前做准备。" },
       ],
     },
-    "ch12-kv-bifurcation": {
-      title: "图 13 · KV Cache 双物种分流与三类命中决策",
+    "ch11-engine": {
+      title: "图 11 · 同一条请求，三个视角",
+      guided: true,
       tabs: [
-        { id: "both", label: "Case 1：双命中", render: (id) => renderCh12Bifur(id, "both"), takeaway: "<b>最优热路径：</b>Global KV 逐层 GDR 换入 + SWA 400G VLAN 拉取 1.42 MiB，前缀 <b>0 FLOPs 重算</b>。" },
-        { id: "gonly", label: "Case 2：仅 Global 命中 (回退 128)", render: (id) => renderCh12Bifur(id, "gonly"), takeaway: "<b>关键设计：</b>SWA 短期 DRAM 过期不会导致 128K 缓存失效——命中长度安全<b>回退 128 tok</b> 重建 Enc SWA，用 O(1) 代价保住 99.9% 复用。" },
-        { id: "miss", label: "Case 3：冷启动未命中", render: (id) => renderCh12Bifur(id, "miss"), takeaway: "<b>落位分流：</b>Global KV 按 128-tok 页块走 10+2 EC 写回 3FS；Enc SWA 只留本机 DRAM；Dec SWA 用完即弃。" },
+        { id: "plan", label: "谁做决定", render: (id, stacked) => renderCh11(id,"plan",stacked), takeaway: "跟踪序列 ID 能把不同批次中的 A 连起来。批内行号会变化。" },
+        { id: "data", label: "搬哪些数据", render: (id, stacked) => renderCh11(id,"data",stacked), takeaway: "这里按生产分离部署和 120K 双命中讲解。开源的本地入口可以独立运行，不包含完整的跨池服务。" },
+        { id: "release", label: "何时能复用", render: (id, stacked) => renderCh11(id,"release",stacked), takeaway: "四种资源的归还条件各自独立。判断能否复用时，先找到最后一个读者。" },
+      ],
+    },
+    "ch12-kv-bifurcation": {
+      title: "图 13 · 128K 输入，哪一段要重算",
+      guided: true,
+      tabs: [
+        { id: "both", label: "两者都命中", render: (id, stacked) => renderCh12Bifur(id, "both", stacked), takeaway: "已有 <b>120K</b> 历史可用，编码器只处理新增的 <b>8,192</b> 个位置。" },
+        { id: "gonly", label: "仅全局 KV 命中", render: (id, stacked) => renderCh12Bifur(id, "gonly", stacked), takeaway: "编码器处理 <b>8,320</b> 个位置，其中 <b>128</b> 个用来补窗口。新增的全局历史仍为 8,192 个位置。" },
+        { id: "miss", label: "冷启动", render: (id, stacked) => renderCh12Bifur(id, "miss", stacked), takeaway: "编码器处理 <b>131,072</b> 个位置。跨请求复用和本次解码器裁剪是两个独立决定。" },
       ],
     },
     "ch12-3fs-vnext-arch": {
-      title: "图 2.2 · 3FS vnext 直连 Chunk API 与 10+2 EC 并发削尾",
+      title: "3FS · 读多少分片，写多少分片",
+      guided: true,
       tabs: [
-        { id: "read", label: "读削尾路径（发 11 取先到 10）", render: (id) => renderCh12ThreeFs(id, "read"), takeaway: "<b>一眼看懂：</b><code>ReadQuorum</code> 并发请求 11 盘，遇到 <code>D3</code> 18ms 慢盘抖动时直接用先到的 <b>10 盘（含 P1）</b>无阻塞还原返回。" },
-        { id: "write", label: "写编码路径（ISA-L 10+2）", render: (id) => renderCh12ThreeFs(id, "write"), takeaway: "<b>一眼看懂：</b>绕过 FUSE 与 MDS 文件树锁，直接通过 <code>libhf3fs_kvcache.so</code> 写 <code>0x13</code> EC 分片，仅 <b>1.2× 空间开销</b>（比 3 副本省 60% SSD）。" },
+        { id: "read", label: "读取与恢复", render: (id, stacked) => renderCh12ThreeFs(id, "read", stacked), takeaway: "首轮多读一份可以容忍一个慢响应。下一节可以改变慢盘和失效盘的数量。" },
+        { id: "write", label: "写入与校验", render: (id, stacked) => renderCh12ThreeFs(id, "write", stacked), takeaway: "两个冗余分片能容忍组内任意两个分片丢失。物理容量还需留出元数据、填充和回收余量。" },
       ],
     },
     "ch18-protocol-multimodal-xgrammar": {

@@ -41,10 +41,10 @@
 - [10 DeepSelect](./textbook/10_DeepSelect源码.md) · 手算 Top-3，从候选下标 13 追到 FlashMLA 的物理槽 197。
 
 ### 第三篇：推理引擎、存储、硬件与分布式系统篇（11–14）
-- [11 DeepInfer 推理引擎](./textbook/11_DeepInfer推理引擎.md)（图 11 引擎架构 · 图 15 端到端时序 · ZOS · 三段共享 Graph · 19 步调用链）
-- [12 KV Cache 与存储系统](./textbook/12_KVCache与存储系统.md)（图 13 生命周期 · `BlockManager`/`StateBlock`/大页 · 3FS `vnext` · 未开源边界表）
-- [13 GPU 硬件执行原理](./textbook/13_GPU硬件执行原理.md)（图 14 五流并发时序 · 20 大硬件主题 · 真实 PTX · 8 大反优化陷阱）
-- [14 分布式推理与通信](./textbook/14_分布式推理与通信.md)（图 12 EPD 分离部署 · DP+CP+EP+ENP vs TP · `deep_cluster` · SM100 vs Ascend）
+- [11 DeepInfer 推理引擎](./textbook/11_DeepInfer推理引擎.md)（请求准入、跨步调度、输出提交与资源释放，含 19 个源码检查点）
+- [12 KV Cache 与存储系统](./textbook/12_KVCache与存储系统.md)（120K 前缀恢复、页池和状态槽、P→D 切片与 3FS 纠删码）
+- [13 GPU 硬件执行原理](./textbook/13_GPU硬件执行原理.md)（从整步关键路径定位慢核，附 20 个硬件主题与 8 个排查场景）
+- [14 分布式推理与通信](./textbook/14_分布式推理与通信.md)（请求放置、单域与跨域 EP64、专家迁移、Mirror CP 与故障恢复）
 
 ### 第四篇：性能、演进与全栈索引篇（15–17）
 - [15 性能分析与 Benchmark](./textbook/15_性能分析与Benchmark.md)（Roofline 建模 · 官方 Pareto 像素标定 · SM100 vs Ascend 950DT）

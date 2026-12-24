@@ -1183,7 +1183,7 @@
     const body = $("#markdown-body");
     body.dataset.part = ch.partId;
     body.innerHTML = html;
-    $("#main-pane").scrollTop = 0;
+    $("#main-pane").scrollTo({ top: 0, behavior: "instant" });
 
     // Pager
     const idx = DATA.chapters.findIndex((c) => c.id === cid);
@@ -1205,7 +1205,7 @@
           const paneTop = pane.getBoundingClientRect().top;
           const elTop = targetEl.getBoundingClientRect().top;
           const nextTop = Math.max(0, pane.scrollTop + (elTop - paneTop) - 18);
-          pane.scrollTo({ top: nextTop, behavior: "auto" });
+          pane.scrollTo({ top: nextTop, behavior: "instant" });
         };
         scrollToTarget();
         requestAnimationFrame(scrollToTarget);
@@ -1527,7 +1527,7 @@
     const lv = $("#lab-view");
     lv.classList.remove("hidden");
     $("#right-rail").style.visibility = "hidden";
-    $("#main-pane").scrollTop = 0;
+    $("#main-pane").scrollTo({ top: 0, behavior: "instant" });
 
     if (labId === "layers") disposeLayerLab = window.mountLayerLab(lv, DATA);
     else if (labId === "kvcalc") renderLabKvCalc(lv);
@@ -1542,7 +1542,7 @@
     root.innerHTML = `
       <div class="lab-header">
         <h1>Lab 2 · KV Cache 与 HBM / Host DRAM / SSD 预算计算器</h1>
-        <p>严格依据教材第 02、04、12、16 章核验公式：<code>V4.1-Flash = 890 B/tok</code>（Main FP4 288B + Index MXFP4 68B，<code>2.5 entry/tok</code>），SWA 持久化 <code>1,415,040 B/seq</code>，路由权重 MXFP4 EP 分片 + Engram <code>183.11 GiB</code> DRAM / <code>5.72 GiB</code> HBM SF。</p>
+        <p>严格依据教材第 02、04、12、16 章核验公式：<code>V4.1-Flash = 890 B/tok</code>（Main FP4 288B + Index MXFP4 68B，<code>2.5 entry/tok</code>），部署问答中的主机 SWA 快照为 <code>1,415,040 B/seq</code>（开源状态与移交量见第 12 章），路由权重 MXFP4 EP 分片 + Engram <code>183.11 GiB</code> DRAM / <code>5.72 GiB</code> HBM SF。</p>
       </div>
       <div class="lab-card lab-grid-2">
         <div>
@@ -1598,7 +1598,7 @@
         <div class="kpi-card"><div class="kpi-label">Global KV（集群净载荷）</div><div class="kpi-value">${v41GlobalGiB.toFixed(2)} GiB</div><div class="kpi-sub">128-tok 对齐后 ${v41BlockAlignedGiB.toFixed(2)} GiB</div></div>
         <div class="kpi-card"><div class="kpi-label">${swaKpiTitle}</div><div class="kpi-value">${swaKpiValue}</div><div class="kpi-sub">${swaKpiSub}</div></div>
         <div class="kpi-card"><div class="kpi-label">Engram 分层（全量）</div><div class="kpi-value">183.11 GiB</div><div class="kpi-sub">FP8 Host DRAM + 5.72 GiB HBM SF</div></div>
-        <div class="kpi-card"><div class="kpi-label">单卡粗估 HBM 占用</div><div class="kpi-value">${totalV41HbmPerGpu.toFixed(1)} GiB</div><div class="kpi-sub">路由 ${routedPerGpuGiB.toFixed(1)} + 非路由 ~${sharedAndAttnGiB} + KV/EP</div></div>
+        <div class="kpi-card"><div class="kpi-label">单卡粗估 HBM 占用</div><div class="kpi-value">${totalV41HbmPerGpu.toFixed(1)} GiB</div><div class="kpi-sub">按 DP=EP 平均分摊全局 KV，未计设备状态池、图池和临时工作区</div></div>
       `;
 
       const gens = [
@@ -1769,7 +1769,7 @@
     root.innerHTML = `
       <div class="lab-header">
         <h1>Lab 5 · 单请求 / 单 Token 全栈步进追踪器</h1>
-        <p>跟随一个 <strong>128K 请求</strong>，逐步核对输入形状、执行条件和源码。S12、S13 放大 L24 的一次查询。各阶段的时间份额为估算，不能当作逐核测量值。</p>
+        <p>跟随一个 <strong>128K 请求</strong>，逐步核对输入形状、执行条件和源码。阶段编号用于定位各个模块，计算可能跨轮或重叠。S12、S13 放大 L24 的一次查询。时间份额为教学估算。</p>
       </div>
       <div class="lab-card">
         <div class="tracer-bar">
@@ -1888,7 +1888,7 @@
       { id: "engram_dram", label: "Engram 183.11 GiB 驻留 CPU DRAM", def: true, desc: "关闭 → 迁入 GPU HBM（EP4 每卡 +45.78 GiB，EP64 每卡 +2.86 GiB）", ch: "04_Engram与mHC", chain: "C3", ripple: "相当于误开 DEEPINFER_ENGRAM_FORCE_GPU_STORAGE；EP4 单卡权重逼近/突破 180 GB HBM OOM。" },
       { id: "dspark", label: "启用 DSpark 3L 投机解码 (τ≈3.25)", def: true, desc: "关闭 → 单步仅产 1 token，Decode 吞吐下跌 ~55%–65% [D]", ch: "05_DSpark推测解码", chain: "C7", ripple: "失去 Markov 草稿头与变长校验，每步 14.27 GB 权重带宽只换 1 token，TPOT 恶化 2×+。" },
       { id: "wide_ep", label: "启用 Wide-EP64 (而非 EP8/TP)", def: true, desc: "关闭 → 退回 EP8 基线（官方消融：B=64 -19.5%，B=8 -27.9% [B]）", ch: "08_DeepEP源码", chain: "C6", ripple: "单卡路由权重从 4.20 GiB 涨至 33.62 GiB，Decode 低批算力/带宽严重受限。" },
-      { id: "batch_inv", label: "开启 DEEPINFER_BATCH_INVARIANT=1", def: false, desc: "开启 → 强互斥禁用 MTP_VARLEN，吞吐约 -10% [D]，换取 RL 确定性", ch: "11_DeepInfer推理引擎", chain: "C9", ripple: "5 处核路径强制固定归约序并禁用变长 MTP，适合异步 RL Rollout 与回归测试。" },
+      { id: "batch_inv", label: "开启 DEEPINFER_BATCH_INVARIANT=1", def: false, desc: "此处同时关闭变长验证并固定种子，吞吐折减 10% 为教学假设 [D]", ch: "11_DeepInfer推理引擎", chain: "C9", ripple: "批不变性开关不会自动关闭变长验证。复现实验还要单独配置 ENABLE_MTP_VARLEN=0 和 seq_seed。" },
     ];
     const state = {};
     SWITCHES.forEach((sw) => { state[sw.id] = sw.def; });

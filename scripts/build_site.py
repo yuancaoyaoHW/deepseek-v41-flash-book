@@ -188,12 +188,12 @@ CHAPTER_SYSTEM_META = {
     },
     "11_DeepInfer推理引擎": {
         "layerId": "L3",
-        "role": "重 C++ 轻 Python、ZOS 零开销调度、三段共享 CUDA Graph 与确定性采样",
+        "role": "从排队到提交，追踪在途请求、页表和采样结果的归属",
         "upstream": ["05_DSpark推测解码", "06_FlashMLA源码", "07_DeepGEMM源码", "09_TileLang与TileKernels"],
         "downstream": ["12_KVCache与存储系统", "14_分布式推理与通信"],
         "causalChains": ["C2", "C7", "C8", "C9"],
         "traceSteps": ["S1", "S6", "S9", "S16"],
-        "ripple": "关闭 ZOS/Graph 暴露数百 μs CPU 气泡；误改 slot 0 或 replay_done 引发竞态。",
+        "ripple": "预留和实际提交量不同。掩码或页过早复用会影响下一轮结果。",
     },
     "12_KVCache与存储系统": {
         "layerId": "L3",
@@ -206,12 +206,12 @@ CHAPTER_SYSTEM_META = {
     },
     "13_GPU硬件执行原理": {
         "layerId": "L4",
-        "role": "SM100/SM103 五流异步流水线、真实 PTX 原语与 8 大反优化陷阱",
+        "role": "从整步等待定位到 SM100 的数据搬运、计算和同步",
         "upstream": ["06_FlashMLA源码", "07_DeepGEMM源码", "10_DeepSelect源码"],
         "downstream": ["15_性能分析与Benchmark"],
         "causalChains": ["C1", "C4", "C5", "C6", "C8"],
         "traceSteps": ["S12", "S13", "S14", "S15"],
-        "ripple": "忽略寄存器零 Spill 门禁或 SW128 布局会因溢出与 Bank Conflict 丢失大半吞吐。",
+        "ripple": "先确定采样在等谁，再测量慢核内部的资源和同步约束。",
     },
     "14_分布式推理与通信": {
         "layerId": "L4",
@@ -220,7 +220,7 @@ CHAPTER_SYSTEM_META = {
         "downstream": ["15_性能分析与Benchmark"],
         "causalChains": ["C6", "C8", "C10"],
         "traceSteps": ["S9", "S14"],
-        "ripple": "1-KV-head 硬上纯 TP64 或缺 NUMA/IB SL 隔离会导致通信掩盖失效。",
+        "ripple": "同为 EP64，跨域和单域要走不同实现。最晚到达的 rank 会拖延整组。",
     },
     "15_性能分析与Benchmark": {
         "layerId": "L4",
@@ -284,7 +284,7 @@ CAUSAL_CHAINS = [
         "title": "72h Agent 前缀复用 → FP4 890 B/tok",
         "topConstraint": "多轮 Agent 72h 前缀缓存与 3FS ~100 PiB SSD 成本/带宽墙",
         "modelMechanism": "CED 20+20 + CSA2 4 源层 (2.5 槽/tok) + FP4 E2M1 Main KV (去全局 scale)",
-        "engineMechanism": "3FS 10+2 EC 法定人数读 + GDR 直写 HBM + 128-tok Paged Block (114,048 B)",
+        "engineMechanism": "3FS 分片读入主机共享内存，再用 GDR 逐层换入 HBM。每页 128 个位置，占 114,048 B。",
         "kernelPtx": "FlashMLA V41_FP4 extra_k_cache + PRMT scale 广播 + SW128 消 Bank Conflict",
         "rippleFailure": "退回全层 FP8 独立 KV 使 Global KV 暴涨 ~29×，击穿 HBM 与 3FS",
         "chapters": ["02_CED与Attention", "06_FlashMLA源码", "12_KVCache与存储系统"],
@@ -294,9 +294,9 @@ CAUSAL_CHAINS = [
         "title": "SWA 零落盘 → Bounded Replay",
         "topConstraint": "SWA 局部窗口全量落盘会瞬间耗尽 SSD 写带宽与寿命",
         "modelMechanism": "SWA (W=128, 528 B/tok/layer) 与 Global KV 彻底解耦",
-        "engineMechanism": "SWA Bounded Replay (KEEP_TOKENS=140)，SSD 写 0 B，仅存 Enc 20L 边界 1.35 MiB/seq",
+        "engineMechanism": "部署问答的主机窗口约 1.35 MiB。开源 compact 示例保存 1.45 MiB，移交约 3.32 MiB。",
         "kernelPtx": "StateBlock stored/dropped 切片 + clip_prefix TileLang 索引映射",
-        "rippleFailure": "KEEP_TOKENS < 128 + MAX_BACKTRACKING 导致回溯采样行缺失或静默精度崩塌",
+        "rippleFailure": "开启截断时，若保留长度不足以覆盖窗口和业务回退，初始化检查会失败。",
         "chapters": ["02_CED与Attention", "11_DeepInfer推理引擎", "12_KVCache与存储系统"],
     },
     {
@@ -334,7 +334,7 @@ CAUSAL_CHAINS = [
         "title": "专家并行 → 按通信域选择实现",
         "topConstraint": "低批量 Decode 算术强度极低，TP64 会将 1-KV-head 复制 64 份",
         "modelMechanism": "384 MXFP4 路由专家 + 1 FP8 共享 + Top-6 sqrtsoftplus/noaux_tc",
-        "engineMechanism": "Attention DP + MoE Wide-EP64 + EPLB/LPLB 动态冗余均衡",
+        "engineMechanism": "Attention DP + MoE EP64，EPLB 按统计窗口调整专家放置",
         "kernelPtx": "同一 NVLink 域可选 Mega-MoE，跨域采用 DeepEP 和分组 GEMM。",
         "rippleFailure": "退回 EP8 官方实测 B=64 降 -19.5%、B=8 降 -27.9%；无 EPLB 热点拖垮尾延迟",
         "chapters": ["03_MoE与专家路由", "07_DeepGEMM源码", "08_DeepEP源码", "14_分布式推理与通信"],
@@ -354,9 +354,9 @@ CAUSAL_CHAINS = [
         "title": "消除 Host 气泡 → ZOS + PDL + DeepJIT",
         "topConstraint": "微秒级 Kernel 间隙暴露 Python 调度与 Launch 气泡",
         "modelMechanism": "—（纯系统层与编译器协同）",
-        "engineMechanism": "重 C++ 轻 Python、ZOS 乐观推进、ShmBroadcast 无锁环与 CopyStreams",
+        "engineMechanism": "ZOS 重叠跨步后处理，CopyStreams 合并搬运。同机 CP 多进程还可使用 ShmBroadcast。",
         "kernelPtx": "PDL griddepcontrol（禁用 __ldg）+ DeepJIT 模板特化与零 Spill 门禁",
-        "rippleFailure": "退回同步 Python 调度暴露数百 μs 气泡；PDL 误开 __ldg 引发静默脏读",
+        "rippleFailure": "主机准备超过可重叠窗口时，后续采样会等待。PDL 消费者还要检查同步和加载方式。",
         "chapters": ["07_DeepGEMM源码", "09_TileLang与TileKernels", "11_DeepInfer推理引擎", "13_GPU硬件执行原理"],
     },
     {
@@ -364,9 +364,9 @@ CAUSAL_CHAINS = [
         "title": "RL 训推数值一致 → BATCH_INVARIANT",
         "topConstraint": "异步 RL Rollout 与回归测试要求批大小变化不改变输出 token",
         "modelMechanism": "无偏拒绝采样、rms_norm_eps=1e-20、swiglu_limit=10.0",
-        "engineMechanism": "DEEPINFER_BATCH_INVARIANT=1 五处协同生效，强互斥禁用 MTP_VARLEN",
-        "kernelPtx": "固定归约顺序、确定性 Split-KV 与采样核路径（仅 NVIDIA）",
-        "rippleFailure": "忽略互斥约束会引发浮点加法顺序漂移，破坏 RL 训推对齐",
+        "engineMechanism": "确定性采样需同时设置 BATCH_INVARIANT=1、ENABLE_MTP_VARLEN=0，并固定 seq_seed。",
+        "kernelPtx": "按实际后端核对融合投影、归约、专家通信与采样路径。",
+        "rippleFailure": "变长验证可能随批次改变轨迹。逐位置对齐时需锁定历史和验证预算。",
         "chapters": ["05_DSpark推测解码", "11_DeepInfer推理引擎", "附录_AI_Infra工程实战手册"],
     },
     {
@@ -399,21 +399,21 @@ def build_request_traces(commits: dict) -> dict:
             "id": "S1", "phase": "Prefill", "title": "请求准入与前缀哈希匹配",
             "layerId": "L3", "chapterId": "11_DeepInfer推理引擎", "tensorShape": "131,072 token IDs",
             "dtype": "int32", "memoryIo": "元数据查表 (~KB)", "latencyShare": "<0.5% [D]",
-            "hardwareUnit": "CPU Host (C++ Scheduler)", "sourceRepo": "DeepInfer",
+            "hardwareUnit": "入口服务与引擎调度器", "sourceRepo": "DeepInfer",
             "sourcePath": "csrc/engine/scheduler.hpp#L715-L782",
             "sourceUrl": gh("DeepInfer", "csrc/engine/scheduler.hpp#L715-L782"),
-            "microDetail": "C++ BlockManager 按 128-tok 块计算前缀哈希链，确认 122,880 tok (960 块) 命中 3FS，剩余 8,192 tok（1,024 图 + 7,168 文本）分配物理槽位并跳过槽位 0 dummy。",
-            "macroRole": "决定本次 Prefill 究竟要重算 128K 还是只算 8K，是 72h Agent 缓存经济性的第一道闸门（C1/C8）。",
+            "microDetail": "生产入口通过 CHECK 查前缀元数据 [B]。本例全局命中 122,880 个位置，窗口也命中。引擎调度器负责页和状态分配 [A]，不在本地 BlockManager 中实现生产哈希查询。",
+            "macroRole": "若仅窗口丢失，编码器处理 8,320 个位置。全局未命中才需要处理完整的 128K。",
         },
         {
             "id": "S2", "phase": "Prefill", "title": "3FS 10+2 EC 法定人数读 + GDR 换入",
-            "layerId": "L3", "chapterId": "12_KVCache与存储系统", "tensorShape": "960 × 114,048 B 块",
-            "dtype": "FP4 E2M1 + MXFP4", "memoryIo": "读 104.30 MiB Global + 1.35 MiB SWA", "latencyShare": "~2% (可与计算重叠) [D]",
+            "layerId": "L3", "chapterId": "12_KVCache与存储系统", "tensorShape": "960 页 · HBM 对齐后 104.41 MiB",
+            "dtype": "FP4 E2M1 + MXFP4", "memoryIo": "全局净载荷 104.30 MiB，主机窗口约 1.35 MiB [B]", "latencyShare": "~2% (可与计算重叠) [D]",
             "hardwareUnit": "RDMA NIC → HBM3e (GDR)", "sourceRepo": "3FS",
             "sourcePath": "src/client/kvcache/KvCacheRead.cc#L747-L820",
             "sourceUrl": gh("3FS", "src/client/kvcache/KvCacheRead.cc#L747-L820"),
-            "microDetail": "KvCacheRead 按 10+2 纠删码发起“读 11 取先到 10”以消除单盘长尾，经 GPUDirect RDMA 直接写入 GPU HBM，完全绕开低效 CPU memcpy。",
-            "macroRole": "以 890 B/tok 极低体积在 ~2 ms 量级唤醒 120K 历史记忆，使长程 Agent 首响成本骤降一个数量级（C1/C2）。",
+            "microDetail": "10+2 纠删码首轮发 11 取 10，要求版本一致。生产取数进程先从 3FS 读到主机共享内存，之后引擎使用 GDR 按层搬到 HBM。窗口独立从内存恢复。",
+            "macroRole": "检查首个消费层是否等待数据。只用净载荷除以峰值带宽无法预测首 token 时间。",
         },
         {
             "id": "S3", "phase": "Prefill", "title": "DeepSeek-ViT 原生多模态编码",
@@ -452,8 +452,8 @@ def build_request_traces(commits: dict) -> dict:
             "hardwareUnit": "SM100 Tensor Core + TileLang", "sourceRepo": "DeepInfer",
             "sourcePath": "deepinfer/model_executor/models/v4_modules/yoco.py#L14-L144",
             "sourceUrl": gh("DeepInfer", "deepinfer/model_executor/models/v4_modules/yoco.py#L14-L144"),
-            "microDetail": "L20 独占生成供全部 Decoder 层复用的 r=1 Global KV 与共享候选块池 (2048×8)；随即 clip_prefix 丢弃前 8,052 tok，仅留末尾 140 tok 进 Decoder。",
-            "macroRole": "实现 Prefill 计算量骤降 98.3% (140/8,192) 的关键剪刀口，使 8B Prefill 与 16B Decode 解耦（C1/C2）。",
+            "microDetail": "L20 为全部新增位置投影全局 KV。compact 后只有末尾 140 个位置发起查询，候选池为 2,048 × 8。",
+            "macroRole": "本例解码器查询数缩减约 98.3%。编码器仍处理 8,192 个位置，整段 Prefill 加速比需要独立测量。",
         },
         {
             "id": "S7", "phase": "Prefill", "title": "Decoder L20–L39 SWA Bounded Replay",
@@ -463,50 +463,50 @@ def build_request_traces(commits: dict) -> dict:
             "sourcePath": "deepinfer/model_executor/layers/tilelang_ops/cuda/swa_index.py#L8-L73",
             "sourceUrl": gh("DeepInfer", "deepinfer/model_executor/layers/tilelang_ops/cuda/swa_index.py#L8-L73"),
             "microDetail": "基于 KEEP_TOKENS=140 >= 128 + MAX_BACKTRACKING 重建 Decoder 20 层局部滑动窗口状态，完全无需从 SSD 读回旧 Decoder SWA。",
-            "macroRole": "用 0.67 GF/tok 极小重放成本换取 SSD SWA 写入彻底归零（C2）。",
+            "macroRole": "这段查询重建的是 Decoder 的窗口，Encoder 旧前缀的 128 位置补算是另一件事。",
         },
         {
-            "id": "S8", "phase": "Prefill", "title": "量化落盘 + 首 Token 采样 + 移交 Decode",
-            "layerId": "L3", "chapterId": "12_KVCache与存储系统", "tensorShape": "1,024 块 (111.38 MiB)",
+            "id": "S8", "phase": "Prefill", "title": "首 token、缓存写回与 Decode 移交",
+            "layerId": "L3", "chapterId": "12_KVCache与存储系统", "tensorShape": "1,024 页 · 净载荷 111.25 MiB",
             "dtype": "FP4 E2M1 + MXFP4 + UE8M0", "memoryIo": "异步写回 3FS (SWA=0 B)", "latencyShare": "~1% (异步) [D]",
-            "hardwareUnit": "TileLang store_kv + RDMA", "sourceRepo": "DeepInfer",
-            "sourcePath": "deepinfer/model_executor/layers/tilelang_ops/cuda/store_kv_cache.py#L29-L239",
-            "sourceUrl": gh("DeepInfer", "deepinfer/model_executor/layers/tilelang_ops/cuda/store_kv_cache.py#L29-L239"),
-            "microDetail": "将新增 8,192 tok 的 Global KV 按 288B+68B 格式写入 128-tok 页块，异步刷入 3FS 并把 Enc 20L 边界 1.35 MiB 留存 DRAM，随后产出首 token 移交 EP64 Decode 池。",
-            "macroRole": "完成 Prefill→Decode 解耦移交并沉淀新增前缀供下一轮 Agent 对话瞬间复用（C1/C2/C10）。",
+            "hardwareUnit": "设备状态切片与跨池传输", "sourceRepo": "DeepInfer",
+            "sourcePath": "deepinfer/worker/cache_engine.py#L723-L764",
+            "sourceUrl": gh("DeepInfer", "deepinfer/worker/cache_engine.py#L723-L764"),
+            "microDetail": "生产问答中的约 1.35 MiB 是主机短期快照。开源示例按 compact、nextn=3、业务回退 0 计算，保存区域 1,520,640 B，TO_CE=True 则取完整 3,478,464 B。",
+            "macroRole": "下次对话可以重建窗口。立即接手 A 的 Decode 需要完整活动状态和全局 KV。",
         },
     ]
 
     decode = [
         {
-            "id": "S9", "phase": "Decode", "title": "ZOS 乐观推进与 SHM 无锁广播",
+            "id": "S9", "phase": "Decode", "title": "ZOS 预留与跨步回填",
             "layerId": "L3", "chapterId": "11_DeepInfer推理引擎", "tensorShape": "B_d=64 元数据结构体",
-            "dtype": "C++ struct / int32", "memoryIo": "POSIX SHM 环形槽 (<1 MB)", "latencyShare": "~2% (200 μs 尾同步) [D]",
+            "dtype": "C++ struct / int32", "memoryIo": "页号、长度与 remap", "latencyShare": "~2% (200 μs 尾同步) [D]",
             "hardwareUnit": "CPU Host + CUDA Graph", "sourceRepo": "DeepInfer",
             "sourcePath": "csrc/engine/zos.cpp#L1-L307",
             "sourceUrl": gh("DeepInfer", "csrc/engine/zos.cpp#L1-L307"),
-            "microDetail": "CPU 在 GPU 执行第 N 步 Graph 时并行打包第 N+1 步输入，并通过 ShmBroadcast 无锁广播至本地 Worker；仅余极短 Graph 重放间隔与同步栅栏。",
-            "macroRole": "彻底抹平 Python 调度气泡，保证 11.52 ms 单步墙钟几乎 100% 留给 GPU 计算与通信（C8）。",
+            "microDetail": "CPU 先预留最坏情况所需的位置，提交第 N 步前向后再处理 N−1 的结果。上一步设备输出按序列 ID 重映射。本例 CP=1，无 CP 进程间广播。",
+            "macroRole": "若 CPU 后处理超出前向窗口，采样仍会等待。没有下一轮前向时，离线入口通过 flush_inflight_reqs 收尾。",
         },
         {
-            "id": "S10", "phase": "Decode", "title": "DSpark 3L 纯 SWA 草稿 + Markov 头",
-            "layerId": "L1", "chapterId": "05_DSpark推测解码", "tensorShape": "B_d=64, block_size=5",
+            "id": "S10", "phase": "Decode", "title": "读取上一轮的 DSpark 草稿",
+            "layerId": "L1", "chapterId": "05_DSpark推测解码", "tensorShape": "B_d=64 · nextn=3 · 模型上限 5",
             "dtype": "BF16 / MXFP4 (14.23B)", "memoryIo": "3L 草稿权 (0.95B 激活)", "latencyShare": "~12% (~1,400 μs) [D]",
             "hardwareUnit": "SM100 (Draft CUDA Graph)", "sourceRepo": "DeepSpec",
             "sourcePath": "deepspec/modeling/dspark/markov_head.py#L93-L284",
             "sourceUrl": gh("DeepSpec", "deepspec/modeling/dspark/markov_head.py#L93-L284"),
-            "microDetail": "利用主模型 L37–L39 隐藏特征经 3 层纯 SWA + 128/3 MoE 草稿头与低秩 rank=256 Markov 转移头并行吐出候选草稿及置信度。",
+            "microDetail": "稳态下，本轮验证的候选由上一轮目标采样后生成。草稿模型使用 L37–L39 的特征、3 层 SWA、128 选 3 的 MoE 以及低秩 Markov 头。",
             "macroRole": "以 ~12% 额外耗时换取平均 τ≈3.25× 单步 token 产出，大幅摊薄主干 14.27 GB 权重带宽（C7）。",
         },
         {
             "id": "S11", "phase": "Decode", "title": "变长 MTP 置信度排序与 remap",
-            "layerId": "L2", "chapterId": "05_DSpark推测解码", "tensorShape": "MTPInfoPool [B_d, 5]",
+            "layerId": "L2", "chapterId": "05_DSpark推测解码", "tensorShape": "按本轮总 Q 预算分配验证长度",
             "dtype": "fp32 prob / int32 idx", "memoryIo": "片上 GPU 驻留状态", "latencyShare": "~1–2% [D]",
             "hardwareUnit": "SM100 (TileLang 核)", "sourceRepo": "DeepInfer",
             "sourcePath": "deepinfer/model_executor/layers/tilelang_ops/cuda/schedule_mtp_varlen.py#L15-L110",
             "sourceUrl": gh("DeepInfer", "deepinfer/model_executor/layers/tilelang_ops/cuda/schedule_mtp_varlen.py#L15-L110"),
-            "microDetail": "在 GPU 端对置信度做累乘排序并动态分配每个请求的校验长度；若开启 DEEPINFER_BATCH_INVARIANT=1，本路径被强制互斥禁用。",
-            "macroRole": "避免把主模型验证算力浪费在低置信度尾草稿上，同时严格守护 RL 确定性边界（C7/C9）。",
+            "microDetail": "启用变长验证时，CPU 选总查询预算，GPU 使用上一轮置信度和 remap 修正各请求的验证长度。确定性采样时需显式关闭变长验证。",
+            "macroRole": "比较不同验证预算时，同时观察实际提交量和整步耗时。动态选择不保证每个并发点都有收益。",
         },
         {
             "id": "S12", "phase": "Decode", "title": "L24 从候选池选出 512 个位置",
@@ -560,7 +560,7 @@ def build_request_traces(commits: dict) -> dict:
             "sourcePath": "deepinfer/model_executor/layers/target_sampling.py#L470-L608",
             "sourceUrl": gh("DeepInfer", "deepinfer/model_executor/layers/target_sampling.py#L470-L608"),
             "microDetail": "CUDA 采样核按输入列数选择一次（≤1,024）或两次启动（>1,024）。执行拒绝采样，确定接受长度（均值 τ≈3.25），通过 store_mtp_info 异步回写 Pinned Buffer 供 ZOS 下一轮修正与延迟释放。",
-            "macroRole": "完成一次“推测-验证-提交”闭环，以 282 tok/s/u 的速度流式吐出推理与工具调用（C7/C9）。",
+            "macroRole": "验证当前草稿，按实际提交数修正进度，再为下一轮生成候选。编号用于跳转，各步骤跨轮交错。",
         },
     ]
 
@@ -574,7 +574,7 @@ def build_request_traces(commits: dict) -> dict:
         "decode_ep64": {
             "id": "decode_ep64",
             "label": "Decode · EP64 B_d=64 DSpark",
-            "subtitle": "SM100 · 8 机 × 8 卡（示例）· 128K · nextn=3 · τ=3.25 · 单步估算 11.52 ms [D]",
+            "subtitle": "SM100 · 8 机 × 8 卡 · 128K · nextn=3 · τ=3.25。11.52 ms 借用单域基准作教学估算，非跨域实测 [D]",
             "steps": decode,
         },
     }
@@ -841,6 +841,11 @@ def main() -> int:
     env_vars = extract_environ_vars(commits["DeepInfer"]["commit"]) if ENVIRON_PY.exists() else json.loads(ENVIRON_SNAPSHOT.read_text(encoding="utf-8"))
     if ENVIRON_PY.exists():
         ENVIRON_SNAPSHOT.write_text(json.dumps(env_vars, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # The descriptor alone does not describe the effective default after EngineArgs.
+    for env in env_vars:
+        if env["name"] == "DEEPINFER_ZERO_OVERHEAD_SCHEDULING":
+            env["default"] = "NORMAL / COMPLETION 开，PROMPT 关"
+            env["doc"] = "首次创建 EngineArgs 时按引擎类型设置。已有环境值优先。核对启动日志的 zero_overhead_scheduling。"
     layers = build_layer_architecture(cfg)
 
     chapters = []
