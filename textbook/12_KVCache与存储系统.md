@@ -105,7 +105,7 @@ $$
 | 完整 128K | 1,024 | 111.25 MiB | 111.375 MiB |
 | 完整 1M，$2^{20}$ | 8,192 | 890 MiB | 891 MiB |
 
-[D] 以上不含预留页、状态槽、分配器元数据和网络头。3FS 对象如何聚合这些块属于生产实现细节 [U]。用 960 个 HBM 页的步长估算网络载荷时，要明确传输是否包含填充。
+[D] 以上不含预留页、状态槽、分配器元数据和网络头。3FS 的逻辑块和纠删码见第 5 节。用 960 个 HBM 页的步长估算网络载荷时，要明确传输是否包含填充。
 
 ## 3. 单机有空闲页，为什么仍接不了请求
 
@@ -241,80 +241,39 @@ $$
 
 ## 5. 3FS 怎么让任意 Prefill 节点复用历史
 
-若历史全存在某台计算机上，路由器面对一个取舍。把新请求送回那台机器能命中，但它可能已经满载。换一台空闲机器又要重算。全局 KV 放到独立的共享存储池后，路由器可以按剩余计算预算选机器。存储和计算也能分别扩容。[部署取舍](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L171-L179) [B]
+若历史全存在某台计算机上，路由器面对一个取舍。把新请求送回那台机器能命中，但它可能已经满载。换一台空闲机器又要重算。全局 KV 放到共享存储池后，路由器可以按剩余计算预算选机器。存储和计算也能分别扩容。[部署取舍](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L171-L179) [B]
+
+本章从引擎侧看一次命中要读多少、要等多久。[第 12B 章专讲 3FS](./12B_3FS分布式存储系统.md)，从文件和对象的寻址开始，追踪写入何时可见、读到旧片怎么办、存储机重新上线后如何补齐历史。
 
 ### 5.1 从逻辑键到存储分片
 
-[3FS vnext](https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03/README.md#L5-L10) 提供面向 KV 的 Chunk API。沿 [KvCacheKey](https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03/src/client/kvcache/KvCacheKey.h#L51-L129) 和 [KvCacheBlobMeta](https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03/src/client/kvcache/KvCacheBlobMeta.h#L46-L260) 读一遍，注意元数据查询和读取大对象需要的 I/O 完全不同。
+[B] [3FS 论文第 6.2 节](https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03/docs/3fs_paper.pdf#page=10)把 V4.1-Flash 的每 128 个位置组织成约 112 KiB 的逻辑块，采用 **4+2** 纠删码。V4 的块较大，使用 **10+2**。[DeepInfer 问答](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L107-L115)也给出 10+2 和发 11 取 10 的案例。这里先按模型区分，不能把问答的请求数直接套给所有表。
 
 ```mermaid
 %% arch: ch12-3fs-vnext-arch
 flowchart TB
-    A["KV 客户端"] --> B["定位元数据和版本"]
+    A["KV 客户端"] --> B["定位元数据与版本"]
     B --> C["按路由选择可用分片"]
-    C --> D["凑齐 10 个匹配分片"]
-    D --> E["必要时解码并校验"]
+    C --> D["取 4 个同版有效片"]
+    D --> E["必要时解码，再校验"]
 ```
 
-| 前缀 | 对象 | 在哪一步用到 |
-| --- | --- | --- |
-| `0x11` | KvMetaChunk | 读长度、校验信息、父键和分片组 |
-| `0x10` | KvDataChunk | 小对象可走链式复制 |
-| `0x13` | KvECFragmentChunk | 大对象拆成数据与校验分片 |
-| `0x12` | KvGcChunk | 跟踪切换期间需要清理的片段 |
-
-[演示配置](https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03/deploy/demo/kvcache/kvcache.toml#L16-L27) 有直接写 EC 的阈值。不能从这个值推出生产中一个 128 位置的页就对应一个对象。[存储引擎](https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03/src/storage/chunk_engine/README.md#L20-L81) 先写新位置，再用 RocksDB 批量提交元数据，读者持有的引用保护旧位置。这里解决的是对象一致性，模型版本能不能共享还要由服务层判断。
+[A] [KvCacheRead](https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03/src/client/kvcache/KvCacheRead.cc#L715-L835)先查组配置，再按可用链选择分片。设数据片数为 $k$，读者需要 $k$ 份同版有效分片。若其中有校验片，缺失的原始数据还要解码还原。若某一份是旧版，即使返回很快，也不能算进来。
 
 ### 5.2 慢一个分片，为什么可能不用等
 
-[B] [生产说明](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L105-L115)给出 10+2 纠删码和首轮发 11 取 10。数据被编码成 12 份，恢复要求 10 份有效数据。一次多读 1 份，最慢的 1 份可以不在关键路径上。**慢、超时、不可用**要分开判断。下面的 18 ms 延迟、补读时刻和固定首轮顺序都是教学假设 [D]。
+两种方案都多存两份校验片。本实验首轮只**多读一份**，用一点额外流量换取错开一个慢响应的机会。保留默认慢片 D3，再点一次 D0 让它也变慢。观察第二个校验片何时派上用场。18 ms 延迟、3 ms 补读时刻、固定发出顺序和 4+2 下的首轮发五份均为教学假设 [D]。开源客户端的[首轮额外片数](https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03/src/client/kvcache/KvCacheClient.h#L1162-L1167)可配，默认是零。
 
 ```widget:kv-3fs-ec
 ```
 
-[A] [KvCacheRead](https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03/src/client/kvcache/KvCacheRead.cc#L715-L820) 先选可用分片，再建立 `ReadQuorum(k, expectedEtag)`。只有版本匹配的成功响应才有效。缺失原始数据片时需解码，随后校验。完成条件与所有底层 I/O 是否已经结束是两个问题。生产重试定时和调度参数未公开 [U]。
-
-```cpp
-  // 从路由表中筛选可用 EC 链，挑选 k + ec_read_extra_fragments 个分片（支持优先数据分片或随机洗牌）
-  auto routing = txnClient_->getCurrentRoutingInfo();
-  auto selectedResult = selectFragmentsToRead(*routing->raw(),
-                                              ecChains,
-                                              k, m,
-                                              config.ec_read_extra_fragments,
-                                              folly::Random::randBool(config.ec_read_prefer_data_fragments),
-                                              context.randomSeed);
-  CO_RETURN_ON_ERROR(selectedResult);
-  auto &selectedIndices = *selectedResult;
-
-  std::vector<ReadIO> reads;
-  reads.reserve(selectedIndices.size());
-  IOBuffer sharedBuffer(buffer);                   // 共享单个 IOBuffer，避免 N 次 shared_ptr 拷贝
-  auto ecChunkId = getKvChunkId(blobId, KvECFragmentChunk);
-
-  // 满足 quorum 需要 k 个 ETag 匹配分片
-  ReadQuorum readQuorum(k, ecGroup.group.etag);
-  for (auto idx : selectedIndices) {
-    uint8_t *data = buffer.ptr() + idx * fragmentLen;
-    reads.push_back(context.createGet(ecChains[idx], ecChunkId, fragmentLen, data, &sharedBuffer));
-    reads.back().quorum = &readQuorum;
-  }
-
-  co_await context.batchRead({reads.begin(), reads.end()},
-                             true /*failFastIfChainUnavailable*/,
-                             context.ioTagCache.readEC,
-                             /*failFastIfBandwidthThrottled=*/true);
-```
+这里算的是第 $k$ 份有效数据最早何时到齐。实际还要考虑排队、重试、解码与校验，不能据此认定所有底层 I/O 同时结束。读超时也不能证明盘上的分片已丢失。对照[第 12B 章](./12B_3FS分布式存储系统.md)第 6 节，可以把同一片改成旧版本、缺失或超时，比较客户端下一步动作。
 
 ### 5.3 写入、淘汰和容量要一起算
 
-[B] [生产问答](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L185-L211) 给出的目标是 Agent 流量保留约 3 天、聊天流量约 7 天。回收由 3FS 的 GC 执行。低访问频率的数据能否留到目标时间，取决于水位、访问分布和写入压力，不能据此给单个键承诺固定过期时刻。
+[B] [生产问答](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L185-L211)给出的保留目标是 Agent 约 3 天、聊天约 7 天。回收由 3FS 的 GC 执行，实际能留多久取决于容量水位、访问分布和写入压力。
 
-[GC 配置](https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03/src/gc_worker/service/GcWorkerConfig.h#L167-L313) 和[保留规则](https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03/src/gc_worker/service/GcRules.h#L37-L190)可用于追查表级配额、热门根节点、访问时间和优先级。磁盘恢复期间还要检查后台扫描与读请求的 I/O 竞争。生产使用的每张表的阈值未知 [U]。
-
-给容量规划做两个独立校验 [D]。
-
-1. **从写入量算**。令 $U$ 为每天真正新增、需要保留的全局位置数，$D$ 为天数，$w$ 为目标水位。忽略元数据和对象填充，裸容量约为 $890 U D \times 1.2/w$ 字节。若把 155 万亿 token/天中的 5% 作为假设的新增量，每天约 6.13 PiB 有效数据。需要单独测量输入重复、输出新增与写入失败，不能把其他模型的命中率直接代成这台集群的实测值。
-2. **从节点规格算**。取[推荐规格](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L99-L105)每台 20 × 30.73 TB、逻辑预算 14.4 TB/GPU，假设水位 0.9。`614.6 × 0.9 ÷ 1.2 ÷ 14.4 ≈ 32` 张卡。还要检查带宽、尾延迟与失效重建时的余量。
+令 $U$ 为每天真正新增且需要保留的全局位置数，$D$ 为保留天数，$w$ 为目标水位。忽略元数据和对象填充，裸容量约为 $890 U D (k+m)/(kw)$ 字节。比如假设一天新增 7.75 万亿个位置，净载荷约 6.13 PiB。采用 4+2 后约 9.19 PiB，若只允许写到 90% 水位，需为这一天的数据准备约 10.21 PiB 裸容量 [D]。容量核算还要留出恢复空间，并检查带宽和尾延迟。
 
 [3FS 公布的观测](https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03/README.md#L54-L59) [B] 来自约 300 节点、100 PiB 的存储部署。日均读 6.3 TiB/s、写 530 GiB/s，单请求读中位延迟 14.7 ms。文中 95.0% 和 97.6% 分别属于 V4-Flash 和 V4-Pro，不能据此给 V4.1-Flash 标注线上命中率。
 
@@ -330,6 +289,6 @@ flowchart TB
 | 仅恢复后结果异常 | 旧版本被错误复用，还是环偏移错误 | 权重、分词、用户组和布局版本，再查 `last_hit_position` |
 | 只在跨池时出错 | 发送了短期快照，还是完整推理态 | `TO_CE`、两端的层数和字节步长 |
 
-**可以从源码证明到哪里？** 单机分配、切片和 3FS 的对象读写机制有独立实现 [A]。入口、共享内存中转、跨机目录与写回策略有[官方描述](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L163-L245) [B]。两者之间的生产服务代码、目录淘汰实现、聚合策略与故障重试协议仍有缺口 [U]。
+**可以从源码证明到哪里？** 单机分配、切片和 3FS 的对象读写机制有独立实现 [A]。入口、共享内存中转、跨机目录与写回策略有[官方描述](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L163-L245) [B]。两者之间的生产服务代码、目录淘汰实现、I/O 合批策略与故障重试协议仍有缺口 [U]。
 
-沿[请求追踪 S2](#lab:tracer@S2)看历史如何到达，再到 [S8](#lab:tracer@S8) 看移交。下一个问题是，A 读了 104.30 MiB 的旧记录，为什么不能直接用这个数除以网卡带宽来预测首 token 延迟？[第 13 章](./13_GPU硬件执行原理.md)从等待关系开始。
+沿[请求追踪 S2](#lab:tracer@S2)看历史如何到达，再到 [S8](#lab:tracer@S8) 看移交。若第 801 块的分片来自不同版本，入口报出的 120K 命中还成立吗？[第 12B 章](./12B_3FS分布式存储系统.md)从这次读取讲到存储集群的故障恢复。

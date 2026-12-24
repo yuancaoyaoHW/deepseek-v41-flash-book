@@ -11,7 +11,7 @@
 
 ### 1.1 本附录定位与四种使用姿势
 
-前 20 章（[00](./00_总览与技术地图.md)–[19](./19_训练架构与异步后训练基础设施.md)）系统拆解了 DeepSeek-V4.1-Flash 从模型数学恒等式、PTX / RDMA / 3FS 存储到协议层、多模态零拷贝、约束解码与异步后训练的全栈设计；本附录将其浓缩为**可直接带入工位与评审会**的工程作战包：
+前文（[00](./00_总览与技术地图.md)–[19](./19_训练架构与异步后训练基础设施.md)）系统拆解了 DeepSeek-V4.1-Flash 从模型数学恒等式、PTX / RDMA / 3FS 存储到协议层、多模态零拷贝、约束解码与异步后训练的全栈设计；本附录将其浓缩为**可直接带入工位与评审会**的工程作战包：
 
 1. **新人入职 / 源码突击**：按 §2 的 **7 天冲刺 + 30 天深入 Checklist** 切入本角色最核心的代码路径，避免迷失在 21 个仓库与数十万行源码中。
 2. **线上调优 / 故障排查**：在 §3 **全量 62 个 `DEEPINFER_*` 环境变量全景速查表**中一键查清默认值、类型、生效边界与硬约束（含 0 遗漏校验与 5 处 `BATCH_INVARIANT` 生效点）。
@@ -60,7 +60,7 @@ flowchart TB
 | **架构篇** | [03_MoE与专家路由.md](./03_MoE与专家路由.md) · [04_Engram与mHC.md](./04_Engram与mHC.md) · [05_DSpark推测解码.md](./05_DSpark推测解码.md) | `384+1` Top-6、Engram 48 素数、Single-Pass mHC、DSpark 3L `block_size=5` | A / B / C |
 | **算子篇** | [06_FlashMLA源码.md](./06_FlashMLA源码.md) · [07_DeepGEMM源码.md](./07_DeepGEMM源码.md) | SM100 FP8/FP4 解量化、TMEM `512` 列、Mega-MoE、`tcgen05` PTX | **角色 B** |
 | **算子篇** | [08_DeepEP源码.md](./08_DeepEP源码.md) · [09_TileLang与TileKernels.md](./09_TileLang与TileKernels.md) · [10_DeepSelect源码.md](./10_DeepSelect源码.md) | NCCL GIN `GDAKI`、Hybrid Dispatch、TileLang 双端算子、DeepSelect Top-K | **角色 B / C** |
-| **系统篇** | [11_DeepInfer推理引擎.md](./11_DeepInfer推理引擎.md) · [12_KVCache与存储系统.md](./12_KVCache与存储系统.md) | ZOS、三段 CUDA Graph、块分配器、`890 B/tok`、3FS `vnext` `10+2` EC | **角色 A / C** |
+| **系统篇** | [11_DeepInfer推理引擎.md](./11_DeepInfer推理引擎.md) · [12_KVCache与存储系统.md](./12_KVCache与存储系统.md) · [12B 3FS 分布式存储系统](./12B_3FS分布式存储系统.md) | ZOS、三段 CUDA Graph、块分配器、`890 B/tok`、3FS `vnext` 纠删码 | **角色 A / C** |
 | **系统篇** | [13_GPU硬件执行原理.md](./13_GPU硬件执行原理.md) · [14_分布式推理与通信.md](./14_分布式推理与通信.md) | 整步关键路径、SM100 资源与同步、EP64 拓扑与慢卡定位 | **角色 B / C** |
 | **收口篇** | [15_性能分析与Benchmark.md](./15_性能分析与Benchmark.md) · [16_技术演进与横向比较.md](./16_技术演进与横向比较.md) · [17_源码索引与参考资料.md](./17_源码索引与参考资料.md) | SM100 vs 950DT Roofline、`P:D` 配比、V3→V4.1 演进、21 仓总索引 | 全员必读 |
 | **协议与训练** | [18_协议层多模态与约束解码全链路.md](./18_协议层多模态与约束解码全链路.md) · [19_训练架构与异步后训练基础设施.md](./19_训练架构与异步后训练基础设施.md) | `deepseek-recipe`、8 GiB 共享池、XGrammar、三优化器、DSec、1–100 控长、OPD | 全员进阶 |
@@ -151,7 +151,7 @@ flowchart TB
 
 ### 2.3 角色 C：分布式通信与存储架构师
 
-**核心能力目标**：能规划 `DP+EP+EPLB+ENP` 与 EPD 分离拓扑，读懂 DeepEP V2.6 NCCL GIN `GDAKI` 与 Hybrid Dispatch 两级路由，掌握 Engram CPU DRAM 异构预取与 3FS `vnext` `10+2` EC 存储容量设计。
+**核心能力目标**：能规划 `DP+EP+EPLB+ENP` 与 EPD 分离拓扑，读懂 DeepEP V2.6 NCCL GIN `GDAKI` 与 Hybrid Dispatch 两级路由，掌握 Engram CPU DRAM 异构预取与 3FS `vnext` 纠删码 存储容量设计。
 
 #### 7 天冲刺 Checklist（打通跨机通信与存储底座）
 
@@ -167,7 +167,7 @@ flowchart TB
 
 - [ ] **Week 2 — 拓扑绑核与多平台抽象**：精读 `deep_cluster`：[bind.py#L1-L132](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deep_cluster/topology/bind.py#L1-L132)、[nvidia.py#L1-L135](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deep_cluster/hardware/nvidia.py#L1-L135) 与 [ascend.py#L1-L187](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deep_cluster/hardware/ascend.py#L1-L187)。
 - [ ] **Week 3 — Ascend 950DT 通信适配**：精读 [DeepEP-Ascend/ep.py#L1-L150](https://github.com/deepseek-ai/DeepEP-Ascend/blob/f5ea3045ba7f5c181b10f804f1eabd572db7b431/deep_ep/buffers/ep.py#L1-L150)，对比 SM100 vs Ascend 950DT 在 [./14_分布式推理与通信.md](./14_分布式推理与通信.md) 与 [./15_性能分析与Benchmark.md](./15_性能分析与Benchmark.md) 的 P:D 与 Roofline 差异。
-- [ ] **Week 4 — 3FS 10+2 EC 与 GC 治理**：精读 [ChunkEngine.cc#L1-L150](https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03/src/storage/store/ChunkEngine.cc#L1-L150) 与 [src/gc_worker/main.cpp#L1-L8](https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03/src/gc_worker/main.cpp#L1-L8)，复核 `32 GPU : 1 存储机` 配比与 72h TTL 策略，对应 [./12_KVCache与存储系统.md](./12_KVCache与存储系统.md)。
+- [ ] **Week 4 · 3FS 故障恢复与 GC**。沿 [12B 3FS 分布式存储系统](./12B_3FS分布式存储系统.md) 演练旧版分片、读超时和离线副本重入。固定每 GPU 逻辑预算，对照 4+2 与 10+2，再核算清理与恢复期间的带宽。
 
 #### 角色 C 源码锚点速查表
 
@@ -181,8 +181,8 @@ flowchart TB
 | `EPLB/eplb.py` | [./03_MoE与专家路由.md](./03_MoE与专家路由.md) | [eplb.py#L1-L164](https://github.com/deepseek-ai/EPLB/blob/d52c72d5b2f2fb4c41afbf8eb21366820239913d/eplb.py#L1-L164) | 静态/周期专家复制与重排 |
 | `LPLB/lplb/planner.py` | [./03_MoE与专家路由.md](./03_MoE与专家路由.md) | [planner.py#L1-L160](https://github.com/deepseek-ai/LPLB/blob/0490f79452f7ef277e814449600b1b1dd4c663b3/lplb/planner.py#L1-L160) | 线性规划动态负载均衡 |
 | `deep_cluster/topology/bind.py` | [./14_分布式推理与通信.md](./14_分布式推理与通信.md) | [bind.py#L1-L132](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deep_cluster/topology/bind.py#L1-L132) | NUMA / CPU / GPU 亲和绑定 |
-| `3FS/ChunkEngine.h` | [./12_KVCache与存储系统.md](./12_KVCache与存储系统.md) | [ChunkEngine.h#L1-L160](https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03/src/storage/store/ChunkEngine.h#L1-L160) | `vnext` 直连 Chunk 引擎 |
-| `3FS/configs/gc_worker_main.toml` | [./12_KVCache与存储系统.md](./12_KVCache与存储系统.md) | [gc_worker_main.toml#L1-L120](https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03/configs/gc_worker_main.toml#L1-L120) | KV Cache GC worker 生产配置 |
+| `3FS/ChunkEngine.h` | [12B](./12B_3FS分布式存储系统.md) | [ChunkEngine.h#L1-L160](https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03/src/storage/store/ChunkEngine.h#L1-L160) | `vnext` 直连 Chunk 引擎 |
+| `3FS/configs/gc_worker_main.toml` | [12B](./12B_3FS分布式存储系统.md) | [gc_worker_main.toml#L1-L120](https://github.com/deepseek-ai/3FS/blob/1ef19c8e60e3f6f5efdaa95c640c5ca7969bfc03/configs/gc_worker_main.toml#L1-L120) | KV Cache GC worker 配置示例 |
 
 ---
 
@@ -511,20 +511,20 @@ flowchart TB
 
 ### Q11. 估算均匀路由下 EP64 相对 TP64 的发送量和 3FS 节点配比
 
-**题目**：解释 V4.1-Flash 线上选择 `DP + EP + EPLB + ENP`（而非 `TP`）的数学依据，验算 `EP64/TP64` 通信比；并基于官方存储机 `20 × 30.73 TB = 614.6 TB raw`、10+2 EC、水位 `0.9` 与单卡 `14.4 TB` 逻辑配额推导 `GPU : 存储机` 配比。
+**题目**：解释 V4.1-Flash 线上选择 `DP + EP + EPLB + ENP`（而非 `TP`）的数学依据，验算 `EP64/TP64` 通信比；并基于官方存储机 `20 × 30.73 TB = 614.6 TB raw`、4+2 与 10+2 两种 EC 配置、水位 `0.9` 与单卡 `14.4 TB` 逻辑配额推导 `GPU : 存储机` 配比。
 
 <details>
 <summary>点击查看完整推导与源码锚点</summary>
 
-- **跨章与源码锚点**：[./14_分布式推理与通信.md](./14_分布式推理与通信.md) §1.1 & §4 · [./12_KVCache与存储系统.md](./12_KVCache与存储系统.md) §5.3 `[A][B][D]`。
+- **跨章与源码锚点**：[./14_分布式推理与通信.md](./14_分布式推理与通信.md) §1.1 & §4 · [12B 3FS 容量换算](./12B_3FS分布式存储系统.md) §9.2 `[A][B][D]`。
 - **数学推导**：
   1. **EP / TP 通信比**。固定全局批 $T$，忽略元数据和去重，按每个远端专家指派各发一份 FP8 输入、返回一份 BF16 结果。令远端比例为 $f$，对所有 rank 取平均。见[第 14 章](./14_分布式推理与通信.md)第 4 节。
      $$\frac{\overline{S}_{\rm EP}}{S_{\rm TP}}=\frac{2.25f}{p-1},\qquad E[f]=\frac{p-1}{p}$$
      只有假设路由独立均匀时，期望比值才是 $2.25/p$。EP64 的期望为 **3.52%**，全部远端时为 **3.57%**。这个模型不能预测热点 rank 的流量或实测加速比 `[D]`。
-  2. **`3FS 10+2 EC` 配比计算**：
-     - 10+2 纠删码存储放大系数：$\frac{10 + 2}{10} = 1.2$；
-     - 单存储节点可用逻辑容量：$\frac{614.6\ \text{TB} \times 0.9}{1.2} = 460.95\ \text{TB}$；
-     - 支撑 GPU 数：$\frac{460.95}{14.4} = \mathbf{32.01 \approx 32\ \text{GPUs / 存储机}}$（按假设水位推导，每台存储机约配 32 张卡 `[B][D]`）。
+  2. **按编码方式分别计算 3FS 容量**。固定原始容量和水位，参照 [12B](./12B_3FS分布式存储系统.md) 第 9 节。
+     - 4+2 的理想空间倍率为 1.5。逻辑容量 `614.6 × 0.9 ÷ 1.5 = 368.76 TB`，约合 25.61 张卡的容量。
+     - 10+2 的理想空间倍率为 1.2。逻辑容量 `614.6 × 0.9 ÷ 1.2 = 460.95 TB`，约合 32.01 张卡的容量。
+     - 3FS 论文第 6.2 节给 V4.1-Flash 列出 4+2，DeepInfer 问答以 10+2 描述存储集群。以上只按容量换算，未扣元数据和故障恢复余量 [B][D]。
 
 </details>
 
@@ -699,7 +699,7 @@ flowchart TB
 - [ ] **CUDA Graph 卫生**：确认 `ENFORCE_EAGER=0`、`DISABLE_SYNC_GUARD=0`（线上严禁关同步守卫）。
 - [ ] **通信底座基线**：确认 DeepEP V2.6 部署环境基于 NCCL GIN（不再寻找已移除的 NVSHMEM 配置）。
 - [ ] **冷启动加速**：为集群挂载持久化 `DEEPINFER_JIT_CACHE_DIR` 与 `DEEPINFER_DECODE_PERF_CACHE_DIR`。
-- [ ] **3FS 存储配比**：确认 `10+2 EC` 存储集群按 `32 GPU : 1 存储机`（`20×30.73 TB`）以上规格预留余量并开启 `gc_worker`。
+- [ ] **3FS 存储配比**。核实表实际使用的 EC 组和写入容错限制，按可用容量、恢复带宽和首 token 延迟核定存储机数量，并验证 GC 水位。
 - [ ] **P:D 弹性配比**：监控实时 `I/O 比` 与 `KV Cache 命中率`，按 §4 Q12 配比表动态伸缩 Prefill/Decode 池。
 - [ ] **协议与 XGrammar 安全**：确认 `DEEPINFER_XGRAMMAR_CACHE_LIMIT_BYTES` 已设正数上限防 `CVE-2025-32381` DoS，多模态高并发场景开启 `DEEPINFER_USE_MULTIMODAL_POOL=1`。
 - [ ] **异步 RL 驻留与确定性**：RL Rollout 期确认 Engram 常驻 GPU HBM（防 Host 内存碎片 OOM）并同时锁死 `DEEPINFER_BATCH_INVARIANT=1 DEEPINFER_ENABLE_MTP_VARLEN=0`。
@@ -709,7 +709,7 @@ flowchart TB
 | 标签 | 含义 | 本附录典型来源 |
 | :---: | :--- | :--- |
 | `[A]` | 官方源码 / 配置直接证实（附锁定 SHA 永久链接与行号） | `environ.py` 62 项变量、`hc.py`、`token.cuh`、`common_parts.cuh`、`config.h` |
-| `[B]` | 官方技术报告 / 模型卡 / README 原文 | DeepEP V2.5 移除 NVSHMEM 说明、3FS `10+2` EC 配比、技术报告硬件参数 |
+| `[B]` | 官方技术报告 / 模型卡 / README 原文 | DeepEP V2.5 移除 NVSHMEM 说明、3FS 按模型区分的 EC 配置、技术报告硬件参数 |
 | `[C]` | 第三方实测或社区公开资料 | Ascend 950DT / SM100 实测吞吐拐点与 Prefill MFU 对比 |
 | `[D]` | 基于一手参数与硬件模型的数学推导 / 解析估算 | `890 B/tok`、`183.11 GiB`、`均匀路由 E[EP/TP] = 2.25/p`、`562.5` vs `216.3 FLOP/B`、P:D 表 |
 | `[U]` | 当前公开资料无法核验（绝不编造） | 闭源线上完整 EPD 控制面、特定数据集 DSpark 实测接受率明细等 |

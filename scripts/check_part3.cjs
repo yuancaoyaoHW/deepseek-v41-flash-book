@@ -47,6 +47,14 @@ async function storage(page) {
   }
   const result = async () => (await stats(page,"#w12-kpi")).at(-1);
   const cycle = i => page.click('#w12-shards [data-s="' + i + '"]');
+  assert.equal(await page.locator("#w12-shards button").count(),6);
+  assert.match(await page.innerText("#w12-cap"),/166\.88 MiB/);
+  assert.equal(await result(), "2.6 ms");
+  await cycle(0);
+  assert.equal(await result(), "5.7 ms");
+  await page.selectOption("#w12-code","10");
+  assert.equal(await page.locator("#w12-shards button").count(),12);
+  assert.match(await page.innerText("#w12-cap"),/133\.50 MiB/);
   assert.equal(await result(), "2.6 ms");
   await cycle(0);
   assert.equal(await result(), "5.7 ms");
@@ -61,6 +69,67 @@ async function storage(page) {
   assert.match(await page.innerText("#w12-cap"), /111\.25 MiB/);
   await page.fill("#w12-ctx","1024");
   assert.match(await page.innerText("#w12-cap"), /890\.00 MiB/);
+}
+
+async function filesystem(page) {
+  const write = '[data-widget="fs-publish"]';
+  const read = '[data-widget="fs-recovery"]';
+  const show = i => page.click('[data-publish="' + i + '"]');
+  const values = () => stats(page,write);
+  const state = () => stats(page,read);
+  assert.deepEqual(await values(), ["无","G7","未命中"]);
+  await show(0);
+  assert.deepEqual(await values(), ["E6","无","可见 E6"]);
+  await show(1);
+  assert.equal(await page.locator(write+' [data-kind="idle"]').count(),6);
+  await show(2);
+  assert.equal(await page.locator(write+' [data-kind="ok"]').count(),6);
+  await show(3);
+  assert.deepEqual(await values(), ["E7","无","可见 E7"]);
+  for (const n of [0,1,2]) {
+    await page.selectOption("#fs-lost",String(n));
+    assert.deepEqual(await page.locator(write+' [data-kind="old"] b').allTextContents(),["D2","D3"].slice(0,n));
+    for (const allow of [0,1]) {
+      await page.selectOption("#fs-allow",String(allow));
+      for (const taken of [true,false]) {
+        await page.setChecked("#fs-takeover", taken);
+        assert.equal((await values())[0], !taken && n <= allow ? "E7" : "无");
+        assert.equal(await page.locator(write+' [data-kind="ok"]').count(),6-n);
+      }
+    }
+  }
+  const choose = i => page.click('[data-readcase="' + i + '"]');
+  const note = () => page.innerText(read+" .w-readout");
+  assert.deepEqual(await state(),["3 / 5","4 / 4","解码后可读"]);
+  assert.match(await note(),/只对 D2 尝试条件修复/);
+  await page.check("#fs-newer");
+  assert.match(await note(),/跳过 E7/);
+  await page.uncheck("#fs-newer");
+  await choose(1);
+  assert.deepEqual(await state(),["2 / 5","3 / 4","暂时不足"]);
+  await choose(2);
+  assert.deepEqual(await state(),["2 / 5","3 / 4","该版不可恢复"]);
+  await choose(3);
+  assert.deepEqual(await state(),["5 / 5","5 / 4","直接可读"]);
+  await page.click('[data-frag="5"]'); // P2 is stale but was never read.
+  assert.match(await note(), /无需写回/);
+  await page.selectOption("#fs-extra","2");
+  assert.match(await note(), /只对 P2/);
+  await page.selectOption("#fs-extra","0");
+  assert.deepEqual(await state(),["4 / 4","4 / 4","直接可读"]);
+  await page.click('[data-frag="0"]');
+  assert.deepEqual(await state(),["3 / 4","4 / 4","解码后可读"]);
+  assert.match(await note(), /补查 P1、P2/);
+  await page.click("#btn-search-open");
+  await page.fill("#search-input","第 801 块的回包");
+  await page.locator(".search-hit-title").filter({hasText:"6.3 逐个检查第 801 块的回包"}).first().click();
+  await page.waitForSelector("#sec-25.sec-flash");
+  await page.reload();
+  await page.waitForSelector("#sec-25.sec-flash");
+  assert.match(await page.innerText("#sec-25"),/801/);
+  const y = await page.locator("#sec-25").evaluate(el=>el.getBoundingClientRect().top);
+  assert(y >= 48 && y < 150, "restored heading at " + y);
+  assert.deepEqual(await state(),["3 / 5","4 / 4","解码后可读"]);
 }
 
 async function hardware(page) {
@@ -121,11 +190,11 @@ async function verify(browser, width, theme) {
   await page.goto(base + "#ch:11_DeepInfer推理引擎");
   if (await page.getAttribute("html","data-theme") !== theme) await page.click("#btn-theme-toggle");
   const chapters = await page.evaluate(()=>window.DEEPSEEK_BOOK_DATA.chapters.filter(ch=>ch.partId==="part3"));
-  assert.deepEqual(chapters.map(c=>c.id.slice(0,2)), ["11","12","13","14"]);
+  assert.deepEqual(chapters.map(c=>c.id.split("_")[0]), ["11","12","12B","13","14"]);
   for (const [i,ch] of chapters.entries()) {
     assert.equal(ch.markdown.trim(), readFileSync(join(root, "textbook", ch.filename),"utf8").trim());
     await page.goto(base + "#ch:" + encodeURIComponent(ch.id));
-    await page.waitForFunction(id=>document.title.startsWith(id),ch.id.slice(0,2));
+    await page.waitForFunction(id=>document.title.startsWith(id),ch.id.split("_")[0] + " ");
     await page.waitForFunction(n=>document.querySelectorAll(".mermaid-card:has(svg)").length===n, ch.mermaidCount);
     assert.doesNotMatch(await page.innerText("#markdown-body"),/未知交互微模型|组件渲染异常|@@(?:CODE|MATH)|\]\(https?:|@jump:|\*\*/);
     const issues = await page.evaluate(() => {
@@ -153,12 +222,17 @@ async function verify(browser, width, theme) {
       await host.locator("[data-toggle-arch-mmd]").click();
     }
     assert.equal(await page.locator(".mermaid-error,.katex-error").count(),0);
-    await [engine,storage,hardware,cluster][i](page);
+    await [engine,storage,filesystem,hardware,cluster][i](page);
     console.log(width,theme,ch.id, "OK");
   }
   await page.click('article a[href="#lab:tracer@S14"]');
   await page.waitForSelector("#tr-detail h2");
   assert.match(await page.innerText("#tr-detail"),/DeepEP Hybrid Dispatch/);
+  await page.goto(base+"#lab:tracer@S2");
+  await page.waitForFunction(()=>document.querySelector("#tr-detail h2")?.innerText.startsWith("S2 "));
+  assert.match(await page.innerText("#tr-detail"), /4\+2/);
+  await page.click("#tr-go-ch");
+  await page.waitForSelector("[data-widget=fs-publish]");
   for (const [step,content] of [["S1",/CHECK/],["S2",/主机共享内存/],["S8",/3,478,464/],["S9",/CP=1/]]) {
     await page.goto(base+"#lab:tracer@"+step);
     await page.waitForFunction(step=>document.querySelector("#tr-detail h2")?.innerText.split(" ")[0]===step,step);

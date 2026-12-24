@@ -74,7 +74,7 @@ flowchart LR
         direction TB
         REQ["用户请求<br/>Recipe 分词"] --> MATCH["Entrypoint<br/>前缀哈希匹配"] --> PLB["Prefill LB<br/>按长度 4 档分桶"] --> PE["Prefill 引擎<br/>EP2–8 · Replay 140"]:::engine
         REQ --> VE["VE 池<br/>按 patch 数路由"]:::model --> PE
-        KVS["3FS · 890 B/tok<br/>10+2 EC · 约 100 PiB"]:::mem -.->|"GDR 换入"| PE
+        KVS["3FS · 890 B/tok<br/>4+2 EC · 约 100 PiB"]:::mem -.->|"GDR 换入"| PE
         SWA["本机 DRAM SWA 池<br/>1.415 MB/req"]:::mem -.->|"400G VLAN"| PE
         PE -->|"经 Decode LB 分配<br/>传 Block KV + SWA 状态"| DE["Decode 引擎<br/>Wide-EP 64–128 + DSpark"]:::engine
         DE -.->|"异步写回"| KVS
@@ -667,7 +667,7 @@ API 暴露三档预设：`low = 50`、`high = 75`、`max = 100`。从 `effort=25
    - **最小高效单元**：`64 卡 Prefill + 64 卡 Decode`（`1P + 1D`，在线混合流量经验配比约 `1:1`；高命中 Agent 业务可下调 P 卡至 `0.4–0.6 : 1`；重思考长输出业务可下调至 `0.1–0.3 : 1`）。
    - **Prefill chunk 选型**：SM100 取 `16K–32K`（`32K` 后吞吐完全走平，无谓翻倍 TTFT）；Ascend 950DT 取 `8K–16K`（`16K` 已达峰值 `98.3%`）。
    - **Decode 并发甜点**：SM100 推荐 `B_d=64~128`（`18K~24K tok/s/GPU` 且 `187~282 tok/s/u`）；Ascend 950DT 推荐 `B_d=32~64`（`6.8K~8.4K tok/s/NPU` 且 `131~213 tok/s/u`），超过 `B_d=128` 收益急剧恶化。
-   - **3FS 存储与跨数据中心**：每 GPU 逻辑容量预算 **`14.4 TB`**（推荐单台存储机配 `20 × 30.73 TB SSD`，≥40 GB/s 读 / 5 GB/s 写，10+2 EC，Agent TTL 72h / Chatbot TTL 7d）；每 8 卡 P↔D 互联带宽预算 **`400 Gbps`** `[B]`。
+   - **3FS 存储与跨数据中心**：每 GPU 逻辑容量预算 **`14.4 TB`**（推荐单台存储机配 `20 × 30.73 TB SSD`，≥40 GB/s 读 / 5 GB/s 写，[第 12B 章](./12B_3FS分布式存储系统.md)对照 4+2 与 10+2 的容量倍率，Agent 约 72h / Chatbot 约 7d）；每 8 卡 P↔D 互联带宽预算 **`400 Gbps`** `[B]`。
    - **Reasoning Effort 性价比挡位**：常规生产流量推荐 **`effort 60–80`（`high=75`）**，仅对极难任务开启 `max=100` `[B]`。
 
 ---

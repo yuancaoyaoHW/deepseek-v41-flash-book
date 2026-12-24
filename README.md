@@ -17,7 +17,7 @@
 - **本地离线阅读门户**：运行 `./open_reader.sh` 或直接打开 [`docs/index.html`](./docs/index.html)（含 `Cmd/Ctrl+K` 全栈搜索、Mermaid 缩放灯箱、证据等级高亮过滤、以及 6 个交互式 AI Infra 工程实验室）。
 - **Markdown 直读入口**：从 [`textbook/00_总览与技术地图.md`](./textbook/00_总览与技术地图.md) 开始。
 
-## 全书目录（总览与因果骨架 + 五篇 20 章 + 实战附录，共 22 篇 / 21 仓锁仓）
+## 全书目录（总览与因果骨架 + 五篇 20 章 + 实战附录，共 23 篇 / 21 仓锁仓）
 
 ### 总览与因果骨架
 - [00 总览与技术地图](./textbook/00_总览与技术地图.md)（图 1 整体架构图 · 五层算子依赖总图 · 参数速查 · 15 图总目）
@@ -42,7 +42,8 @@
 
 ### 第三篇：推理引擎、存储、硬件与分布式系统篇（11–14）
 - [11 DeepInfer 推理引擎](./textbook/11_DeepInfer推理引擎.md)（请求准入、跨步调度、输出提交与资源释放，含 19 个源码检查点）
-- [12 KV Cache 与存储系统](./textbook/12_KVCache与存储系统.md)（120K 前缀恢复、页池和状态槽、P→D 切片与 3FS 纠删码）
+- [12 KV Cache 与存储系统](./textbook/12_KVCache与存储系统.md)（120K 前缀恢复、页池和状态槽、P→D 切片与存储预算）
+- [12B 3FS 分布式存储系统](./textbook/12B_3FS分布式存储系统.md)（文件与 KV 两条读写路径、CRAQ 提交、4+2 纠删码、故障恢复与 GC）
 - [13 GPU 硬件执行原理](./textbook/13_GPU硬件执行原理.md)（从整步关键路径定位慢核，附 20 个硬件主题与 8 个排查场景）
 - [14 分布式推理与通信](./textbook/14_分布式推理与通信.md)（请求放置、单域与跨域 EP64、专家迁移、Mirror CP 与故障恢复）
 
@@ -65,7 +66,7 @@ deepseek_all/
 ├── README.md                  # 本总入口
 ├── CHANGELOG.md               # v1.0 → v5.0 版本迭代记录
 ├── open_reader.sh             # 一键启动本地交互式阅读门户（指向 docs/）
-├── textbook/                  # 唯一真相源：00、00B、01..19 + 实战附录（共 22 篇）
+├── textbook/                  # 唯一真相源：00、00B、01..19、12B + 实战附录（共 23 篇）
 ├── docs/                      # GitHub Pages 在线 & 本地离线双用阅读门户（含 .nojekyll 与 404.html）
 ├── scripts/                   # 站点构建器与校验脚本（无 repos/ 时自动回退 deepinfer_environ.json）
 ├── reports/                   # 各版本自动化审计报告（audit_v1.0..v5.0.md）
@@ -75,3 +76,9 @@ deepseek_all/
 ## 第二篇的本地检查
 
 更新正文后运行 `python3 scripts/build_site.py`。已安装 Chrome 和可供 Node 解析的 `playwright-core` 时，运行 `node scripts/check_part2.cjs` 检查离线页面、五章图表、交互算例与 Lab 5 跳转。也可以传入已启动的本地站点 URL。源码引用的检查另用 `python3 sources/audit_textbook.py --version v5.0 --out reports/audit_v5.0.md`，需要匹配版本的上游源码副本。
+
+## 第三篇的本地检查
+
+运行 `python3 scripts/build_site.py` 后，用 `node scripts/check_part3.cjs` 检查五章的导航、图、交互和 Lab 5 跳转。第 16 章的四引擎比较可用 `node scripts/check_engine_comparison.cjs` 回归。两者沿用第二篇的 Chrome 与 Playwright 环境。
+
+第 12B 章另提供 `python3 scripts/check_3fs_rules.py /path/to/3FS`。它使用 C++20 编译器和 `sources/commits.json` 固定的 3FS 源码，检查目标状态转换、分片选取和版本计数。测试用模拟路由和响应，不需要启动集群。

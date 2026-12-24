@@ -1298,16 +1298,13 @@
 
   REGISTRY["kv-3fs-ec"] = {
     mount(root) {
-      root.innerHTML = cardShell("12 · 3FS", "慢响应和丢失分片，哪种要等", "教学模型 · 10 + 2");
+      root.innerHTML = cardShell("12 · 3FS", "慢响应和丢失分片，哪种要等", "教学时间 · 非实测");
       const body = root.querySelector(".w-body");
-      const normal = [1.8,2.0,1.9,2.1,2.2,2.0,2.3,1.9,2.4,2.5,2.6,2.7];
-      const names = normal.map((_, i) => i < 10 ? "D" + i : "P" + (i - 9));
-      const modes = ["正常", "慢 18 ms", "失效"];
-      const status = normal.map((_, i) => i === 3 ? 1 : 0);
+      let k, normal, names, status, buttons;
       body.innerHTML = `
-        <div>点击分片，依次切换正常、慢响应、失效。先发 D0 至 P1，3 ms 仍未凑齐 10 份就补发 P2。忽略解码与校验耗时。</div>
-        <div id="w12-shards" class="w-shard-grid">${names.map((name, i) =>
-          `<button type="button" class="w-shard" data-s="${i}"><b>${name}</b><span></span></button>`).join("")}</div>
+        <label>纠删码方案 <select id="w12-code"><option value="4">4 + 2 · V4.1-Flash</option><option value="10">10 + 2 · 问答示例</option></select></label>
+        <div id="w12-instructions"></div>
+        <div id="w12-shards" class="w-shard-grid"></div>
         <div class="w-ctrl-inline">
           <label>读超时 <select id="w12-limit"><option value="25">25 ms</option><option value="10">10 ms</option></select></label>
           <button class="w-tab" type="button" id="w12-reset">全部正常</button>
@@ -1316,15 +1313,15 @@
         <div class="w-readout" id="w12-explain" aria-live="polite"></div>
         <label class="w-ctrl">上下文长度 <input id="w12-ctx" type="range" min="32" max="1024" step="32" value="128"><output for="w12-ctx" id="w12-ctxv"></output></label>
         <div class="w-readout" id="w12-cap"></div>`;
-      const buttons = [...body.querySelectorAll("[data-s]")];
+      const modes = ["正常", "慢 18 ms", "失效"];
       const draw = () => {
         const limit = Number(body.querySelector("#w12-limit").value);
         const arrivals = normal.map((t, i) => [t,18,Infinity][status[i]]);
-        const tenth = arr => [...arr].sort((a, b) => a - b)[9];
-        const initial = tenth(arrivals.slice(0, 11));
+        const ready = arr => [...arr].sort((a, b) => a - b)[k-1];
+        const initial = ready(arrivals.slice(0, k + 1));
         const retry = initial > 3;
-        if (retry) arrivals[11] += 3;
-        const end = retry ? tenth(arrivals) : initial;
+        if (retry) arrivals[k + 1] += 3;
+        const end = retry ? ready(arrivals) : initial;
         const late = end > limit;
         const failed = !Number.isFinite(end);
         buttons.forEach((b, i) => {
@@ -1337,11 +1334,24 @@
           ["补读 P2", retry ? "3 ms 发出" : "未发"],
           ["本次读取", failed ? "无法恢复" : late ? "超时" : end.toFixed(1) + " ms"],
         ]);
-        body.querySelector("#w12-explain").textContent = failed ? "不足 10 个可用分片。即使延长超时也无法从这一组恢复。" :
-          late ? `到 ${limit} ms 仍不够 10 份。第 10 份预计在 ${end.toFixed(1)} ms 到达，分片没有永久丢失。` :
-          `第 10 份有效响应在 ${end.toFixed(1)} ms 到达。` + (retry ? "补读与首轮的慢响应并行等待。" : "首轮已经够用。");
+        body.querySelector("#w12-explain").textContent = failed ? `不足 ${k} 个可用分片。即使延长超时也无法从这一组恢复。` :
+          late ? `到 ${limit} ms 仍不够 ${k} 份。第 ${k} 份预计在 ${end.toFixed(1)} ms 到达，仍有足够的可用分片。` :
+          `第 ${k} 份有效响应在 ${end.toFixed(1)} ms 到达。` + (retry ? "补读与首轮的慢响应并行等待。" : "首轮已经够用。");
       };
-      buttons.forEach((b, i) => b.addEventListener("click", () => { status[i] = (status[i] + 1) % 3; draw(); }));
+      const setCode = () => {
+        k = Number(body.querySelector("#w12-code").value);
+        normal = [1.8,2.0,1.9,2.1,2.2,2.0,2.3,1.9,2.4,2.5].slice(0,k).concat(2.6,2.7);
+        names = normal.map((_,i) => i < k ? "D" + i : "P" + (i-k+1));
+        status = normal.map((_,i) => i === 3 ? 1 : 0);
+        body.querySelector("#w12-instructions").textContent =
+          `点击分片，依次切换正常、慢响应、失效。先发 D0 至 P1，3 ms 仍未凑齐 ${k} 份就补发 P2。忽略解码与校验耗时。`;
+        body.querySelector("#w12-shards").innerHTML = names.map((name,i) =>
+          `<button type="button" class="w-shard" data-s="${i}"><b>${name}</b><span></span></button>`).join("");
+        buttons = [...body.querySelectorAll("[data-s]")];
+        buttons.forEach((b,i) => b.onclick = () => { status[i] = (status[i]+1)%3; draw(); });
+        draw();
+        capacity();
+      };
       body.querySelector("#w12-reset").onclick = () => { status.fill(0); draw(); };
       body.querySelector("#w12-limit").onchange = draw;
       const length = body.querySelector("#w12-ctx");
@@ -1350,14 +1360,159 @@
         const bytes = tokens * 890;
         body.querySelector("#w12-ctxv").textContent = tokens === 1048576 ? "1M" : length.value + "K";
         body.querySelector("#w12-cap").innerHTML = `全局 KV 共 ${sysNumber(tokens/128)} 页，净载荷 <b>${(bytes / 1048576).toFixed(2)} MiB</b>。
-          按 10+2 编码约 ${(bytes * 1.2 / 1048576).toFixed(2)} MiB，不计填充和元数据。按生产问答，窗口仍占主机约 1.35 MiB，写入 SSD 为 0 B。`;
+          按 ${k}+2 编码约 ${(bytes * (k+2) / k / 1048576).toFixed(2)} MiB，不计填充和元数据。按生产问答，窗口仍占主机约 1.35 MiB，写入 SSD 为 0 B。`;
       };
       length.oninput = capacity;
-      draw();
-      capacity();
+      body.querySelector("#w12-code").onchange = setCode;
+      setCode();
     },
   };
 
+
+  // Chapter 12B follows a single object. Labels are example identities, not ordered ETags.
+  const fsPieces = ["D0", "D1", "D2", "D3", "P1", "P2"];
+
+  REGISTRY["fs-publish"] = {
+    mount(root) {
+      root.innerHTML = cardShell("12B · 写入", "六片都在，读者能看到 E7 吗", "4 + 2 · 条件发布");
+      const body = root.querySelector(".w-body");
+      const phases = ["旧版可见", "登记写入", "分片写完", "尝试发布"];
+      body.innerHTML = `
+        <div class="w-tabs" role="group" aria-label="观察写入阶段">
+          ${phases.map((name,i)=>`<button class="w-tab" type="button" data-publish="${i}">${i+1} · ${name}</button>`).join("")}
+        </div>
+        <div class="w-ctrl-inline">
+          <label>写片失败数 <select id="fs-lost"><option>0</option><option>1</option><option>2</option></select></label>
+          <label>写端容许失败 <select id="fs-allow"><option>0</option><option>1</option></select></label>
+          <label class="w-chk"><input type="checkbox" id="fs-takeover"> 发布前 G7 被接管</label>
+        </div>
+        <div class="w-shard-grid fs-pieces">${fsPieces.map(name=>`<div class="w-shard"><b>${name}</b><span></span></div>`).join("")}</div>
+        <div class="w-kpi-row" aria-live="polite"></div>
+        <div class="w-readout"></div>
+        <div class="fs-caption">假设预检通过，覆盖同一组位置，第一片失败设为 D2，第二片为 D3，失败处仍是 E6。成功发布时无旧组待清。</div>`;
+      const buttons = [...body.querySelectorAll("[data-publish]")];
+      const cells = [...body.querySelectorAll(".w-shard")];
+      let phase = 2;
+      function draw() {
+        const lost = Number(body.querySelector("#fs-lost").value);
+        const limit = Number(body.querySelector("#fs-allow").value);
+        const taken = phase === 3 && body.querySelector("#fs-takeover").checked;
+        // The first failed write is D2, the stale fragment in the following read example.
+        const failed = fsPieces.slice(2, 2 + lost);
+        const sent = phase >= 2 ? 6 - lost : 0;
+        const published = phase === 3 && lost <= limit && !taken;
+        buttons.forEach((b,i) => {
+          b.classList.toggle("active", i === phase);
+          b.setAttribute("aria-pressed", String(i === phase));
+        });
+        cells.forEach((cell,i) => {
+          const written = phase >= 2 && !failed.includes(fsPieces[i]);
+          cell.dataset.kind = written ? "ok" : phase < 2 ? "idle" : "old";
+          cell.querySelector("span").textContent = written ? "E7" : "E6";
+        });
+        const meta = phase === 0 ? "E6" : published ? "E7" : "无";
+        const gc = phase === 0 || published ? "无" : taken ? "已换标签" : "G7";
+        body.querySelector(".w-kpi-row").innerHTML = sysStats([
+          ["MetaChunk", meta], ["GcChunk", gc], ["新查找", meta === "无" ? "未命中" : "可见 " + meta],
+        ]);
+        body.querySelector(".w-readout").textContent = phase === 0 ? "旧版 E6 已发布。先固定一个新标签 E7，后续重试仍要识别这次写。" :
+          phase === 1 ? "同一批更新撤下 E6 的元数据，并登记 G7。即使旧片仍在，新查找也没有可用的元数据。" :
+          phase === 2 ? `E7 已有 ${sent} 片，数学上可以解码。此时还没发布 MetaChunk。${lost > limit ? "失败数还超过了写端限制。" : "下一步要验证 G7 仍属于本次写入。"}` :
+          taken ? "原写者已经失去 G7，不能发布。这里停在接管者尚未发布或清理的时刻。" :
+          !published ? `失败 ${lost} 片，超过策略允许的 ${limit} 片。停止发布，保留过渡记录供重试或清理。` :
+          `成功创建 E7 的元数据并移除 G7。读者可按 E7 查找，还能承受 ${sent - 4} 片同版数据丢失。`;
+      }
+      buttons.forEach((b,i) => b.onclick = () => { phase = i; draw(); });
+      body.addEventListener("change", draw);
+      draw();
+    },
+  };
+
+  // All six chains are initially routable. A timeout stays transient through the second pass.
+  function fsReadOutcome(states, extra) {
+    const first = states.slice(0, 4 + extra);
+    const good = set => set.filter(s => s === 0).length;
+    const firstCount = good(first);
+    const scan = firstCount < 4;
+    const seen = scan ? states : first;
+    const matching = good(seen);
+    const names = predicate => fsPieces.filter((_,i) => i < seen.length && predicate(seen[i],i));
+    const bad = names(s => s === 1 || s === 2);
+    const retry = names((s,i) => scan && (i >= first.length || s === 3));
+    const missing = names((s,i) => i < 4 && s !== 0);
+    const result = matching >= 4 ? (missing.length ? "解码后可读" : "直接可读") :
+      bad.length > 2 ? "该版不可恢复" : "暂时不足";
+    return {firstCount, scan, matching, bad, retry, missing, result};
+  }
+
+  REGISTRY["fs-recovery"] = {
+    mount(root) {
+      root.innerHTML = cardShell("12B · 降级读", "第 801 块能否恢复", "4 + 2 · 目标版本 E7");
+      const body = root.querySelector(".w-body");
+      const samples = [
+        ["第 801 块", [0,0,1,3,0,0]], ["三片超时", [3,3,3,0,0,0]],
+        ["三片缺失", [2,2,2,0,0,0]], ["全部同版", [0,0,0,0,0,0]],
+      ];
+      const kinds = ["ok","old","lost","timeout"];
+      const labels = ["同版 E7","旧版 E6","缺失","超时"];
+      let states = samples[0][1].slice();
+      body.innerHTML = `
+        <div class="w-tabs" role="group" aria-label="读取示例">
+          ${samples.map(([name],i)=>`<button type="button" class="w-tab" data-readcase="${i}">${name}</button>`).join("")}
+        </div>
+        <div class="w-ctrl-inline">
+          <label>首轮多读 <select id="fs-extra"><option value="0">0 片</option><option value="1" selected>1 片</option><option value="2">2 片</option></select></label>
+          <label class="w-chk"><input type="checkbox" id="fs-newer"> 修复前元数据变为 E8</label>
+        </div>
+        <div>点击一片可轮换同版、旧版、缺失、超时。未发出的片不计入判断。</div>
+        <div class="w-shard-grid fs-pieces">${fsPieces.map((name,i)=>`<button class="w-shard" type="button" data-frag="${i}"><b>${name}</b><span></span><small></small></button>`).join("")}</div>
+        <div class="w-kpi-row" aria-live="polite"></div>
+        <div class="w-readout" aria-live="polite"></div>
+        <div class="fs-caption">假设首轮路由均可用，超时片重试仍超时，同版数据校验通过。只判断修复资格，未模拟带宽和时间限制。</div>`;
+      const buttons = [...body.querySelectorAll("[data-frag]")];
+      const presets = [...body.querySelectorAll("[data-readcase]")];
+      function draw() {
+        const extra = Number(body.querySelector("#fs-extra").value);
+        const newer = body.querySelector("#fs-newer").checked;
+        const r = fsReadOutcome(states, extra);
+        presets.forEach((b,i) => {
+          const active = samples[i][1].every((s,j) => s === states[j]);
+          b.setAttribute("aria-pressed", String(active));
+          b.classList.toggle("active", active);
+        });
+        buttons.forEach((b,i) => {
+          const state = states[i];
+          const label = labels[state];
+          const status = i < 4 + extra ? (r.retry.includes(fsPieces[i]) ? "首轮及补查" : "首轮") : r.scan ? "补查" : "未发";
+          b.dataset.kind = status === "未发" ? "idle" : kinds[state];
+          b.querySelector("span").textContent = label;
+          b.querySelector("small").textContent = status;
+          b.setAttribute("aria-label", fsPieces[i] + " " + label + "，" + status + "，切换到" + labels[(state+1)%4]);
+        });
+        body.querySelector(".w-kpi-row").innerHTML = sysStats([
+          ["首轮匹配 / 发出", r.firstCount + " / " + (4 + extra)],
+          ["最终匹配 / 需要", r.matching + " / 4"], ["本次结果", r.result],
+        ]);
+        const scan = !r.scan ? "首轮已够用。" : r.retry.length ? "补查 " + r.retry.join("、") + "。" : "全组已查完，没有可再读的片。";
+        let note;
+        if (r.matching < 4) {
+          note = r.bad.length > 2 ?
+            "确定不匹配的片超过两份。返回不可恢复错误。" + (newer ? "E8 已发布，以 E7 为条件的清理不能撤下 E8。" : "尝试按 E7 条件清理，不能直接删除其他版本。") :
+            "可用片数不足，超时片可能仍完好。返回暂时性错误，不能据此删掉对象。";
+        } else {
+          note = r.missing.length ? "用校验片还原 " + r.missing.join("、") + "。" : "四个数据片齐全，无需解码。";
+          note += !r.bad.length ? "没有确认损坏的片，无需写回。" :
+            newer ? "复查时元数据已是 E8，跳过 E7 的修复。" :
+            "只对 " + r.bad.join("、") + " 尝试条件修复。超时本身不触发写回。";
+        }
+        body.querySelector(".w-readout").textContent = scan + note;
+      }
+      buttons.forEach((b,i) => b.onclick = () => { states[i] = (states[i]+1)%4; draw(); });
+      presets.forEach((b,i) => b.onclick = () => { states = samples[i][1].slice(); draw(); });
+      body.addEventListener("change", draw);
+      draw();
+    },
+  };
 
   REGISTRY["gpu-pdl-streams"] = {
     mount(root) {

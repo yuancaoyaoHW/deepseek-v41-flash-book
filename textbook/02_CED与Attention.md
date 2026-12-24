@@ -727,7 +727,7 @@ $$\underbrace{3 \times \frac{1}{2} \times (256 + 32 + 64 + 4)}_{\text{Encoder: }
    - 以 **1M（1,048,576）上下文**为例，单请求的 HBM Global KV 仅需 $1,048,576 \times 890\text{ B} \approx \mathbf{933.2\;\text{MB}}$（不足 1 GB！）`[D]`；叠加前 20 层 SWA 状态 `1.35 MiB/seq`，几乎完全消除了超长单请求的 HBM 容量墙。
 2. **持久化存储（3FS）收益**：
    - SWA 不落盘（近乎砍半）× Global KV 压缩至 1/4 ≈ **Persistent KV 降至 V4-Flash 的 1/8** `[B]`（Sec. 3.2.1, p.19）。
-   - 生产集群配置约 **100 PiB SSD**（3FS, 10+2 EC，Agent 流量 TTL **72h**、Chatbot 流量 TTL **7d**），每台存储机 20 × 30.73 TB SSD、至少 40 GB/s 读带宽 `[C]`（[`inference_deployment_qa.md#L101-L111,L187`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L101-L111)）。
+   - 生产集群配置约 **100 PiB SSD**（3FS，[V4.1-Flash 用 4+2 EC](./12B_3FS分布式存储系统.md)，Agent 约 **72h**、Chatbot 约 **7d**），每台存储机 20 × 30.73 TB SSD、至少 40 GB/s 读带宽 `[B]`（[`inference_deployment_qa.md#L101-L111,L187`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L101-L111)）。
 3. **Kernel 数量与发射开销**：
    - 凭借 `FlashMLA`（仅 SM100/SM103 + `dav-3510`，提供 fused norm-rope-attn-rope-cast）、`DeepGEMM`（Mega-Gate/mHC/MoE、v41f 投影融合）与 `DeepSelect`（随机块序阈值筛选，TopK 期望线性扫描复杂度），占主干 **75%** 的 **CSA2 Reuse Mode** 层仅需 **Prefill 15 kernels / Decode 11 kernels** `[B]`（Sec. 3.2, p.18–19）。
    - 开源 `FlashMLA` 缺少一处手写 SASS 优化，Decode kernel 慢约 **5%–10%**，端到端影响 ≤ **5%** `[C]`（[`inference_deployment_qa.md#L289-L291`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L289-L291)）。

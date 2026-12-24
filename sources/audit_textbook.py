@@ -47,6 +47,7 @@ REQUIRED_MERMAID_TYPES = (
 
 EXPECTED_CHAPTERS = [
     "00_总览与技术地图.md",
+    "00B_全栈因果地图与单请求解剖标本.md",
     "01_DeepSeek模型架构.md",
     "02_CED与Attention.md",
     "03_MoE与专家路由.md",
@@ -59,6 +60,7 @@ EXPECTED_CHAPTERS = [
     "10_DeepSelect源码.md",
     "11_DeepInfer推理引擎.md",
     "12_KVCache与存储系统.md",
+    "12B_3FS分布式存储系统.md",
     "13_GPU硬件执行原理.md",
     "14_分布式推理与通信.md",
     "15_性能分析与Benchmark.md",
@@ -66,6 +68,7 @@ EXPECTED_CHAPTERS = [
     "17_源码索引与参考资料.md",
     "18_协议层多模态与约束解码全链路.md",
     "19_训练架构与异步后训练基础设施.md",
+    "附录_AI_Infra工程实战手册.md",
 ]
 
 REQUIRED_FIG_MARKERS = [
@@ -401,7 +404,7 @@ def main() -> int:
         "",
         "## 1. 总览指标",
         "",
-        f"- 收录 `textbook/*.md` 文件数：**{len(md_files)}**（标准 18 章缺失：**{len(missing_chapters)}**）",
+        f"- 收录 `textbook/*.md` 文件数：**{len(md_files)}**（预期 {len(EXPECTED_CHAPTERS)} 篇中缺失：**{len(missing_chapters)}**）",
         f"- 正文总行数：**{total_lines:,}**",
         f"- 正文总字符数：**{total_chars:,}**",
         f"- 正文总大小：**{total_bytes / 1024 / 1024:.2f} MiB**",

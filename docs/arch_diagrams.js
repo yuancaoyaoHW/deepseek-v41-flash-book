@@ -946,18 +946,109 @@
     const read = mode === "read";
     const flow = (a, b) => guideNode(0, 28, 152, a) + guideArrow(id, "M 156 44 H 192") + guideNode(197, 28, 153, b, "a");
     let pieces = "";
-    for (let i = 0; i < 12; i++) {
-      const color = read && i === 3 ? "d" : read && i === 11 ? "" : i >= 10 ? "a" : "b";
-      pieces += guideNode(2 + (i % 6) * 58, 6 + Math.floor(i / 6) * 42, 54, i < 10 ? "D" + i : "P" + (i - 9), color);
+    for (let i = 0; i < 6; i++) {
+      const color = read && i === 3 ? "d" : read && i === 5 ? "" : i >= 4 ? "a" : "b";
+      pieces += guideNode(2 + i * 58, 7, 54, i < 4 ? "D" + i : "P" + (i - 3), color);
     }
+    pieces += guideText(175, 68, read ? "D3 很慢，P1 先到" : "四个数据片，两个校验片", "text-muted");
     return guideFigure(id, stacked, "3FS 大对象分片示意", read ? [
       ["先定位对象和版本", "客户端按元数据找到可用分片。", "同一组里的响应要通过版本校验。", flow("KV 客户端", "路由与元数据")],
-      ["首轮发 11 份，等 10 份", "假设 D3 很慢，P2 暂未发送。", "先到的 9 个数据片和 P1 足以恢复。", pieces],
-      ["恢复缺片与校验", "需要时先解码，再检查完整性。", "之后还要经过主机内存和设备换入。", flow("9 个数据片 + P1", "重建 D3")],
+      ["示例首轮发 5 份，等 4 份", "假设 D3 很慢，P2 暂未发送。", "先到的 3 个数据片和 P1 足以恢复。", pieces],
+      ["恢复缺片与校验", "需要时先解码，再检查完整性。", "之后还要经过主机内存和设备换入。", flow("3 个数据片 + P1", "重建 D3")],
     ] : [
-      ["先确定对象边界", "以一个需要纠删编码的大对象为例。", "生产中如何聚合多个 KV 页尚未披露。", flow("新增全局记录", "KV 对象")],
-      ["把 10 份数据编码成 12 份", "D0 至 D9 是数据片，P1、P2 是校验片。", "编码后的净载荷是原来的 1.2 倍。", pieces],
+      ["先确定对象边界", "以一个需要纠删编码的大对象为例。", "每 128 个位置为一个逻辑块。", flow("新增全局记录", "KV 对象")],
+      ["把 4 份数据编码成 6 份", "D0 至 D3 是数据片，P1、P2 是校验片。", "忽略填充时，编码后共占 1.5 倍。", pieces],
       ["按版本管理读写", "对象元数据与 EC 分片使用不同键。", "回收时还要考虑访问记录和容量水位。", flow("分片 0x13", "元数据 0x11")],
+    ]);
+  }
+
+  function renderFsTopology(id) {
+    let s = svgOpen(id, 800, 410, "客户端从 mgmtd 获取路由。文件打开时还向 Meta 查询布局。客户端直接和存储节点传输数据，管理与目录服务都把持久状态保存在 FoundationDB。");
+    const label = (x,y,value,ink="text-muted") => guideText(x,y,value,ink);
+    const block = (x,y,w,h,name,color) =>
+      box(x,y,w,h,{stroke:`var(--ev-${color})`,fill:`var(--ev-${color}-bg)`}) +
+      txt(x+w/2,y+29,name,{size:17,weight:700,anchor:"middle",fill:`var(--ev-${color})`});
+    const control = (d) => path(d,{dash:"5 4", sw:1.6, stroke:"var(--text-muted)",arrow:id+"-arr-n"});
+    s += block(24,22,228,88,"Meta · 文件元数据","b") + label(138,82,"解析路径，返回文件布局");
+    s += block(303,22,194,88,"FoundationDB","c") + label(400,82,"目录和管理状态");
+    s += block(548,22,228,88,"mgmtd · 集群管理","b") + label(662,82,"处理心跳，更新链成员");
+    s += guideArrow(id,"M 255 66 H 300") + guideArrow(id,"M 545 66 H 500");
+    s += control("M 98 224 V 113") + label(157,173,"文件名查询");
+    s += control("M 593 113 V 150 H 232 V 224") + label(410,139,"向客户端发布路由");
+    s += control("M 666 113 V 224") + control("M 759 224 V 113") +
+      label(709,160,"路由 ↓") + label(710,190,"心跳 ↑");
+    s += block(24,227,260,155,"计算节点 · 客户端","a") + label(154,285,"按布局或键计算目标");
+    s += guideNode(41,305,226,"文件客户端","") + guideNode(41,343,226,"KV 客户端","");
+    s += block(516,227,260,155,"存储节点 · Storage","a") + label(646,285,"检查目标，转发与提交");
+    s += guideNode(532,305,228,"Chunk Engine","") +
+      guideNode(532,343,119,"RocksDB","") + guideNode(658,343,102,"SSD","");
+    s += label(400,261,"写入文件块或 KV","ev-a") + label(400,346,"返回读取数据","ev-a");
+    for (const d of ["M 289 279 H 511","M 511 316 H 289"]) {
+      s += path(d,{sw:2.5,stroke:"var(--ev-a)",arrow:id+"-arr-a"});
+    }
+    s += label(400,303,"RDMA","ev-a");
+    return s + "</svg>";
+  }
+
+  // The storage layer has two distinct entry points and a common data plane.
+  function renderFsPaths(id, mode, stacked) {
+    if (mode === "map" && !stacked) return renderFsTopology(id);
+    const route = (a, b, note, color = "a") =>
+      guideNode(0, 7, 148, a) + guideArrow(id, "M 152 23 H 196") + guideNode(201, 7, 149, b, color) +
+      guideText(175, 68, note, "text-muted");
+    const views = {
+      map: [
+        ["管理面 · 谁能接请求", "存储节点上报心跳与目标状态。", "管理器向客户端和存储服务发布路由。",
+          route("存储节点", "mgmtd", "持久状态保存在 FoundationDB")],
+        ["文件元数据 · 文件在哪里", "打开文件时查询目录项和 inode。", "客户端取得布局，自己计算块所在的链。",
+          route("文件客户端", "Meta 服务", "目录项和 inode 保存在 FoundationDB")],
+        ["数据面 · 字节走哪条路", "文件块和 KV 都能直接发给存储服务。", "大块数据不经过管理器或目录服务。",
+          route("客户端缓冲区", "Storage 服务", "写入方向  ·  RDMA → 本地 SSD")],
+      ],
+      file: [
+        ["打开检查点文件", "路径解析得到 inode 和布局。", "假设每块 512 KiB，轮流使用三条链。",
+          route("目录项", "inode", "条带依次落到链 17、42、9")],
+        ["偏移 508 KiB，读取 12 KiB", "前 4 KiB 在块 0，后 8 KiB 在块 1。", "两条链可以并行处理请求。",
+          guideNode(0, 7, 114, "链 17 · 4 KiB") + guideNode(118, 7, 232, "链 42 · 8 KiB", "a") +
+          guideText(175, 68, "在 512 KiB 处分开", "text-muted")],
+        ["按偏移填入缓冲区", "即使后半段先回来，也有自己的位置。", "两段都完成才能交付这次完整读取。",
+          route("Storage 服务", "用户缓冲区", "服务端主动推送  ·  RDMA WRITE")],
+      ],
+      kv: [
+        ["定位第 801 块", "表名、根键和块键决定元数据所在的链。", "这里没有文件路径解析。",
+          route("KV 客户端", "复制链", "CHECK 只查 MetaChunk")],
+        ["按组标签找分片", "本例取 4 份数据片和 2 份校验片。", "READ 重新查元数据，确定要读 E7。",
+          guideNode(0, 7, 102, "D0、D1") + guideNode(109, 7, 103, "D2、D3") +
+          guideNode(220, 7, 130, "P1、P2", "c") + guideText(175, 68, "六个不同的分片位置", "text-muted")],
+        ["重建后再交付", "四份同版有效片足以还原原始内容。", "通过校验后才交给下游消费者。",
+          route("主机共享内存", "GPU 显存", "引擎按层换入  ·  GDR")],
+      ],
+    };
+    return guideFigure(id, stacked, "3FS 的管理面与文件、KV 两条路径", views[mode]);
+  }
+
+  function renderFsChain(id, mode, stacked) {
+    function chain(a, b, c, note, status = "", backward = false) {
+      const arrows = backward ? ["M 127 23 H 97", "M 255 23 H 225"] : ["M 97 23 H 127", "M 225 23 H 255"];
+      return guideNode(0, 7, 93, a, "b") + guideNode(130, 7, 92, b, "b") +
+        guideNode(258, 7, 92, c, status === "off" ? "" : status || "b") + guideArrow(id, arrows[0]) +
+        (status === "off" ? "" : guideArrow(id, arrows[1])) +
+        guideText(175, 68, note, "text-muted");
+    }
+    return guideFigure(id, stacked, "复制链的提交和重新同步", mode === "repair" ? [
+      ["r21 · B 失联", "路由保留 A、C，写入改由 C 收尾。", "B 即使能回包，也已错过后续修改。",
+        chain("A  头", "C  尾", "B  离线", "普通读候选  ·  A、C", "off")],
+      ["r22 · B 跟随新写，补齐历史", "B 接在 C 后面，尚不能接普通读。", "前驱 C 比对两边的块，补写或删除。",
+        chain("A  头", "C  前驱", "B  同步", "前台新写与后台修复都到 B", "d")],
+      ["r23 · 管理器恢复读流量", "当前版本同步完成，B 报告已追平。", "路由把 B 列为 SERVING。",
+        chain("A  头", "C  中间", "B  尾", "普通读候选  ·  A、C、B", "a")],
+    ] : [
+      ["链头排序", "链头 A 将同一块的修改串行化。", "新数据依次传向 B 和 C。",
+        chain("A  头", "B  中间", "C  尾", "向后继传播 v8")],
+      ["尾部先提交", "C 已提交 v8，B 和 A 仍在等结果。", "此刻客户端还没拿到写成功的应答。",
+        chain("A  待定", "B  待定", "C  v8", "确认由尾向头返回", "a", true)],
+      ["链头最后确认", "B、A 逐级核对结果并提交。", "成功应答仍可能在去客户端的途中丢失。",
+        chain("A  v8", "B  v8", "C  v8", "稳定链上的成功写入", "a", true)],
     ]);
   }
 
@@ -1433,6 +1524,23 @@
       tabs: [
         { id: "read", label: "读取与恢复", render: (id, stacked) => renderCh12ThreeFs(id, "read", stacked), takeaway: "首轮多读一份可以容忍一个慢响应。下一节可以改变慢盘和失效盘的数量。" },
         { id: "write", label: "写入与校验", render: (id, stacked) => renderCh12ThreeFs(id, "write", stacked), takeaway: "两个冗余分片能容忍组内任意两个分片丢失。物理容量还需留出元数据、填充和回收余量。" },
+      ],
+    },
+    "ch12b-storage": {
+      title: "3FS · 地址从哪来，字节往哪走",
+      guided: true,
+      tabs: [
+        { id: "map", label: "系统架构", render: (id, stacked) => renderFsPaths(id, "map", stacked), takeaway: "管理器发布当前路由，Meta 服务管理文件名。真正传输大块字节的是客户端和 Storage 服务。" },
+        { id: "file", label: "读检查点", render: (id, stacked) => renderFsPaths(id, "file", stacked), takeaway: "文件偏移决定块号，块号和布局决定链。链上的实际成员可以随故障变化。" },
+        { id: "kv", label: "读推理 KV", render: (id, stacked) => renderFsPaths(id, "kv", stacked), takeaway: "对象元数据也存放在复制链上。命中、读出、换入 GPU 是三个不同的完成点。" },
+      ],
+    },
+    "ch12b-resync": {
+      title: "链 17 · B 离线后，谁可以接读",
+      guided: true,
+      tabs: [
+        { id: "repair", label: "B 离线与恢复", render: (id, stacked) => renderFsChain(id, "repair", stacked), takeaway: "恢复期间的 B 先接收写入。只有历史同步完成，且服务路由更新后，普通客户端才应选 B 读取。" },
+        { id: "commit", label: "对照正常提交", render: (id, stacked) => renderFsChain(id, "commit", stacked), takeaway: "正常时写向链尾传播，确认反向返回。链头完成与客户端收到应答之间还有一次网络传输。" },
       ],
     },
     "ch18-protocol-multimodal-xgrammar": {
