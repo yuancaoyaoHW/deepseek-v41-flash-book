@@ -19,6 +19,9 @@ import re
 import shutil
 from datetime import datetime
 
+from performance import POINTS
+from reader_tables import sync_tables
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TEXTBOOK = ROOT / "textbook"
 SOURCES = ROOT / "sources"
@@ -58,6 +61,8 @@ PART_DEFS = [
     ]),
     ("part4", "第四篇 · 性能、演进与全栈索引", [
         "15_性能分析与Benchmark.md",
+        "15B_基准测试与复现.md",
+        "15C_容量规划与部署优化.md",
         "16_技术演进与横向比较.md",
         "17_源码索引与参考资料.md",
     ]),
@@ -65,8 +70,9 @@ PART_DEFS = [
         "18_协议层多模态与约束解码全链路.md",
         "19_训练架构与异步后训练基础设施.md",
     ]),
-    ("appendix", "附录 · 工程实战手册", [
+    ("appendix", "附录 · 工程实战与模型评测", [
         "附录_AI_Infra工程实战手册.md",
+        "附录B_模型能力与评测条件.md",
     ]),
 ]
 
@@ -140,7 +146,7 @@ CHAPTER_SYSTEM_META = {
         "downstream": ["11_DeepInfer推理引擎", "15_性能分析与Benchmark"],
         "causalChains": ["C7", "C9"],
         "traceSteps": ["S10", "S11", "S16"],
-        "ripple": "关闭 DSpark 使单步有效产出跌至 1/3.25，吞吐重挫 ~55%–65%。",
+        "ripple": "关闭 DSpark 后每步只提交一个位置。实际吞吐还取决于缩短后的步时。",
     },
     "06_FlashMLA源码": {
         "layerId": "L2",
@@ -234,12 +240,30 @@ CHAPTER_SYSTEM_META = {
     },
     "15_性能分析与Benchmark": {
         "layerId": "L4",
-        "role": "Roofline 建模、官方 Pareto 像素标定、SM100 vs Ascend 950DT 与 P:D 配比",
+        "role": "追踪一次 7 ms 停顿，复算 FLOPs、容量、访存和 Roofline 假设",
         "upstream": ["11_DeepInfer推理引擎", "12_KVCache与存储系统", "12B_3FS分布式存储系统", "13_GPU硬件执行原理", "14_分布式推理与通信"],
-        "downstream": ["16_技术演进与横向比较", "附录_AI_Infra工程实战手册"],
+        "downstream": ["15B_基准测试与复现", "15C_容量规划与部署优化", "16_技术演进与横向比较"],
         "causalChains": ["C6", "C10"],
         "traceSteps": ["S5", "S13", "S14"],
-        "ripple": "忽视 EP4/EP8 条件差异或脱离 Roofline 拐点调 Batch 将误判集群配比。",
+        "ripple": "要把慢核与最后一个消费者连起来。理想时间与实际步时的差值不能直接归给通信。",
+    },
+    "15B_基准测试与复现": {
+        "layerId": "L4",
+        "role": "从原始步速复算两根坐标轴，跟踪一次请求从首段到完成",
+        "upstream": ["11_DeepInfer推理引擎", "15_性能分析与Benchmark"],
+        "downstream": ["15C_容量规划与部署优化", "16_技术演进与横向比较", "附录B_模型能力与评测条件"],
+        "causalChains": ["C7", "C8", "C10"],
+        "traceSteps": ["S5", "S10", "S16"],
+        "ripple": "变更接受率假设就能改变图上吞吐。实际业务必须另计有效提交数。",
+    },
+    "15C_容量规划与部署优化": {
+        "layerId": "L4",
+        "role": "按用户速度筛选测点，按到达率、命中与完整并行组估算卡数",
+        "upstream": ["12B_3FS分布式存储系统", "14_分布式推理与通信", "15B_基准测试与复现"],
+        "downstream": ["15B_基准测试与复现", "15C_容量规划与部署优化", "16_技术演进与横向比较"],
+        "causalChains": ["C1", "C6", "C10"],
+        "traceSteps": ["S2", "S5", "S8", "S9"],
+        "ripple": "取整以后每卡并发可能低于已测范围，需要回放业务复测。",
     },
     "16_技术演进与横向比较": {
         "layerId": "L4",
@@ -252,7 +276,7 @@ CHAPTER_SYSTEM_META = {
     },
     "17_源码索引与参考资料": {
         "layerId": "L0",
-        "role": "18 仓库锁定 Commit SHA 总表、238+ 条源码跳转索引与 68 项术语表",
+        "role": "主仓和比较引擎的固定版本、源码索引、术语表及核验入口",
         "upstream": ["00_总览与技术地图", "00B_全栈因果地图与单请求解剖标本"],
         "downstream": ["附录_AI_Infra工程实战手册"],
         "causalChains": ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10"],
@@ -276,6 +300,15 @@ CHAPTER_SYSTEM_META = {
         "causalChains": ["C3", "C8", "C9"],
         "traceSteps": ["S4", "S14", "S16"],
         "ripple": "Engram 强上 AdamW 多占 ~732 GiB 二阶矩；异步 RL 关闭 BATCH_INVARIANT 将放大 off-policy 概率漂移。",
+    },
+    "附录B_模型能力与评测条件": {
+        "layerId": "L0",
+        "role": "核对模型、任务、采样和脚手架，分开报告质量与系统性能",
+        "upstream": ["15B_基准测试与复现", "16_技术演进与横向比较", "19_训练架构与异步后训练基础设施"],
+        "downstream": ["15C_容量规划与部署优化"],
+        "causalChains": ["C9"],
+        "traceSteps": ["S16"],
+        "ripple": "推理预算会改变任务通过率、输出长度与工具往返次数。",
     },
     "附录_AI_Infra工程实战手册": {
         "layerId": "L0",
@@ -354,9 +387,9 @@ CAUSAL_CHAINS = [
         "title": "Decode 带宽摊薄 → DSpark 变长校验",
         "topConstraint": "每步固定读 ~14 GB 权重，只产 1 token 导致带宽利用率极低",
         "modelMechanism": "DSpark 3L 纯 SWA 草稿头 (14.23B, 128/3) + Markov 头 (rank=256)",
-        "engineMechanism": "MTPInfoPool + 动态置信度变长验证 (block_size=5, τ≈3.25)",
+        "engineMechanism": "MTPInfoPool 与动态验证。固定验证图另假设每步产出 3.25 个 token",
         "kernelPtx": "三段顺序共享 CUDA Graph + schedule_mtp_varlen GPU 排序 remap",
-        "rippleFailure": "关闭 DSpark 使单步有效产出跌至 1/3.25，吞吐重挫 ~55%–65%",
+        "rippleFailure": "关闭 DSpark 后每步只提交一个位置。实际吞吐还取决于缩短后的步时",
         "chapters": ["05_DSpark推测解码", "11_DeepInfer推理引擎"],
     },
     {
@@ -386,8 +419,8 @@ CAUSAL_CHAINS = [
         "modelMechanism": "统一量化与算子契约，不绑定单一指令集",
         "engineMechanism": "EPD 分离独立定标 EP4/EP8 与 P:D 卡数配比",
         "kernelPtx": "TileLang 双后端 + DeepEP-Ascend (UBMEM/URMA) + 2×UE8M0 int16",
-        "rippleFailure": "硬套 SM100 参数至 950DT 会触发 FIX-pipe 99% 饱和或 HBM 争用",
-        "chapters": ["08_DeepEP源码", "09_TileLang与TileKernels", "14_分布式推理与通信", "15_性能分析与Benchmark"],
+        "rippleFailure": "两种平台的并行度和算子路径不同，要在相同速度要求下比较已测点。",
+        "chapters": ["08_DeepEP源码", "09_TileLang与TileKernels", "14_分布式推理与通信", "15_性能分析与Benchmark", "15B_基准测试与复现", "15C_容量规划与部署优化"],
     },
 ]
 
@@ -506,7 +539,7 @@ def build_request_traces(commits: dict) -> dict:
             "sourcePath": "deepspec/modeling/dspark/markov_head.py#L93-L284",
             "sourceUrl": gh("DeepSpec", "deepspec/modeling/dspark/markov_head.py#L93-L284"),
             "microDetail": "稳态下，本轮验证的候选由上一轮目标采样后生成。草稿模型使用 L37–L39 的特征、3 层 SWA、128 选 3 的 MoE 以及低秩 Markov 头。",
-            "macroRole": "以 ~12% 额外耗时换取平均 τ≈3.25× 单步 token 产出，大幅摊薄主干 14.27 GB 权重带宽（C7）。",
+            "macroRole": "教学分解按约 12% 耗时，绘图假定每步 3.25 个输出。实际收益看提交数和整步时长。",
         },
         {
             "id": "S11", "phase": "Decode", "title": "变长 MTP 置信度排序与 remap",
@@ -569,7 +602,7 @@ def build_request_traces(commits: dict) -> dict:
             "hardwareUnit": "SM100 (Verify/Sample Graph)", "sourceRepo": "DeepInfer",
             "sourcePath": "deepinfer/model_executor/layers/target_sampling.py#L470-L608",
             "sourceUrl": gh("DeepInfer", "deepinfer/model_executor/layers/target_sampling.py#L470-L608"),
-            "microDetail": "CUDA 采样核按输入列数选择一次（≤1,024）或两次启动（>1,024）。执行拒绝采样，确定接受长度（均值 τ≈3.25），通过 store_mtp_info 异步回写 Pinned Buffer 供 ZOS 下一轮修正与延迟释放。",
+            "microDetail": "CUDA 采样核按输入列数选择一次（≤1,024）或两次启动（>1,024）。执行拒绝采样，确定接受长度（图上假设均值 3.25），通过 store_mtp_info 异步回写 Pinned Buffer 供 ZOS 下一轮修正与延迟释放。",
             "macroRole": "验证当前草稿，按实际提交数修正进度，再为下一轮生成候选。编号用于跳转，各步骤跨轮交错。",
         },
     ]
@@ -578,7 +611,7 @@ def build_request_traces(commits: dict) -> dict:
         "prefill_128k": {
             "id": "prefill_128k",
             "label": "Prefill · 128K + 3FS 命中 120K / 128K + ViT",
-            "subtitle": "EP4DP4 SM100 · C=131,072 · 非命中 8,192 tok · yoco_clip=140 · 基准 103.8 ms (79,248 tok/s/GPU) [B]",
+            "subtitle": "EP4DP4 SM100 · C=131,072 · 单条后缀 8,192 · 保留 140 · 实际步时未测。图中 103.8 ms 对应每条后缀 4,096 的批次 [D]",
             "steps": prefill,
         },
         "decode_ep64": {
@@ -591,7 +624,7 @@ def build_request_traces(commits: dict) -> dict:
 
 
 def parse_glossary_from_ch17() -> list[dict]:
-    """Extract all 68 structured terms from Chapter 17 §7 Glossary tables."""
+    """Extract structured terms from Chapter 17 §7 Glossary tables."""
     ch17 = TEXTBOOK / "17_源码索引与参考资料.md"
     if not ch17.exists():
         return []
@@ -605,7 +638,7 @@ def parse_glossary_from_ch17() -> list[dict]:
     seen = set()
     for raw in section.splitlines():
         line = raw.strip()
-        hm = re.match(r"^###\s+[A-F]\.\s+(.+?)(?:（\d+\s*项）)?$", line)
+        hm = re.match(r"^###\s+[A-Z]\.\s+(.+?)(?:（\d+\s*项）)?$", line)
         if hm:
             cat = hm.group(1).strip()
             continue
@@ -679,6 +712,10 @@ def extract_title(md: str, fallback: str) -> str:
 
 
 def short_label(filename: str) -> str:
+    if filename.startswith("15_"):
+        return "15 性能分析方法"
+    if filename.startswith("附录B_"):
+        return "附录B 模型能力与评测条件"
     if filename.startswith("附录"):
         return "附录 · AI Infra 实战手册"
     base = filename.replace(".md", "")
@@ -858,6 +895,7 @@ def main() -> int:
             env["doc"] = "首次创建 EngineArgs 时按引擎类型设置。已有环境值优先。核对启动日志的 zero_overhead_scheduling。"
     layers = build_layer_architecture(cfg)
 
+    sync_tables(TEXTBOOK, PART_DEFS, commits)
     chapters = []
     search_index = []
     env_chapter_map: dict[str, set[str]] = {}
@@ -1015,6 +1053,7 @@ def main() -> int:
         "chapters": chapters,
         "searchIndex": search_index,
         "commits": commits,
+        "pareto": POINTS,
         "config": cfg["text_config"],
         "visionConfig": cfg.get("vision_config", {}),
         "quantConfig": cfg.get("quantization_config", {}),
@@ -1036,7 +1075,7 @@ def main() -> int:
     print(f"Built {out_file} ({out_file.stat().st_size / 1024 / 1024:.2f} MiB)")
     if SITE_DIR.exists():
         (SITE_DIR / "data").mkdir(parents=True, exist_ok=True)
-        for rel in ("index.html", "app.css", "app.js", "arch_diagrams.js", "widgets.js", "layer-lab.css", "layer-lab.js"):
+        for rel in ("index.html", "app.css", "app.js", "arch_diagrams.js", "performance.js", "widgets.js", "layer-lab.css", "layer-lab.js"):
             src = DOCS_DIR / rel
             if src.exists():
                 shutil.copy2(src, SITE_DIR / rel)

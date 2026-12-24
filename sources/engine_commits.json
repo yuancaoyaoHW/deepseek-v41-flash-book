@@ -1,0 +1,14 @@
+{
+  "vllm": {
+    "org": "vllm-project",
+    "commit": "d7ba924e334e0d53b79c930d0f611049eee7de63"
+  },
+  "sglang": {
+    "org": "sgl-project",
+    "commit": "0c41def349b9b7d971991a9e6c262afc6e7e2d18"
+  },
+  "TensorRT-LLM": {
+    "org": "NVIDIA",
+    "commit": "e8635170f582b4394f11d95248556f9e589f73c0"
+  }
+}

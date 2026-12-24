@@ -691,6 +691,14 @@
       if (tbl.parentElement?.classList.contains("table-scroll")) return;
       const wrap = document.createElement("div");
       wrap.className = "table-scroll";
+      const first = tbl.tHead?.rows[0]?.cells[0]?.textContent;
+      if (chapter.id.startsWith("17_") && first?.startsWith("源码永久链接")) tbl.classList.add("source-list");
+      if (chapter.partId === "part4" || chapter.id.startsWith("附录B_")) {
+        const cols = tbl.tHead?.rows[0]?.cells.length || 0;
+        const prose = [...tbl.querySelectorAll("td")].some(cell => cell.textContent.length > 32);
+        if (cols >= 6 || (cols >= 4 && prose)) wrap.classList.add("wide-reference");
+        if (cols >= 6 && prose) wrap.classList.add("long-reference");
+      }
       tbl.parentNode.insertBefore(wrap, tbl);
       wrap.appendChild(tbl);
     });
@@ -700,7 +708,7 @@
     tocList.innerHTML = "";
     const headings = Array.from(container.querySelectorAll("h2, h3, h4"));
     headings.forEach((h, idx) => {
-      const id = `sec-${idx}`;
+      const id = headingId(chapter.id, idx);
       h.id = id;
       const lvl = Number(h.tagName.slice(1));
       const cleanText = h.textContent.trim();
@@ -743,6 +751,10 @@
         a.target = "_blank";
         a.rel = "noopener noreferrer";
         a.classList.add("ext-link");
+      } else if (/^\.\.\/(?:sources\/[\w.-]+|README\.md)$/.test(href)) {
+        a.href = REPO_URL + "/blob/main/" + href.slice(3);
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
       } else if (href.endsWith(".md") || href.includes(".md#")) {
         const filePart = href.split("#")[0].replace(/^\.\//, "").replace(/^textbook\//, "");
         const targetId = filenameToId.get(decodeURIComponent(filePart)) || filenameToId.get(filePart);
@@ -1394,7 +1406,7 @@
               chLabel: ch.label,
               chTitle: ch.title,
               partTitle: ch.partTitle,
-              secId: `sec-${secIdx}`,
+              secId: headingId(ch.id, secIdx),
               heading: cleanHeading,
               buf: [],
             };
@@ -1626,69 +1638,28 @@
   function renderLabRoofline(root) {
     root.innerHTML = `
       <div class="lab-header">
-        <h1>Lab 3 · Roofline 与 Prefill / Decode 最优配比推演器</h1>
-        <p>数据严格对齐第 15 章像素标定官方 Pareto 曲线与硬件 Ridge Point（SM100 <code>562.5 FLOP/B</code> vs Ascend 950DT <code>216.3 FLOP/B</code>）。</p>
+        <h1>Lab 3 · 从工作点到设备组</h1>
+        <p>先筛满足单用户速度的测点，把下限带入容量推演，再独立检验访存假设。表格与图共用第 15B 章的数据。</p>
       </div>
-      <div class="lab-card lab-grid-2">
-        <div>
-          <div class="ctrl-row"><label><span>硬件平台</span><strong id="rf-hw-lbl">NVIDIA SM100 (B200)</strong></label>
-            <select id="rf-hw"><option value="sm100" selected>NVIDIA SM100 (B200 SXM · P4/D64)</option><option value="ascend">Huawei Ascend 950DT (P8/D64)</option></select>
-          </div>
-          <div class="ctrl-row"><label><span>Input / Output Token 比</span><strong id="rf-io-lbl">10 : 1</strong></label><input type="range" id="rf-io" min="1" max="30" step="1" value="10" /></div>
-        </div>
-        <div>
-          <div class="ctrl-row"><label><span>前缀 KV Cache 命中率</span><strong id="rf-hit-lbl">50%</strong></label><input type="range" id="rf-hit" min="0" max="90" step="5" value="50" /></div>
-          <div class="ctrl-row"><label><span>Decode 目标单卡并发 (B_d)</span><strong id="rf-bd-lbl">64 (甜点)</strong></label>
-            <select id="rf-bd"><option value="8">B_d=8（极低延迟）</option><option value="64" selected>B_d=64（吞吐/延迟甜点）</option><option value="256">B_d=256（峰值吞吐）</option></select>
-          </div>
-        </div>
-      </div>
-      <div class="lab-grid-4" id="rf-kpis" style="margin-bottom:16px"></div>
-      <div class="lab-card">
-        <h3 style="margin-top:0">官方 Pareto 实测锚点（第 15 章标定值，误差 ±1.5%）</h3>
-        <div id="rf-bars"></div>
-      </div>
-    `;
-    const HW = {
-      sm100: { name: "NVIDIA SM100 (B200)", ridge: 562.5, pPeak: 87851, dRates: { 8: 2802, 64: 18003, 256: 27621 }, price: 47.5 },
-      ascend: { name: "Huawei Ascend 950DT", ridge: 216.3, pPeak: 31726, dRates: { 8: 2649, 64: 8383, 256: 9933 }, price: 17.6 },
+      <div class="widget-card" data-widget="perf-pareto"></div>
+      <button type="button" class="btn-primary" data-transfer-speed>用这条速度下限算设备组数 ↓</button>
+      <div class="widget-card" data-widget="perf-plan"></div>
+      <div class="widget-card" data-widget="perf-roof"></div>
+      <div class="w-ctrl-inline">
+        <a class="btn-sm" href="#ch:15_性能分析与Benchmark">性能分析</a>
+        <a class="btn-sm" href="#ch:15B_基准测试与复现">基准复现</a>
+        <a class="btn-sm" href="#ch:15C_容量规划与部署优化">容量规划</a>
+      </div>`;
+    window.DEEPSEEK_WIDGETS.mountAll(root);
+    root.querySelector("[data-transfer-speed]").onclick = () => {
+      const plan = root.querySelector('[data-widget="perf-plan"]');
+      const target = plan.querySelector('[data-field="rf-min"]');
+      plan.querySelector('[data-field="rf-bd"]').value = "0";
+      target.value = root.querySelector('[data-field="floor"]').value;
+      target.dispatchEvent(new Event("input", {bubbles:true}));
+      plan.scrollIntoView({block:"start",behavior:"instant"});
+      target.focus({preventScroll:true});
     };
-    function update() {
-      const h = HW[$("#rf-hw").value];
-      const io = Number($("#rf-io").value);
-      const hit = Number($("#rf-hit").value) / 100;
-      const bd = Number($("#rf-bd").value);
-      $("#rf-hw-lbl").textContent = h.name;
-      $("#rf-io-lbl").textContent = `${io} : 1`;
-      $("#rf-hit-lbl").textContent = `${Math.round(hit * 100)}%`;
-      $("#rf-bd-lbl").textContent = `B_d=${bd}`;
-
-      const nonCachedIn = io * (1 - hit);
-      const dTps = h.dRates[bd];
-      // Optimal GPU ratio P : D = (nonCachedIn / pPeak) : (1 / dTps)
-      const pdRatio = (nonCachedIn / h.pPeak) / (1 / dTps);
-      const pSharePct = (pdRatio / (1 + pdRatio)) * 100;
-      const boundLabel = bd === 8 ? "Memory / Latency Bound" : bd === 64 ? "均衡过渡区" : "接近算力/通信拐点";
-
-      $("#rf-kpis").innerHTML = `
-        <div class="kpi-card"><div class="kpi-label">FP8 Ridge Point</div><div class="kpi-value">${h.ridge} FLOP/B</div><div class="kpi-sub">Prefill 131K ≈ 2,044 FLOP/B</div></div>
-        <div class="kpi-card"><div class="kpi-label">最优 P : D 卡数比</div><div class="kpi-value">${pdRatio.toFixed(2)} : 1</div><div class="kpi-sub">Prefill 占比 ${pSharePct.toFixed(1)}%</div></div>
-        <div class="kpi-card"><div class="kpi-label">Prefill / Decode 吞吐</div><div class="kpi-value">${(h.pPeak/1000).toFixed(1)}k / ${(dTps/1000).toFixed(1)}k</div><div class="kpi-sub">tok/s per chip（官方标定）</div></div>
-        <div class="kpi-card"><div class="kpi-label">Decode 主瓶颈状态</div><div class="kpi-value" style="font-size:15px">${boundLabel}</div><div class="kpi-sub">参考低谷营收 US$${h.price}/chip·h</div></div>
-      `;
-      $("#rf-bars").innerHTML = `
-        <div class="bar-row"><div class="bar-label">SM100 Prefill</div><div class="bar-track"><div class="bar-fill" style="width:100%;background:#3fb950"></div></div><div class="bar-val">87,851 tok/s/GPU</div></div>
-        <div class="bar-row"><div class="bar-label">Ascend 950 Prefill</div><div class="bar-track"><div class="bar-fill" style="width:${(31726/87851*100).toFixed(1)}%;background:#58a6ff"></div></div><div class="bar-val">31,726 tok/s/NPU</div></div>
-        <div class="bar-row"><div class="bar-label">SM100 Dec B_d=${bd}</div><div class="bar-track"><div class="bar-fill" style="width:${(HW.sm100.dRates[bd]/27621*100).toFixed(1)}%;background:#3fb950"></div></div><div class="bar-val">${HW.sm100.dRates[bd].toLocaleString()} tok/s/GPU</div></div>
-        <div class="bar-row"><div class="bar-label">Ascend Dec B_d=${bd}</div><div class="bar-track"><div class="bar-fill" style="width:${(HW.ascend.dRates[bd]/27621*100).toFixed(1)}%;background:#58a6ff"></div></div><div class="bar-val">${HW.ascend.dRates[bd].toLocaleString()} tok/s/NPU</div></div>
-      `;
-    }
-    ["rf-hw", "rf-io", "rf-hit", "rf-bd"].forEach((id) => {
-      const el = $("#" + id);
-      el.addEventListener("input", update);
-      el.addEventListener("change", update);
-    });
-    update();
   }
 
   function renderLabEnvPtx(root) {
@@ -1886,7 +1857,7 @@
       { id: "fp4_kv", label: "启用 FP4 E2M1 Main KV Cache", def: true, desc: "关闭 → 回退 FP8 Main KV（288B→576B，890→1,610 B/tok）", ch: "06_FlashMLA源码", chain: "C1", ripple: "FlashMLA 需切回 FP8 反量化路径，Global KV 与 3FS 读写流量同比增 +80.9%。" },
       { id: "swa_replay", label: "启用 SWA Bounded Replay", def: true, desc: "关闭 → 全量 40L SWA 持久化落盘 3FS（1.35 MiB→2.58 GiB/seq）", ch: "12_KVCache与存储系统", chain: "C2", ripple: "SSD 写入从 0 B 飙升至每请求 2.58 GiB (128K)，3FS 写带宽与盘寿瞬间耗尽。" },
       { id: "engram_dram", label: "Engram 183.11 GiB 驻留 CPU DRAM", def: true, desc: "关闭 → 迁入 GPU HBM（EP4 每卡 +45.78 GiB，EP64 每卡 +2.86 GiB）", ch: "04_Engram与mHC", chain: "C3", ripple: "相当于误开 DEEPINFER_ENGRAM_FORCE_GPU_STORAGE；EP4 单卡权重逼近/突破 180 GB HBM OOM。" },
-      { id: "dspark", label: "启用 DSpark 3L 投机解码 (τ≈3.25)", def: true, desc: "关闭 → 单步仅产 1 token，Decode 吞吐下跌 ~55%–65% [D]", ch: "05_DSpark推测解码", chain: "C7", ripple: "失去 Markov 草稿头与变长校验，每步 14.27 GB 权重带宽只换 1 token，TPOT 恶化 2×+。" },
+      { id: "dspark", label: "启用 DSpark 3L 投机解码（假设 τ=3.25）", def: true, desc: "关闭时每步产出 1 个，教学模型假设吞吐倍率 0.38 [D]", ch: "05_DSpark推测解码", chain: "C7", ripple: "草稿和验证工作也会改变。需同时复测步速与真实提交数。" },
       { id: "wide_ep", label: "启用 Wide-EP64 (而非 EP8/TP)", def: true, desc: "关闭 → 退回 EP8 基线（官方消融：B=64 -19.5%，B=8 -27.9% [B]）", ch: "08_DeepEP源码", chain: "C6", ripple: "单卡路由权重从 4.20 GiB 涨至 33.62 GiB，Decode 低批算力/带宽严重受限。" },
       { id: "batch_inv", label: "开启 DEEPINFER_BATCH_INVARIANT=1", def: false, desc: "此处同时关闭变长验证并固定种子，吞吐折减 10% 为教学假设 [D]", ch: "11_DeepInfer推理引擎", chain: "C9", ripple: "批不变性开关不会自动关闭变长验证。复现实验还要单独配置 ENABLE_MTP_VARLEN=0 和 seq_seed。" },
     ];
@@ -1977,7 +1948,7 @@
       const changedSw = SWITCHES.filter((sw) => state[sw.id] !== sw.def);
       const rip = $("#wi-ripples");
       if (!changedSw.length) {
-        rip.innerHTML = `<div style="color:var(--ok);font-size:13px">✓ 当前处于 DeepSeek-V4.1-Flash 生产最优基线。试着关闭任意开关（如取消 <strong>FP4 Main KV</strong> 或 <strong>Engram 放 CPU DRAM</strong>）观察跨层雪崩。</div>`;
+        rip.innerHTML = `<div style="color:var(--ok);font-size:13px">✓ 当前展示 DeepSeek-V4.1-Flash 教学基线。试着关闭任意开关（如取消 <strong>FP4 Main KV</strong> 或 <strong>Engram 放 CPU DRAM</strong>）观察跨层雪崩。</div>`;
       } else {
         rip.innerHTML = changedSw.map((sw) => `
           <div class="ripple-card">
@@ -2015,6 +1986,18 @@
     draw();
   }
 
+  // 15 was split into three chapters and a reference appendix. Keep the original
+  // sec-N URLs; new anchors on 15 itself use perf-N so the two maps cannot collide.
+  const legacy15 = [
+    "a0","b13","a1","b2","a12","b18","a15","a16","c7","a0","c2","a14","a14","a17",
+    "a7","a8","a13","a10","a17","a14","b21","c7","b13","b12","b7","b14","b10",
+    "a19","a10","a18","a23","b16","q0","q0","q1","q2","q3","a23","a24","a25",
+    "a26","b11","b16","b17","b18","b19","a16","a16","a23","c0","a19","a20",
+    "b12","a27","a27","a27"
+  ];
+  const original15 = "15_性能分析与Benchmark";
+  const headingId = (cid, i) => (cid === original15 ? "perf-" : "sec-") + i;
+
   function handleRouteFromHash() {
     const h = location.hash.slice(1);
     if (h.startsWith("lab:")) {
@@ -2025,6 +2008,13 @@
       const atIdx = raw.indexOf("@");
       const cid = decodeURIComponent(atIdx >= 0 ? raw.slice(0, atIdx) : raw);
       const secId = atIdx >= 0 ? raw.slice(atIdx + 1) : null;
+      if (cid === original15 && /^sec-\d+$/.test(secId)) {
+        const target = legacy15[Number(secId.slice(4))];
+        if (target) {
+          const dest = {a:original15, b:"15B_基准测试与复现", c:"15C_容量规划与部署优化", q:"附录B_模型能力与评测条件"}[target[0]];
+          return navigateToChapter(dest, false, headingId(dest, target.slice(1)));
+        }
+      }
       navigateToChapter(chapterMap.has(cid) ? cid : DATA.chapters[0].id, false, secId);
     } else {
       navigateToChapter(DATA.chapters[0].id, false);

@@ -11,6 +11,8 @@ import json
 import pathlib
 import re
 import sys
+import subprocess
+from functools import lru_cache
 from collections import Counter, defaultdict
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -64,11 +66,14 @@ EXPECTED_CHAPTERS = [
     "13_GPU硬件执行原理.md",
     "14_分布式推理与通信.md",
     "15_性能分析与Benchmark.md",
+    "15B_基准测试与复现.md",
+    "15C_容量规划与部署优化.md",
     "16_技术演进与横向比较.md",
     "17_源码索引与参考资料.md",
     "18_协议层多模态与约束解码全链路.md",
     "19_训练架构与异步后训练基础设施.md",
     "附录_AI_Infra工程实战手册.md",
+    "附录B_模型能力与评测条件.md",
 ]
 
 REQUIRED_FIG_MARKERS = [
@@ -224,11 +229,25 @@ def check_v2_modules(text: str, fname: str) -> dict:
     }
 
 
+@lru_cache(maxsize=None)
+def git_line_count(repo: pathlib.Path, revision: str, path: str) -> int:
+    # Read the pinned object, not a possibly modified checkout or moving tip.
+    command = ["git", "--no-replace-objects", "--no-lazy-fetch", "-C", str(repo),
+               "cat-file", "blob", f"{revision}:{path}"]
+    result = subprocess.run(command, capture_output=True)
+    return len(result.stdout.splitlines()) if result.returncode == 0 else -1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", default="v1.0")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--engine-repos", type=pathlib.Path, default=REPOS,
+                    help="Git mirrors of the three engines in sources/engine_commits.json")
+    ap.add_argument("--strict", action="store_true", help="Exit nonzero on source, link or syntax errors")
     args = ap.parse_args()
+    engines = json.loads((SOURCES / "engine_commits.json").read_text(encoding="utf-8"))
+    engine_checked = 0
 
     commits = load_commits()
     hf_cmp_shas = load_hf_compare_shas()
@@ -281,6 +300,18 @@ def main() -> int:
             total_links += 1
             ch_links += 1
             key = repo
+            if key in engines:
+                pin = engines[key]
+                if org != pin["org"] or sha != pin["commit"]:
+                    sha_warnings.append(f"{rel_name}: {org}/{repo} does not match the comparison manifest")
+                    continue
+                size = git_line_count(args.engine_repos / repo, sha, path_str)
+                if size < 0 or (l1 and not (1 <= int(l1) <= int(l2 or l1) <= size)):
+                    link_errors.append(f"{rel_name}: 缺少比较仓镜像、文件或行号越界 `{repo}@{sha[:10]}/{path_str}`")
+                    ch_link_err += 1
+                else:
+                    engine_checked += 1
+                continue
             if key not in commits:
                 sha_warnings.append(f"{rel_name}: 未知仓库 `{org}/{repo}`")
                 continue
@@ -408,6 +439,7 @@ def main() -> int:
         f"- 正文总行数：**{total_lines:,}**",
         f"- 正文总字符数：**{total_chars:,}**",
         f"- 正文总大小：**{total_bytes / 1024 / 1024:.2f} MiB**",
+        f"- 比较引擎 Git 对象核验通过次数：**{engine_checked}**",
         f"- GitHub/HF 永久链接总数：**{total_links}**",
         f"- 永久链接错误（死链/越界行号）：**{len(link_errors)}**",
         f"- SHA 不一致/未知仓库告警：**{len(sha_warnings)}**",
@@ -474,6 +506,8 @@ def main() -> int:
         out_path.write_text(report_text, encoding="utf-8")
         print(f"Wrote audit report to {out_path}")
     print(f"SUMMARY [{args.version}]: files={len(md_files)} lines={total_lines} links={total_links} link_err={len(link_errors)} sha_warn={len(sha_warnings)} rel_err={len(rel_errors)} mermaid={mermaid_total} mermaid_iss={len(mermaid_issues)} latex_iss={len(latex_issues)} stale={len(stale_hits)} ascii={ascii_layout_total} cheat_miss={len(missing_v2_cheat)} play_miss={len(missing_v2_playbook)}")
+    if args.strict and any((link_errors, sha_warnings, rel_errors, mermaid_issues, latex_issues, missing_chapters, stale_hits)):
+        return 1
     return 0
 
 

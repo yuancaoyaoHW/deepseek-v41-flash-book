@@ -24,3 +24,6 @@ sources/hf_v41_flash/*
 .DS_Store
 __pycache__/
 *.pyc
+
+!sources/pareto.json
+!sources/engine_commits.json

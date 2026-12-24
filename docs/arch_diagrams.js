@@ -1052,6 +1052,40 @@
     ]);
   }
 
+  function sweepWindow(id, mode, stacked) {
+    const flow = (a,b,foot) => guideNode(0,6,149,a)+guideArrow(id,"M 153 22 H 193")+
+      guideNode(198,6,152,b,"a")+guideText(175,66,foot,"text-muted");
+    const views = {
+      setup: [
+        ["先算源请求的前缀", "固定总长和后缀，构造随机文本。", "本地已有的页可以由后续请求共享。",
+          flow("总长 131,072","先算 126,976","不计入新输入的计时窗口")],
+        ["把预算分给两条后缀", "每条还差 4,096 个位置。", "这个 rank 一步最多处理 8,192 行。",
+          guideNode(0,6,172,"甲 · 4,096") + guideNode(178,6,172,"乙 · 4,096","a") +
+          guideText(175,66,"满步共 8,192 行","text-muted")],
+        ["只让 K 条进入 Decode", "额外请求拿到首个输出后退出。", "本例 K 为 64，保留下来的请求继续。",
+          flow("Prefill 建批","Decode 64 条","两段各有自己的预热和采样")],
+      ],
+      measure: [
+        ["预热和日志", "启动开销与日志区间先单独运行。", "时间戳之间的差才是测量样本。",
+          flow("预热与日志","静默采样","第一个采样点仅作起点")],
+        ["丢掉碰到汇总的区间", "示例中第三段遇到负载统计汇总。", "保留前两段和第四段，共 33 ms。",
+          [10,11,25,12].map((v,i)=>guideNode(i*88,6,84,v+" ms",i===2?"d":"b")).join("")+
+          guideText(175,66,"3 个有效区间 ÷ 0.033 秒","text-muted")],
+        ["保留两套数字", "稳定窗口用来比较执行效率。", "服务验收要把用户实际经历的等待算回去。",
+          flow("稳定 90.91","全程 68.97","同一段示例 · 步/秒")],
+      ],
+      report: [
+        ["读取步速", "示例从图的每卡吞吐反推步速。", "先确认每步记了多少个输出。",
+          flow("约 86.55 步/秒","每卡 64 条","每步验证 3 个草稿位置")],
+        ["约定每步提交量", "原始吞吐按 4 个 token 记。", "绘图时按 75% 接受假设折算。",
+          flow("满接受 4.00","假设 3.25","1 个主输出 + 3 × 0.75")],
+        ["算出两种吞吐", "两个数字使用同一份设备时间。", "用户实际收到多少还需核对返回记录。",
+          flow("约 22,158","约 18,003","每卡每秒输出 token 数")],
+      ],
+    };
+    return guideFigure(id,stacked,"同一套基准的负载、计时和换算", views[mode]);
+  }
+
   function renderCh18Protocol(id, mode) {
     const H = 468;
     const isXg = mode === "xgrammar";
@@ -1541,6 +1575,15 @@
       tabs: [
         { id: "repair", label: "B 离线与恢复", render: (id, stacked) => renderFsChain(id, "repair", stacked), takeaway: "恢复期间的 B 先接收写入。只有历史同步完成，且服务路由更新后，普通客户端才应选 B 读取。" },
         { id: "commit", label: "对照正常提交", render: (id, stacked) => renderFsChain(id, "commit", stacked), takeaway: "正常时写向链尾传播，确认反向返回。链头完成与客户端收到应答之间还有一次网络传输。" },
+      ],
+    },
+    "ch15b-sweep": {
+      title: "从一批请求到一个测点",
+      guided: true,
+      tabs: [
+        { id: "setup", label: "建批", render: (id, stacked) => sweepWindow(id, "setup", stacked), takeaway: "每条请求的新增量与一个 rank 的步预算可以不同。" },
+        { id: "measure", label: "计时", render: (id, stacked) => sweepWindow(id, "measure", stacked), takeaway: "示例时间戳见第 3 节，原始压测程序只保留指定的干净区间。" },
+        { id: "report", label: "换算", render: (id, stacked) => sweepWindow(id, "report", stacked), takeaway: "固定步速只改接受率，图上速度与吞吐会同时改变。第 4 节可以手动调整。" },
       ],
     },
     "ch18-protocol-multimodal-xgrammar": {

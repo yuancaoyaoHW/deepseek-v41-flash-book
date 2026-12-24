@@ -1786,62 +1786,82 @@
   // 12. Ch 16: V1 -> V4.1-Flash 437.21× Global KV Compression Builder
   // =========================================================================
   REGISTRY["kv-evolution"] = {
-    badge: "交互微模型 · 第 16 章",
-    title: "V1 → V4.1-Flash 437× Global KV 压缩对数演进尺",
-    subtitle: "389,120 → 890 B/tok",
     mount(root) {
-      root.innerHTML = cardShell(this.badge, this.title, this.subtitle);
-      const body = root.querySelector(".w-body");
-      const GENS = [
-        { k: "v1", name: "V1 · 67B (GQA)", bpt: 389120, note: "基准起点" },
-        { k: "v2", name: "V2 · 236B (MLA)", bpt: 69120, note: "低秩 KV 潜空间 (5.6×)" },
-        { k: "v3", name: "V3 · 671B (MLA)", bpt: 70272, note: "无辅损 MoE + FP8 权重" },
-        { k: "v4", name: "V4 (CSA+FP8 KV)", bpt: 3560, note: "跨层复用 + 压缩 (≈109×)" },
-        { k: "v41", name: "V4.1-Flash (CSA2+FP4)", bpt: 890, note: "2.5 槽 × (288+68) = 437.21×" },
-      ];
-      body.innerHTML = `
-        <div class="w-ctrl-inline">
-          <label class="w-chk"><input type="checkbox" id="w16-mla" checked/><span>① MLA 低秩投影</span></label>
-          <label class="w-chk"><input type="checkbox" id="w16-csa" checked/><span>② CED+CSA2 跨层共享</span></label>
-          <label class="w-chk"><input type="checkbox" id="w16-fp4" checked/><span>③ FP4 E2M1 主 KV</span></label>
-        </div>
-        <div id="w16-bars" class="w-bars"></div>
-        <div class="w-kpi-row" id="w16-kpi"></div>
-      `;
-      const draw = () => {
-        const mla = body.querySelector("#w16-mla").checked;
-        const csa = body.querySelector("#w16-csa").checked;
-        const fp4 = body.querySelector("#w16-fp4").checked;
-        let cur = 389120;
-        if (mla) cur = 70272;
-        if (csa) cur = fp4 ? 890 : (mla ? 1610 : 24320);
-        else if (fp4) cur = Math.round(cur * 0.56);
-        const ratio = 389120 / cur;
-        const logMax = Math.log10(389120);
-        const rows = [...GENS, { k: "cur", name: "▶ 当前组合配置", bpt: cur, note: `${ratio.toFixed(1)}× 压缩`, hi: true }];
-        body.querySelector("#w16-bars").innerHTML = rows.map((g) => {
-          const pct = Math.max(4, (Math.log10(g.bpt) / logMax) * 100);
-          return `
-            <div class="w-bar-row${g.hi ? " is-sel" : ""}">
-              <span class="w-bar-lbl"><b>${g.name}</b></span>
-              <div class="w-bar-track"><div class="w-bar-seg" style="width:${pct.toFixed(1)}%;background:${g.hi ? "var(--ev-a)" : g.k === "v41" ? "var(--ev-b)" : "var(--text-dim)"}"></div></div>
-              <span class="w-bar-val w-mono">${g.bpt.toLocaleString()} B/tok</span>
-              <span class="w-bar-tag">${g.note}</span>
-            </div>
-          `;
-        }).join("");
-        const batchGiB = (cur * 131072 * 64) / 1024 ** 3;
-        body.querySelector("#w16-kpi").innerHTML = `
-          <div class="w-kpi"><span>当前 Global KV / token</span><strong class="w-mono">${cur.toLocaleString()} B</strong></div>
-          <div class="w-kpi"><span>相对 V1 压缩比</span><strong class="w-mono" style="color:var(--ok)">${ratio.toFixed(2)}×</strong></div>
-          <div class="w-kpi"><span>128K × B64 集群总 KV</span><strong class="w-mono">${batchGiB.toFixed(1)} GiB</strong></div>
-          <div class="w-kpi"><span>单请求 128K 3FS 体积</span><strong class="w-mono">${((cur * 131072) / 1024 ** 2).toFixed(1)} MiB</strong></div>
-        `;
+      root.classList.add("perf");
+      root.innerHTML = cardShell("16 · 等长对照","历史占多少，下一行又要查多少","逻辑载荷 · 不含分配与窗口");
+      const body=root.querySelector(".w-body");
+      body.innerHTML=`<div class="pf-controls">
+        <label>已有上下文<select data-field="history"><option value="32768">32K</option><option value="131072" selected>128K</option><option value="1048576">1M</option></select></label>
+        <label>V4 索引记录假设<select data-field="index"><option value="68">68 B</option><option value="132">132 B</option></select></label>
+        </div><div class="pf-era"></div><div class="w-readout" aria-live="polite"></div>`;
+      const fmt=v=>v.toLocaleString("en-US",{maximumFractionDigits:1});
+      const update=()=>{
+        const length=+body.querySelector('[data-field="history"]').value;
+        const idx=+body.querySelector('[data-field="index"]').value;
+        const flash=21/4*(528+idx)+20/128*528;
+        const scenarios=[
+          ["V3 · BF16",70272,"主注意力看全长 "+fmt(length)],
+          ["V3.2 · 布局估算",47336,"先打分 "+fmt(length)+"，至多选 2,048"],
+          ["V4-Flash",flash,`CSA 打分 ${fmt(length/4)}，HCA 遍历 ${fmt(length/128)}`],
+          ["V4.1-Flash",890,`L20 打分 ${fmt(length)}，L24 最多重排 ${fmt(Math.min(length,16384))}`],
+        ];
+        body.querySelector(".pf-era").innerHTML=scenarios.map(([label,bytes,work])=>
+          `<div><b>${label}</b><span>${fmt(bytes)} B/tok</span><strong>${(bytes*length/2**20).toLocaleString("en-US",{maximumFractionDigits:2})} MiB</strong><small>${work}</small></div>`
+        ).join("");
+        body.querySelector(".w-readout").textContent=`按这里的位宽假设，V4-Flash 与 V4.1 的全局记录体积比约 ${(flash/890).toFixed(2)}。只改变 V4 的索引记录宽度，不改变 HCA 的遍历长度。对早期模型，超出其支持长度的数字只作等长外推。`;
       };
-      ["#w16-mla", "#w16-csa", "#w16-fp4"].forEach((s) => body.querySelector(s).addEventListener("change", draw));
-      draw();
+      body.onchange=update;
+      update();
     },
   };
+
+  REGISTRY["reference-finder"] = {
+    mount(root) {
+      root.classList.add("perf");
+      root.innerHTML = cardShell("17 · 索引", "从文件名或职责找到源码", "仅在第 5 节内查找");
+      const body = root.querySelector(".w-body");
+      const rows = [...root.closest("article").querySelectorAll(".source-list tbody tr")];
+      const entries = rows.map(row=>{
+        const first = row.cells[0].querySelector("a");
+        return {first, row, text:row.textContent.toLowerCase(), repo:first.textContent.split("/")[0]};
+      });
+      body.innerHTML = `<div class="pf-controls">
+        <label>仓库<select aria-label="筛选仓库"><option value="">全部仓库</option></select></label>
+        <label>关键词<input type="search" placeholder="例如 benchmark 或窗口" /></label>
+      </div>
+      <div class="pf-caption" aria-live="polite"></div><div class="ref-results"></div>`;
+      const select=body.querySelector("select"), input=body.querySelector("input");
+      for (const repo of [...new Set(entries.map(e=>e.repo))].sort()) select.add(new Option(repo,repo));
+      const results=body.querySelector(".ref-results");
+      function render() {
+        const terms=input.value.trim().toLowerCase().split(/\s+/);
+        const matches=entries.filter(e=>(!select.value || select.value===e.repo) && terms.every(t=>e.text.includes(t)));
+        const shown=matches.slice(0,6);
+        body.querySelector(".pf-caption").textContent=`${matches.length} / ${entries.length} 条匹配` +
+          (matches.length>shown.length ? "，先列 6 条，可继续输入以缩小范围。" : matches.length ? "，文件名直达固定提交。" : "，试试只输入文件名。");
+        results.replaceChildren();
+        for (const {first,row} of shown) {
+          const item=document.createElement("div"), goto=document.createElement("button");
+          goto.type="button"; goto.textContent="定位条目"; goto.className="w-tab";
+          goto.onclick=()=>{
+            row.scrollIntoView({block:"center",behavior:"instant"});
+            row.tabIndex=-1;
+            row.focus({preventScroll:true});
+          };
+          const link=first.cloneNode(false);
+          link.textContent=first.textContent;
+          const info=document.createElement("span");
+          info.textContent=row.cells[2].textContent;
+          item.append(link,goto,info);
+          results.append(item);
+        }
+      }
+      select.onchange=input.oninput=render;
+      render();
+    },
+  };
+
+  Object.assign(REGISTRY, window.createPerformanceWidgets({cardShell, stats:sysStats}));
 
   window.DEEPSEEK_WIDGETS = {
     names: Object.keys(REGISTRY),

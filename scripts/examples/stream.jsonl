@@ -1,0 +1,4 @@
+{"id":"A","start_ms":0,"events":[[100,1],[140,3],[180,1]],"end_ms":180,"status":"ok"}
+{"id":"B","start_ms":10,"events":[[130,1],[200,1]],"end_ms":200,"status":"ok"}
+{"id":"C","start_ms":50,"events":[[270,1]],"end_ms":270,"status":"ok"}
+{"id":"D","start_ms":0,"events":[],"end_ms":300,"status":"timeout"}

@@ -8,15 +8,19 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
+from pathlib import Path
 import dataclasses
 import logging
 import subprocess
 from types import SimpleNamespace as NS
 
-DEEPINFER = "cdd32f0ce5827ccdb817745d961d27c5353ec61e"
-VLLM = "d7ba924e334e0d53b79c930d0f611049eee7de63"
-SGLANG = "0c41def349b9b7d971991a9e6c262afc6e7e2d18"
-TRTLLM = "e8635170f582b4394f11d95248556f9e589f73c0"
+SOURCES = Path(__file__).resolve().parents[1] / "sources"
+ENGINES = json.loads((SOURCES / "engine_commits.json").read_text())
+DEEPINFER = json.loads((SOURCES / "commits.json").read_text())["DeepInfer"]["commit"]
+VLLM = ENGINES["vllm"]["commit"]
+SGLANG = ENGINES["sglang"]["commit"]
+TRTLLM = ENGINES["TensorRT-LLM"]["commit"]
 PREFIX, LENGTH = 120 * 1024, 128 * 1024
 
 
