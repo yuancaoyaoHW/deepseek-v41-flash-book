@@ -20,7 +20,7 @@ async function verify(browser, width, theme) {
   assert.equal(data.glossary.filter(g=>g.kind==="glossary").length,82);
   const list = data.chapters.filter(c=>c.partId==="part4"||c.id.startsWith("附录B_"));
   const ids = Object.fromEntries(list.map(ch=>[ch.id.split("_")[0],ch.id]));
-  assert.deepEqual(list.map(c=>c.id.split("_")[0]),["15","15B","15C","16","17","附录B"]);
+  assert.deepEqual(list.map(c=>c.id.split("_")[0]),["15","15B","15C","16","16B","17","附录B"]);
   const url = (id, sec="")=>base+"#ch:"+encodeURIComponent(ids[id])+sec;
   const locate = async (id,sec="")=>{
     await page.goto(url(id,sec));
@@ -125,11 +125,11 @@ async function verify(browser, width, theme) {
     if (id==="17") {
       const finder=widget("reference-finder");
       assert.equal(await page.locator("table.source-list tbody tr").count(),250);
-      await finder.locator("select").selectOption("DeepInfer");
+      await finder.locator('[data-ref="repo"]').selectOption("DeepInfer");
       await finder.locator("input").fill("benchmark.py");
-      await finder.locator("button").first().click();
+      await finder.locator(".ref-results [type=button]").first().click();
       assert.match(await page.locator("tr:focus").innerText(),/benchmark\.py/);
-      const links=page.locator('article a[href^="#ch:17_"][href*="@"]');
+      const links=page.locator('article .table-scroll a[href^="#ch:17_"][href*="@"]');
       assert.equal(await links.count(),9);
       for (let i=0;i<9;i++) {
         const a=links.nth(i), dst=(await a.getAttribute("href")).split("@")[1];

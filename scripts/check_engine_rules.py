@@ -1,4 +1,4 @@
-"""Chapter 16 part 7. Exercise selected CPU decisions, not end-to-end inference.
+"""Chapter 16B. Exercise selected CPU decisions, not end-to-end inference.
 
 Run with Python 3.12 and the four upstream git repositories:
     python3.12 -IB scripts/check_engine_rules.py /path/to/DeepInfer /path/to/vllm /path/to/sglang /path/to/TensorRT-LLM
@@ -96,7 +96,7 @@ def check_trt(repo):
                     dataclass=dataclasses.dataclass)
     helpers = functions(repo, TRTLLM, base + "attention/backends/sparse/csa2/cache_manager.py",
                         "_validate_encoder_replay_window CSA2CacheManager._resume_context_cache",
-                        logger=logging.getLogger("ch16"), **ced)
+                        logger=logging.getLogger("ch16B"), **ced)
     assert not ced["requires_full_decoder_prefill"](NS())
     assert ced["requires_full_decoder_prefill"](NS(py_return_context_logits=True))
     assert ced["requires_full_decoder_prefill"](NS(py_multimodal_data={}))

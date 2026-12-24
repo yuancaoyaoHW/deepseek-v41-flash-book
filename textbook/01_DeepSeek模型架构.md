@@ -422,7 +422,7 @@ HF 的 `inference/model.py` 是理解数据依赖的短路径。运行 `forward`
 4. **在 L37–39 找到草稿输入。** [采集位置](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/decoder_layer.py#L134-L152) 从残差中取张量。[草稿主缓存更新](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L248-L267) 发生在主干循环之后。压紧时还会同步更换草稿缓冲区行数与元数据。
 5. **从验证回到提交。** HF 提供 [forward_spec](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L1277-L1285)，其中首次调用只建立窗口。引擎还要完成预算、采样和结果回填。见 [05B · DSpark 运行时](./05B_DSpark运行时与调度.md)。
 
-以上对应固定版本的实现 [A]。要比较不同引擎如何续写同一条历史，可直接进入[第 16 章的四引擎对照](#ch:16_技术演进与横向比较@sec-21)。
+以上对应固定版本的实现 [A]。要比较不同引擎如何续写同一条历史，可直接进入[第 16B 章的四引擎对照](#ch:16B_推理引擎横向比较@sec-0)。
 
 ## 5. 552B、8B、16B 各自在数什么
 

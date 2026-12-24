@@ -18,14 +18,14 @@ async function verify(browser, width, theme) {
     await page.click("#btn-theme-toggle");
   }
   const chapters = await page.evaluate(() => window.DEEPSEEK_BOOK_DATA.chapters.filter(c => c.partId === "part2"));
-  assert.deepEqual(chapters.map(c => c.id.slice(0, 2)), ["06","07","08","09","10"]);
+  assert.deepEqual(chapters.map(c => c.id.split("_")[0]), ["06","07","08","09","10","10B"]);
   const read = selector => page.locator(selector).innerText();
   const stats = selector => page.locator(selector + " .w-kpi strong").allTextContents();
   for (const chapter of chapters) {
     const id = chapter.id;
     assert.equal(chapter.markdown.trim(), readFileSync(join(root, "textbook", chapter.filename), "utf8").trim());
     await page.goto(base + "#ch:" + encodeURIComponent(id));
-    await page.waitForFunction(id => document.querySelector("#markdown-body h1")?.innerText.includes(id), id.slice(0, 2));
+    await page.waitForFunction(id => document.querySelector("#markdown-body h1")?.innerText.includes(id), id.split("_")[0]+" 章");
     await page.waitForFunction(count => document.querySelectorAll(".mermaid-card:has(svg)").length === count, chapter.mermaidCount);
     assert.equal(await page.locator(".mermaid-error,.katex-error").count(), 0);
     assert.doesNotMatch(await read("#markdown-body"), /未知交互微模型|组件渲染异常|@@(?:CODE|MATH)|@jump:/);
@@ -42,7 +42,7 @@ async function verify(browser, width, theme) {
       return issues;
     });
     assert.deepEqual(problems, [], id + " " + problems);
-    switch (id.slice(0, 2)) {
+    switch (id.split("_")[0]) {
       case "06": {
         const selector = '[data-widget="flashmla-softmax"]';
         assert.deepEqual((await stats(selector)).slice(-2), ["5","ln 4"]);
@@ -118,6 +118,7 @@ async function verify(browser, width, theme) {
     console.log(theme, width, id, chapter.mermaidCount + " diagrams OK");
   }
 
+  await page.goto(base+"#ch:10_DeepSelect源码");
   await page.click('#markdown-body a[href="#lab:tracer@S12"]');
   for (const [id,expected] of [["S12",/v3 单 CTA/],["S13",/210 KiB/],["S14",/DeepEP Hybrid Dispatch/],["S15",/hc_shifted=True/]]) {
     await page.waitForSelector("#tr-detail h2");

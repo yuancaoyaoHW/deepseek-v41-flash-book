@@ -82,11 +82,25 @@ def sync_tables(textbook, parts, commits, short_label, env_vars):
         ["主清单", "分支", "固定提交，点击查看完整 SHA", "第 5 节条目"],
         [[f"`{k}`", v["branch"], f"[`{v['commit']}`]({v['remote_url']}/tree/{v['commit']})", counts[k]]
          for k, v in commits.items()]))
-    ch16 = next(s for f, s in texts.items() if f.startswith("16_"))
+    engine_chapter = next(s for f, s in texts.items() if f.startswith("16B_"))
     ch = update_section(ch, "engines", table(
-        ["比较引擎", "第 16 章所用快照", "源码引用次数"],
+        ["比较引擎", "第 16B 章所用快照", "源码引用次数"],
         [[name, f"[`{v['commit']}`](https://github.com/{v['org']}/{name}/tree/{v['commit']})",
-          ch16.count(f"https://github.com/{v['org']}/{name}/blob/{v['commit']}/")] for name, v in engines.items()]))
+          engine_chapter.count(f"https://github.com/{v['org']}/{name}/blob/{v['commit']}/")] for name, v in engines.items()]))
+    metrics = []
+    for hw, label in [("sm100", "SM100"), ("ascend", "950DT")]:
+        for batch, speed, output in POINTS[hw]["decode"]:
+            metrics.append([f"{label} · Decode", f"{output:,} tok/s/卡", f"{batch} 条/卡，每用户 {speed} tok/s",
+                            "[B][D]", "[15B](./15B_基准测试与复现.md)"])
+        for batch, ms, output in POINTS[hw]["prefill"]:
+            metrics.append([f"{label} · Prefill", f"{output:,} 位置/s/卡", f"步预算 {batch:,}，平均 {ms} ms",
+                            "[B][D]", "[15B](./15B_基准测试与复现.md)"])
+    for batch, x8, y8, x64, y64 in POINTS["wide"]:
+        for ep, speed, output in ((8,x8,y8),(64,x64,y64)):
+            metrics.append([f"Wide-EP 图 · EP{ep}", f"{output:,} tok/s/卡", f"{batch} 条/卡，每用户 {speed} tok/s",
+                            "[B][D]", "[15B](./15B_基准测试与复现.md)"])
+    ch = update_section(ch, "metric-points", table(
+        ["图与阶段", "每卡纵轴", "横轴和工作量", "来源", "详见"], metrics))
     ch = update_section(ch, "coverage", table(
         ["来源", "条目数", "占索引比例"],
         [[k, count, f"{count/len(links):.1%}"] for k, count in counts.most_common()]))

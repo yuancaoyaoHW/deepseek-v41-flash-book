@@ -594,7 +594,7 @@ window.mountLayerLab = function mountLayerLab(root, data, ctx) {
         <b>L${id}　${layers[id].m}</b><span>KV 源 L${layers[id].k} · 索引源 L${layers[id].t}</span><small>${["写入全局 KV，产生候选池","在候选池内重新打分","按已有位置取值，仍计算自己的查询"][i]}</small></button>`).join("")}</div>
       <div class="lx-links">${src("DeepInfer","deepinfer/"+origin,"L"+l.n+" 实现入口")}
       ${l.draft?chapter("05","草稿模型"):l.eng?chapter("04","嵌入与干预"):l.m==="Reindex"?chapter("10","稀疏选择"):chapter("06","注意力算子")}
-      ${hop("kvcalc","带入容量模型")}${hop("tracer","沿请求追踪")}</div>`;
+      ${chapter("10B","逐步读一层")}${hop("kvcalc","带入容量模型")}${hop("tracer","沿请求追踪")}</div>`;
   }
   comparison.onclick=e=>{const b=e.target.closest("[data-layer-jump]");if(b){choose(+b.dataset.layerJump);app.scrollIntoView({block:"start"});}};
   ctx.buttons(app,"data-phase",phase=>{

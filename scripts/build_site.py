@@ -22,6 +22,7 @@ from datetime import datetime
 from performance import POINTS
 from practice import analyze
 from reader_tables import sync_tables
+import source_index
 from environment import reviewed_environment
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -55,6 +56,7 @@ PART_DEFS = [
         "08_DeepEP源码.md",
         "09_TileLang与TileKernels.md",
         "10_DeepSelect源码.md",
+        "10B_Decoder层的完整执行.md",
     ]),
     ("part3", "第三篇 · 引擎、存储、硬件与分布式", [
         "11_DeepInfer推理引擎.md",
@@ -68,6 +70,7 @@ PART_DEFS = [
         "15B_基准测试与复现.md",
         "15C_容量规划与部署优化.md",
         "16_技术演进与横向比较.md",
+        "16B_推理引擎横向比较.md",
         "17_源码索引与参考资料.md",
     ]),
     ("part5", "第五篇 · 协议层、多模态与训练栈", [
@@ -93,7 +96,7 @@ PART_DEFS = [
 SYSTEM_LAYERS = [
     {"id": "L0", "short": "L0 全局/索引", "title": "全局地图、因果链与源码索引", "color": "#8b9ab0"},
     {"id": "L1", "short": "L1 模型架构", "title": "模型算法与数学结构 (01–05B)", "color": "#3b82f6"},
-    {"id": "L2", "short": "L2 算子/编译", "title": "底层算子库与 TileLang (06–10)", "color": "#a855f7"},
+    {"id": "L2", "short": "L2 算子/编译", "title": "底层算子库与整层执行 (06–10B)", "color": "#a855f7"},
     {"id": "L3", "short": "L3 引擎/存储", "title": "引擎、存储与协议 (11–12B、18–18C)", "color": "#06b6d4"},
     {"id": "L4", "short": "L4 硬件/分布式", "title": "GPU/NPU 微架构、通信与基准 (13–16)", "color": "#10b981"},
     {"id": "L5", "short": "L5 训练/验收", "title": "预训练、分布式与后训练 (19–19E)", "color": "#d97706"},
@@ -177,7 +180,7 @@ CHAPTER_SYSTEM_META = {
         "layerId": "L2",
         "role": "稀疏注意力、FP8/FP4 双缓存、Blackwell 与 Ascend 950 的执行流程",
         "upstream": ["02_CED与Attention", "10_DeepSelect源码"],
-        "downstream": ["11_DeepInfer推理引擎", "13_GPU硬件执行原理"],
+        "downstream": ["10B_Decoder层的完整执行", "11_DeepInfer推理引擎", "13_GPU硬件执行原理"],
         "causalChains": ["C1", "C8"],
         "traceSteps": ["S13"],
         "ripple": "先确认普通或融合解码，再核对索引、缓存格式和分片条件。",
@@ -186,7 +189,7 @@ CHAPTER_SYSTEM_META = {
         "layerId": "L2",
         "role": "tcgen05 + UTCCP、FP8/FP4 1D1D、Mega-MoE/Mega-mHC 与 DeepJIT 编译运行时",
         "upstream": ["03_MoE与专家路由", "04B_mHC与Mega-mHC"],
-        "downstream": ["11_DeepInfer推理引擎", "13_GPU硬件执行原理"],
+        "downstream": ["10B_Decoder层的完整执行", "11_DeepInfer推理引擎", "13_GPU硬件执行原理"],
         "causalChains": ["C5", "C6", "C8"],
         "traceSteps": ["S14", "S15"],
         "ripple": "普通 GEMM 在核内重排 scale，Mega-MoE 权重需预先转换。先按实际入口检查布局。",
@@ -195,7 +198,7 @@ CHAPTER_SYSTEM_META = {
         "layerId": "L2",
         "role": "DeepEP V2.6 NCCL GIN (GDAKI)、Hybrid Dispatch 与单边 RDMA engram_fetch",
         "upstream": ["03_MoE与专家路由", "04_Engram与mHC"],
-        "downstream": ["14_分布式推理与通信"],
+        "downstream": ["10B_Decoder层的完整执行", "14_分布式推理与通信"],
         "causalChains": ["C3", "C6", "C10"],
         "traceSteps": ["S14", "S4"],
         "ripple": "Engram 建链时指定 GDAKI。PCI_ATOMIC_MODE=4 是硬件支持时的性能建议。",
@@ -204,7 +207,7 @@ CHAPTER_SYSTEM_META = {
         "layerId": "L2",
         "role": "TileLang DSL→TIR→CUDA/Ascend 编译管线与双后端融合小算子",
         "upstream": ["02_CED与Attention", "03_MoE与专家路由", "04B_mHC与Mega-mHC"],
-        "downstream": ["11_DeepInfer推理引擎", "14_分布式推理与通信"],
+        "downstream": ["10B_Decoder层的完整执行", "11_DeepInfer推理引擎", "14_分布式推理与通信"],
         "causalChains": ["C5", "C8", "C10"],
         "traceSteps": ["S16", "S7", "S11"],
         "ripple": "拆分融合小算子回 PyTorch 会重新引入 Launch 气泡与 HBM 重复读写。",
@@ -213,15 +216,24 @@ CHAPTER_SYSTEM_META = {
         "layerId": "L2",
         "role": "候选下标还原、初始窗口选择与长行的分块筛选",
         "upstream": ["02_CED与Attention"],
-        "downstream": ["06_FlashMLA源码", "13_GPU硬件执行原理"],
+        "downstream": ["10B_Decoder层的完整执行", "06_FlashMLA源码", "13_GPU硬件执行原理"],
         "causalChains": ["C4"],
         "traceSteps": ["S12"],
         "ripple": "退回全量排序或关闭 --ftz=false 会击穿尾延迟或破坏 Top-K 索引正确性。",
     },
+    "10B_Decoder层的完整执行": {
+        "layerId": "L2",
+        "role": "跟踪一行输入从延迟残差到专家合并，区分全局记录、候选块和最终下标",
+        "upstream": ["02_CED与Attention", "04B_mHC与Mega-mHC", "06_FlashMLA源码", "07_DeepGEMM源码", "08_DeepEP源码", "09_TileLang与TileKernels", "10_DeepSelect源码"],
+        "downstream": ["11_DeepInfer推理引擎", "12_KVCache与存储系统", "14_分布式推理与通信", "15_性能分析与Benchmark", "16B_推理引擎横向比较"],
+        "causalChains": ["C1", "C2", "C4", "C5", "C6"],
+        "traceSteps": ["S6", "S7", "S12", "S13", "S14", "S15"],
+        "ripple": "L25 沿用 L24 的全局位置，不沿用它的浮点输出。"
+    },
     "11_DeepInfer推理引擎": {
         "layerId": "L3",
         "role": "从排队到提交，追踪在途请求、页表和采样结果的归属",
-        "upstream": ["05B_DSpark运行时与调度", "06_FlashMLA源码", "07_DeepGEMM源码", "09_TileLang与TileKernels"],
+        "upstream": ["10B_Decoder层的完整执行", "05B_DSpark运行时与调度", "06_FlashMLA源码", "07_DeepGEMM源码", "09_TileLang与TileKernels"],
         "downstream": ["12_KVCache与存储系统", "14_分布式推理与通信"],
         "causalChains": ["C2", "C7", "C8", "C9"],
         "traceSteps": ["S1", "S6", "S9", "S16"],
@@ -240,7 +252,7 @@ CHAPTER_SYSTEM_META = {
         "layerId": "L3",
         "role": "从文件与 KV 的两条读写路径，追到副本提交、对象发布和故障恢复",
         "upstream": ["11_DeepInfer推理引擎", "12_KVCache与存储系统"],
-        "downstream": ["13_GPU硬件执行原理", "15_性能分析与Benchmark", "16_技术演进与横向比较"],
+        "downstream": ["16B_推理引擎横向比较", "13_GPU硬件执行原理", "15_性能分析与Benchmark", "16_技术演进与横向比较"],
         "causalChains": ["C1"],
         "traceSteps": ["S2", "S8"],
         "ripple": "第 801 块不可读时，连续前缀可能缩短 20,480 个位置。恢复一次读后仍要检查冗余。",
@@ -285,15 +297,24 @@ CHAPTER_SYSTEM_META = {
         "layerId": "L4",
         "role": "按用户速度筛选测点，按到达率、命中与完整并行组估算卡数",
         "upstream": ["12B_3FS分布式存储系统", "14_分布式推理与通信", "15B_基准测试与复现"],
-        "downstream": ["15B_基准测试与复现", "15C_容量规划与部署优化", "16_技术演进与横向比较"],
+        "downstream": ["16_技术演进与横向比较", "16B_推理引擎横向比较"],
         "causalChains": ["C1", "C6", "C10"],
         "traceSteps": ["S2", "S5", "S8", "S9"],
         "ripple": "取整以后每卡并发可能低于已测范围，需要回放业务复测。",
     },
     "16_技术演进与横向比较": {
+        "layerId": "L1",
+        "role": "从 GQA 到 MLA、DSA、CSA 和 CSA2，分别核算槽数、位宽、打分与有效查询",
+        "upstream": ["01_DeepSeek模型架构", "02_CED与Attention", "10B_Decoder层的完整执行", "15_性能分析与Benchmark"],
+        "downstream": ["16B_推理引擎横向比较", "17_源码索引与参考资料"],
+        "causalChains": ["C1", "C2", "C4", "C6", "C7"],
+        "traceSteps": ["S6", "S12", "S13"],
+        "ripple": "相同历史的逻辑载荷可外推，任务质量、页占用与时延还需独立核对。"
+    },
+    "16B_推理引擎横向比较": {
         "layerId": "L4",
-        "role": "从 KV 演进到四引擎的复用、准入、验证与跨池移交",
-        "upstream": ["01_DeepSeek模型架构", "11_DeepInfer推理引擎", "12_KVCache与存储系统", "12B_3FS分布式存储系统", "14_分布式推理与通信", "15_性能分析与Benchmark"],
+        "role": "同一条请求在四个引擎中的复用、准入、验证与跨池移交",
+        "upstream": ["16_技术演进与横向比较", "01_DeepSeek模型架构", "11_DeepInfer推理引擎", "12_KVCache与存储系统", "12B_3FS分布式存储系统", "14_分布式推理与通信", "15_性能分析与Benchmark"],
         "downstream": ["17_源码索引与参考资料"],
         "causalChains": ["C1", "C2", "C6", "C7", "C8", "C10"],
         "traceSteps": ["S1", "S2", "S8", "S9", "S13", "S16"],
@@ -301,8 +322,8 @@ CHAPTER_SYSTEM_META = {
     },
     "17_源码索引与参考资料": {
         "layerId": "L0",
-        "role": "主仓和比较引擎的固定版本、源码索引、术语表及核验入口",
-        "upstream": ["00_总览与技术地图", "00B_全栈因果地图与单请求解剖标本"],
+        "role": "按文件反查引用小节，检索源码、术语、指标和固定版本",
+        "upstream": ["16_技术演进与横向比较", "16B_推理引擎横向比较", "00_总览与技术地图", "00B_全栈因果地图与单请求解剖标本"],
         "downstream": ["附录_AI_Infra工程实战手册"],
         "causalChains": ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10"],
         "traceSteps": [],
@@ -812,7 +833,6 @@ PTX_AND_KERNEL_TOKENS = [
     "StateBlock", "ChunkEngine", "ReadQuorum", "zos.cpp",
 ]
 
-HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$", re.MULTILINE)
 
 GITHUB_RE = re.compile(r"https://(?:github\.com|huggingface\.co)/[^\s\)\]>\"']+")
 ENV_RE = re.compile(r"\b(DEEPINFER_[A-Z0-9_]+|NCCL_GIN_[A-Z0-9_]+|DG_[A-Z0-9_]+|EP_[A-Z0-9_]+|TL_[A-Z0-9_]+)\b")
@@ -837,6 +857,14 @@ APPENDIX_LABELS = {
 
 
 def short_label(filename: str) -> str:
+    if filename.startswith("10B_"):
+        return "10B Decoder 层的完整执行"
+    if filename.startswith("16_"):
+        return "16 模型架构演进"
+    if filename.startswith("16B_"):
+        return "16B 推理引擎横向比较"
+    if filename.startswith("17_"):
+        return "17 源码与证据中心"
     if filename.startswith("04_"):
         return "04 Engram 条件记忆"
     if filename.startswith("05_"):
@@ -1048,12 +1076,7 @@ def main() -> int:
             md = fpath.read_text(encoding="utf-8")
             cid = fname.replace(".md", "")
             title = extract_title(md, fname)
-            headings = []
-            for hm in HEADING_RE.finditer(md):
-                lvl = len(hm.group(1))
-                htext = hm.group(2).strip()
-                if lvl >= 2:
-                    headings.append({"level": lvl, "text": htext})
+            headings = source_index.headings(md)
             n_mermaid = len(re.findall(r"```mermaid\b", md))
             n_links = len(GITHUB_RE.findall(md))
             n_lines = len(md.splitlines())
@@ -1183,6 +1206,8 @@ def main() -> int:
             "glossaryCount": len(glossary),
             "causalChainCount": len(CAUSAL_CHAINS),
         },
+        "sources": source_index.collect(chapters, commits, json.loads(
+            (SOURCES / "engine_commits.json").read_text(encoding="utf-8"))),
         "parts": parts_out,
         "chapters": chapters,
         "searchIndex": search_index,
@@ -1224,7 +1249,7 @@ def main() -> int:
     if SITE_DIR.exists():
         (SITE_DIR / "data").mkdir(parents=True, exist_ok=True)
         for rel in ("index.html", "app.css", "app.js", "arch_diagrams.js", "figure_guides.js", "performance.js", "training.js", "handbook.js", "handbook.css", "widgets.js", "layer-lab.css", "layer-lab.js", "labs.css",
-                    "reader.css", "reader.js", "reader-tables.css", "reader-tables.js", "reader-theme.css", "reader-theme.js",
+                    "study.css", "decoder.js", "source-finder.js", "reader.css", "reader.js", "reader-tables.css", "reader-tables.js", "reader-theme.css", "reader-theme.js",
                     "part1.css", "part1.js", "part1-mhc.js", "part1-dspark.js", "part1-ced.js",
                     "lab-model.js", "labs.js", "lab-budget.js", "lab-benchmark.js", "lab-ptx.js", "lab-tracer.js", "lab-pipeline.js", "lab-parity.js"):
             src = DOCS_DIR / rel

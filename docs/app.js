@@ -673,7 +673,12 @@
       const wrap = document.createElement("div");
       wrap.className = "table-scroll";
       const first = tbl.tHead?.rows[0]?.cells[0]?.textContent;
-      if (chapter.id.startsWith("17_") && first?.startsWith("源码永久链接")) tbl.classList.add("source-list");
+      if(chapter.id.startsWith("17_")){
+        if(first?.startsWith("源码永久链接"))tbl.classList.add("source-list");
+        const second=tbl.tHead?.rows[0]?.cells[1]?.textContent.trim();
+        if(second==="定量指标")tbl.dataset.index="quantity";
+        if(second==="官方数值 / 实测锚点")tbl.dataset.index="reported";
+      }
       if (["part4","part5","appendix"].includes(chapter.partId)) {
         const cols = tbl.tHead?.rows[0]?.cells.length || 0;
         const prose = [...tbl.querySelectorAll("td")].some(cell => cell.textContent.length > 32);
@@ -784,7 +789,7 @@
 
     // Mount precision SVG architecture blueprints & offline interactive widgets
     window.DEEPSEEK_ARCH_DIAGRAMS?.mountAll(container);
-    window.DEEPSEEK_WIDGETS?.mountAll(container);
+    window.DEEPSEEK_WIDGETS?.mountAll(container,{headingId});
     disposeTables = window.ReaderTables?.mount(container, chapter);
 
     // Wire code copy & fold buttons
@@ -1673,6 +1678,12 @@
   const original19 = "19_训练架构与异步后训练基础设施";
   const originalAppendix = "附录_AI_Infra工程实战手册";
   const splitSections = new Map([
+    // Public section numbers before chapter 16 split, in the original heading order.
+    ["16_技术演进与横向比较", {prefix:"evo-", sections:[
+      "a0","a1","a2","a3","b1","a4","a6","a7","a8","a9","a10","a11","a12","a13","a14","a15","a16","a18","a19","a20","a21",
+      "b0","b0","b2","b3","b4","b5","b6","b7","b8","b9","b10","b11","b12","b13","b14","b15","b16","b17","b18","b19","b20","b21","b22","b23","b24",
+      "a22","b26","b27","b28","b29","a24","a24","a25","a26","a26","a27"
+    ], destinations:{a:"16_技术演进与横向比较", b:"16B_推理引擎横向比较"}}],
     // Original handbook bookmarks: orientation, three roles, settings, Q1–18, gates.
     [originalAppendix, {prefix:"road-", sections:[
       "a0","a1","a1","a0","a1","a3","a3","a3","a3","a4","a4","a4","a4","a5","a5","a6","a6",
@@ -1709,6 +1720,17 @@
     })});
   }
   const headingId = (cid, i) => (splitSections.get(cid)?.prefix || "sec-") + i;
+  function legacySection(cid,section){
+    const split=splitSections.get(cid);
+    if(!split||!/^sec-\d+$/.test(section||""))return null;
+    const index=Number(section.slice(4));
+    const mapped=split.modelTargets?.[index];
+    const target=split.sections?.[index];
+    if(!mapped&&!target)return null;
+    const id=mapped?mapped.chapter:split.destinations[target[0]];
+    const n=mapped?mapped.section:Number(target.slice(1));
+    return {id,section:headingId(id,n),title:chapterMap.get(id).headings[n].text};
+  }
 
   // Keep the public hash syntax. Only an intentional chapter choice is allowed
   // to use another chapter's saved place. External section URLs always win.
@@ -1730,16 +1752,8 @@
       if(chapterMap.has(id)){
         cid=id;
         section=anchor?decode(anchor):null;
-        const split=splitSections.get(cid);
-        if(split&&/^sec-\d+$/.test(section||"")){
-          const index=Number(section.slice(4));
-          const mapped=split.modelTargets?.[index];
-          const target=split.sections?.[index];
-          if(mapped||target){
-            cid=mapped?mapped.chapter:split.destinations[target[0]];
-            section=headingId(cid,mapped?mapped.section:Number(target.slice(1)));
-          }
-        }
+        const legacy=legacySection(cid,section);
+        if(legacy)({id:cid,section}=legacy);
       }else showToast("未找到此章节，已打开总览");
     }
     let point=pushed?(resume?reading.pointFor(cid):null):reading.entry(cid);
@@ -1749,6 +1763,10 @@
         cid=point.id;
         history.replaceState(null,"",chapterLink(cid));
       }
+    }
+    if(point?.relocated&&point.id!==cid){
+      cid=point.id;
+      history.replaceState(history.state,"",chapterLink(cid));
     }
     return navigateToChapter(cid,pushed,section,{point});
   }
@@ -1768,7 +1786,7 @@
     renderSidebar();
     wireLightbox();
     reading=window.createReadingState({
-      chapters:DATA.chapters,pane:$("#main-pane"),article:$("#markdown-body"),onChange:()=>chromeUI?.refresh()
+      chapters:DATA.chapters,pane:$("#main-pane"),article:$("#markdown-body"),legacySection,onChange:()=>chromeUI?.refresh()
     });
     chromeUI=window.createReaderChrome({
       chapters:DATA.chapters,positions:reading,view:()=>activeView,progress:()=>readSet.size,

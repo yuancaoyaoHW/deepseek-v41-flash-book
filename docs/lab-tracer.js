@@ -183,7 +183,8 @@
         <div class="lx-links">${reference}</div>
         <div class="lx-actions"><button id="tr-go-ch">${esc(resume?"19D 异步后训练":cancel?"18B 多模态推理":data.chapters.find(ch=>ch.id===base.chapterId).label)} →</button>
         ${!resume&&base.relatedChapter?`<button id="tr-go-related">${esc(data.chapters.find(ch=>ch.id===base.relatedChapter)?.label)} →</button>`:""}
-        ${resume?hop("parity","检查第 4 个目标"):hop("kvcalc","核算本场景")}${chapter("00B","样本 A")}</div>
+        ${resume?hop("parity","检查第 4 个目标"):hop("kvcalc","核算本场景")}${chapter("00B","样本 A")}
+        ${!resume&&step>=12&&step<=15?chapter("10B","跟踪整层算子"):""}</div>
         <details><summary>参考工况与计时边界</summary><p>${resume?"A4 是教学样本，按位置对照状态和版本，不使用设备耗时。":esc(data.requestTraces[pre?"prefill_128k":"decode_ep64"].subtitle)}</p>
         ${resume?"":`<p>观察边界 · ${esc(base.latencyShare)}。S10 的草稿数据来自上轮。各段可能重叠，编号不表示独占时长。</p>`}</details>`;
       $("#tr-go-ch").onclick=()=>ctx.chapterGo(resume?"19D_异步后训练与多教师OPD":cancel?"18B_多模态推理与视觉服务":base.chapterId);

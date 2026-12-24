@@ -7,7 +7,8 @@ const {chromium} = require("playwright-core");
 
 const root = join(__dirname, "..");
 const base = process.argv[2] || pathToFileURL(join(root, "docs/index.html")).href;
-const chapter = "16_技术演进与横向比较";
+const old = "16_技术演进与横向比较";
+const chapter = "16B_推理引擎横向比较";
 
 async function check(browser, width, theme) {
   const page = await browser.newPage({viewport: {width, height: 900}});
@@ -15,24 +16,27 @@ async function check(browser, width, theme) {
   page.on("pageerror", error => errors.push(error.message));
   page.setDefaultTimeout(12000);
   await page.addInitScript(t => localStorage.setItem("dsv41_theme", t), theme);
-  await page.goto(base + "#ch:" + encodeURIComponent(chapter) + "@sec-21");
-  await page.waitForSelector("#sec-21.sec-flash");
-  assert.match(await page.innerText("#sec-21"), /^7\. .*128K/);
+  await page.goto(base + "#ch:" + encodeURIComponent(old) + "@sec-21");
+  await page.waitForSelector("#sec-0.sec-flash");
+  assert.match(await page.title(),/^16B /);
+  await page.goto(base+"#ch:"+encodeURIComponent(chapter)+"@sec-0");
+  await page.waitForSelector("#sec-0.sec-flash");
+  assert.match(await page.innerText("#sec-0"), /^1\. .*128K/);
   assert.equal(await page.getAttribute("html", "data-theme"), theme);
   const markdown = await page.evaluate(id => window.DEEPSEEK_BOOK_DATA.chapters.find(c=>c.id===id).markdown, chapter);
   assert.equal(markdown.trim(), readFileSync(join(root,"textbook",chapter + ".md"),"utf8").trim());
   assert.equal(await page.locator(".katex-error,.mermaid-error").count(), 0);
   const issues = await page.evaluate(() => {
-    const start = document.querySelector("#sec-21");
-    const stop = [...document.querySelectorAll("article h2")].find(h=>h.innerText.startsWith("8."));
+    const start = document.querySelector("#sec-0");
+    const stop=null;
     const bad = [];
     for (let el=start; el && el!==stop; el=el.nextElementSibling) {
       if (el.matches(".widget-card,.table-scroll") && el.scrollWidth > el.clientWidth+1) bad.push(el.className);
       if (/组件渲染异常|未知交互|@@(?:CODE|MATH)|\]\(https?:|\*\*/.test(el.innerText)) bad.push(el.innerText.slice(0,60));
     }
-    for (const a of document.querySelectorAll('article a[href^="#ch:16_"]')) {
+    for (const a of document.querySelectorAll('article a[href^="#ch:16B_"][href*="@"]')) {
       const id = a.getAttribute("href").split("@")[1];
-      if (!document.getElementById(id)?.innerText.startsWith("7.")) bad.push(id);
+      if (!document.getElementById(id)?.matches("h2")) bad.push(id);
     }
     return bad;
   });
@@ -68,15 +72,15 @@ async function check(browser, width, theme) {
   }
   await page.click("#btn-search-open");
   await page.fill("#search-input","把截图放回来");
-  await page.locator(".search-hit-title").filter({hasText:"7.5 把截图放回来"}).first().click();
-  await page.waitForSelector("#sec-34.sec-flash");
-  assert.match(await page.innerText("#sec-34"),/^7\.5 /);
+  await page.locator(".search-hit-title").filter({hasText:"5. 把截图放回来"}).first().click();
+  await page.waitForSelector("#sec-13.sec-flash");
+  assert.match(await page.innerText("#sec-13"),/^5\. /);
   await page.reload();
-  await page.waitForSelector("#sec-34.sec-flash");
-  const y = await page.locator("#sec-34").evaluate(el=>el.getBoundingClientRect().top);
+  await page.waitForSelector("#sec-13.sec-flash");
+  const y = await page.locator("#sec-13").evaluate(el=>el.getBoundingClientRect().top);
   assert.ok(y>=48 && y<150,String(y));
   assert.deepEqual(errors,[]);
-  console.log(width,theme,"section 7, cache recovery, 32 budget cases, search and reload OK");
+  console.log(width,theme,"16B, cache recovery, 32 budget cases, search and reload OK");
   await page.close();
 }
 (async () => {

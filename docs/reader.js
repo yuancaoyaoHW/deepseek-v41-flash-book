@@ -25,8 +25,8 @@ window.createReadingState = function (options) {
     try{return localStorage.getItem(k);}catch{local=false;return null;}
   };
   const put=(k,v)=>{
-    try{if(v===null)localStorage.removeItem(k);else localStorage.setItem(k,v);}
-    catch{local=false;}
+    try{if(v===null)localStorage.removeItem(k);else localStorage.setItem(k,v);return true;}
+    catch{local=false;return false;}
   };
   const valid=(point,id)=>point && point.id===id && keys.has(id) &&
       Number.isInteger(point.block) && point.block>=0 && Number.isFinite(point.dy) &&
@@ -39,6 +39,25 @@ window.createReadingState = function (options) {
     }catch{ /* Corrupt entries should not block offline reading. */ }
   }
   chapters.forEach(c=>read(c.id));
+  // Pre-split section IDs can move between chapters. Old percentages, rows and
+  // fold indices no longer describe the destination, so resume at its heading.
+  function relocate(point){
+    const dest=options.legacySection?.(point.id,point.section);
+    if(!dest)return point;
+    return {...dest,relocated:true,at:point.at,block:0,dy:18,height:0,fraction:0};
+  }
+  for(const original of [...memory.values()]){
+    const point=relocate(original);
+    if(point===original)continue;
+    const newer=memory.get(point.id);
+    const keep=newer?.at>point.at?newer:point;
+    memory.set(point.id,keep);
+    const saved=put(key(point.id),JSON.stringify(keep));
+    if(point.id!==original.id){
+      memory.delete(original.id);
+      if(saved)put(key(original.id),null);
+    }
+  }
   let auto=get(prefix+"auto")!=="0";
   try{history.scrollRestoration="manual";}catch{}
   const ordered=()=>[...memory.values()].sort((a,b)=>b.at-a.at);
@@ -122,6 +141,10 @@ window.createReadingState = function (options) {
   }
   function restore(point){
     const {headings,blocks}=current;
+    if(point.relocated){
+      const target=headings.find(h=>h.id===point.section);
+      return target?pane.scrollTop+target.getBoundingClientRect().top-pane.getBoundingClientRect().top-18:0;
+    }
     let block=blocks[point.block];
     if(point.section){
       const heading=headings.find(h=>h.id===point.section&&headingName(h)===point.title)||
@@ -158,7 +181,7 @@ window.createReadingState = function (options) {
       current.aligned=pane.scrollTop;
     }
     align();
-    if(remember&&target){
+    if((remember&&target)||point?.relocated){
       current.dirty=true;
       flush();
     }else rememberEntry(point||null);
@@ -228,7 +251,9 @@ window.createReadingState = function (options) {
     arrive,departed,scroll,flush,ordered,pointFor,clear,
     entry(id){
       const point=visits.get(history.state?.readerVisit)||history.state?.reading;
-      return valid(point,id)&&point.at>Number(get(prefix+"cleared")||0)?point:null;
+      if(!valid(point,point?.id)||point.at<=Number(get(prefix+"cleared")||0))return null;
+      const dest=relocate(point);
+      return dest.id===id||point.id===id?dest:null;
     },
     get local(){return local;},get auto(){return auto;},
     set auto(v){auto=v;put(prefix+"auto",v?"1":"0");}
@@ -309,6 +334,7 @@ window.createReaderChrome = function (options) {
     sidebar.querySelector(".sidebar-scroller").scrollTop=0;
     if(!labs)locate();
   }
+  const progressLabel=mark=>mark.relocated?"小节":pct(mark.fraction);
   function refresh(){
     const recent=positions.ordered(),item=recent[0];
     const button=$("resume-last");
@@ -316,13 +342,13 @@ window.createReaderChrome = function (options) {
     if(item){
       const name=book.get(item.id).label;
       const title=document.createElement("b"),sub=document.createElement("span");
-      title.textContent="继续阅读 · "+name;sub.textContent=pct(item.fraction)+"　"+(item.title||"引言");
+      title.textContent="继续阅读 · "+name;sub.textContent=progressLabel(item)+"　"+(item.title||"引言");
       button.title=title.textContent+"　"+sub.textContent;
       button.replaceChildren(title,sub);
     }
     sidebar.querySelectorAll(".nav-ch-item").forEach(row=>{
       const pos=positions.pointFor(row.dataset.cid);
-      row.querySelector(".ch-position").textContent=pos?pct(pos.fraction):"";
+      row.querySelector(".ch-position").textContent=pos?progressLabel(pos):"";
     });
   }
   function resume(item){
@@ -345,7 +371,7 @@ window.createReaderChrome = function (options) {
       const b=document.createElement("button"),label=document.createElement("b"),
         sub=document.createElement("span"),value=document.createElement("small");
       label.textContent=(i?"":"继续阅读 · ")+book.get(item.id).label;
-      sub.textContent=item.title||"引言";value.textContent=pct(item.fraction);
+      sub.textContent=item.title||"引言";value.textContent=progressLabel(item);
       b.append(label,value,sub);
       b.onclick=()=>resume(item);
       list.appendChild(b);

@@ -1538,10 +1538,10 @@
     },
   };
 
-  // Chapter 16: equivalent inputs under explicitly selected cache conditions.
+  // Chapter 16B: equivalent inputs under explicitly selected cache conditions.
   REGISTRY["engine-prefix-compare"] = {
     mount(root) {
-      root.innerHTML = cardShell("16 · 前缀复用", "同一段历史，从哪个位置继续算", "128K 文本 · 条件推演");
+      root.innerHTML = cardShell("16B · 前缀复用", "同一段历史，从哪个位置继续算", "128K 文本 · 条件推演");
       const body = root.querySelector(".w-body");
       const length = 131072;
       const prefix = 122880;
@@ -1604,7 +1604,7 @@
 
   REGISTRY["engine-step-budget"] = {
     mount(root) {
-      root.innerHTML = cardShell("16 · 调度", "一轮预算，先给谁用", "教学模型 · 每条生成 1 行");
+      root.innerHTML = cardShell("16B · 调度", "一轮预算，先给谁用", "教学模型 · 每条生成 1 行");
       const body = root.querySelector(".w-body");
       body.innerHTML = `
         <div class="w-ctrl-inline">
@@ -1671,53 +1671,7 @@
     },
   };
 
-  REGISTRY["reference-finder"] = {
-    mount(root) {
-      root.classList.add("perf");
-      root.innerHTML = cardShell("17 · 索引", "从文件名或职责找到源码", "仅在第 5 节内查找");
-      const body = root.querySelector(".w-body");
-      const rows = [...root.closest("article").querySelectorAll(".source-list tbody tr")];
-      const entries = rows.map(row=>{
-        const first = row.cells[0].querySelector("a");
-        return {first, row, text:row.textContent.toLowerCase(), repo:first.textContent.split("/")[0]};
-      });
-      body.innerHTML = `<div class="pf-controls">
-        <label>仓库<select aria-label="筛选仓库"><option value="">全部仓库</option></select></label>
-        <label>关键词<input type="search" placeholder="例如 benchmark 或窗口" /></label>
-      </div>
-      <div class="pf-caption" aria-live="polite"></div><div class="ref-results"></div>`;
-      const select=body.querySelector("select"), input=body.querySelector("input");
-      for (const repo of [...new Set(entries.map(e=>e.repo))].sort()) select.add(new Option(repo,repo));
-      const results=body.querySelector(".ref-results");
-      function render() {
-        const terms=input.value.trim().toLowerCase().split(/\s+/);
-        const matches=entries.filter(e=>(!select.value || select.value===e.repo) && terms.every(t=>e.text.includes(t)));
-        const shown=matches.slice(0,6);
-        body.querySelector(".pf-caption").textContent=`${matches.length} / ${entries.length} 条匹配` +
-          (matches.length>shown.length ? "，先列 6 条，可继续输入以缩小范围。" : matches.length ? "，文件名直达固定提交。" : "，试试只输入文件名。");
-        results.replaceChildren();
-        for (const {first,row} of shown) {
-          const item=document.createElement("div"), goto=document.createElement("button");
-          goto.type="button"; goto.textContent="定位条目"; goto.className="w-tab";
-          goto.onclick=()=>{
-            row.scrollIntoView({block:"center",behavior:"instant"});
-            row.tabIndex=-1;
-            row.focus({preventScroll:true});
-          };
-          const link=first.cloneNode(false);
-          link.textContent=first.textContent;
-          const info=document.createElement("span");
-          info.textContent=row.cells[2].textContent;
-          item.append(link,goto,info);
-          results.append(item);
-        }
-      }
-      select.onchange=input.oninput=render;
-      render();
-    },
-  };
-
-  for(const register of [window.createPartOneWidgets, window.createCedWidgets, window.createMhcWidgets, window.createDSparkWidgets]){
+  for(const register of [window.createDecoderWidgets, window.createSourceFinder, window.createPartOneWidgets, window.createCedWidgets, window.createMhcWidgets, window.createDSparkWidgets]){
     Object.assign(REGISTRY, register({cardShell, stats:sysStats, esc}));
   }
   Object.assign(REGISTRY, window.Handbook.widgets({cardShell, stats:sysStats, esc}));
@@ -1726,7 +1680,7 @@
 
   window.DEEPSEEK_WIDGETS = {
     names: Object.keys(REGISTRY),
-    mountAll(container) {
+    mountAll(container, services) {
       if (!container) return;
       container.querySelectorAll("[data-widget]").forEach((el) => {
         const name = (el.dataset.widget || "").trim();
@@ -1737,7 +1691,7 @@
         }
         el.innerHTML = "";
         try {
-          def.mount(el);
+          def.mount(el,services);
         } catch (err) {
           el.innerHTML = `<div class="w-readout" style="color:var(--danger)">组件渲染异常: ${esc(String(err))}</div>`;
         }

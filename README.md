@@ -19,7 +19,7 @@
 
 ## 使用阅读器
 
-- 侧栏的「目录」列出 38 篇，切换到「实验室」可进入 8 个实验。手机点左上角打开全书目录，点顶栏下方的「本章」打开小节目录。两侧箭头切到相邻章节。
+- 侧栏的「目录」列出 40 篇，切换到「实验室」可进入 8 个实验。手机点左上角打开全书目录，点顶栏下方的「本章」打开小节目录。两侧箭头切到相邻章节。
 - 正文跨章链接、页末翻页和本章目录都支持另开标签页。标题旁的 `#` 复制当前小节，章首「复制链接」复制整章入口。浏览器前进和后退按访问记录返回原位置。按 `Alt+Shift+←/→` 翻章，按 `/` 或 `Cmd/Ctrl+K` 搜索，用上下键和回车选择结果。
 - 每章保留一个阅读断点。再次打开书首页会自动续读，目录中选章可接着读。明确指定的章节或小节链接优先定位目标。点击已读计数或侧栏「阅读记录与续读设置」可跳转、关闭自动续读或清除断点。左上角书名返回总览。
 - 手机上的宽表默认按内容显示。对比表可换左右两列，长文字逐条读，故障条目可以展开。切换到「整表」可固定首列并横滑，打印时保留全部列。已选表格视图只在当前标签页保留。
@@ -57,7 +57,7 @@ node scripts/check_labs.cjs
 
 算术回归用 Node 直接核对 256 个开关组合和 108 组流水线参数。若要和上游 DualPipeV 的实际循环及 Python 参考逐项对照，另运行 `node scripts/check_lab_models.cjs /path/to/repos`，需 Python 3.12 和指定提交的 DualPipe 仓库。浏览器测试依赖 Chrome 与 playwright-core，可在命令末尾提供阅读器网址。
 
-## 全书目录（总览与因果骨架 + 五篇 30 章 + 六份附录，共 38 篇）
+## 全书目录（总览与因果骨架 + 五篇 32 章 + 六份附录，共 40 篇）
 
 ### 总览与因果骨架
 - [00 总览与技术地图](./textbook/00_总览与技术地图.md)（图 1 整体架构图 · 五层算子依赖总图 · 参数速查 · 15 图总目）
@@ -72,15 +72,16 @@ node scripts/check_labs.cjs
 - [05 DSpark 推测解码原理](./textbook/05_DSpark推测解码.md)（图 10 · 残差补采、Markov 条件概率与接受长度）
 - [05B DSpark 运行时与调度](./textbook/05B_DSpark运行时与调度.md)（两条请求的验证预算、回填、回退与确定性设置）
 
-### 第二篇 · 底层算子库源码（06–10）
+### 第二篇 · 底层算子库源码（06–10B）
 
-顺读可以从注意力输出追到专家计算。想追踪一次稀疏查询，可按 **10 → 06 → 07 → 08** 读，对照 Lab 5 的 S12–S14。第 09 章单独讲编译器如何处理一次搬运。
+顺读可以从注意力输出追到专家计算。想追踪一次稀疏查询，可按 **10B → 10 → 06 → 07 → 08** 读，对照 Lab 5 的 S12–S14。第 09 章单独讲编译器如何处理一次搬运。
 
 - [06 FlashMLA](./textbook/06_FlashMLA源码.md) · 两份缓存怎样共用一个分母？比较 Blackwell 与 Ascend 950 的执行流程。
 - [07 DeepGEMM](./textbook/07_DeepGEMM源码.md) · 为什么先求和再缩放会算错？跟踪一个点积、两份 scale 和专家间的数据依赖。
 - [08 DeepEP](./textbook/08_DeepEP源码.md) · 6 位专家分布在 5 张卡上，跨机需要发送几份数据？
 - [09 TileLang 与 TileKernels](./textbook/09_TileLang与TileKernels.md) · 从采样核的 `T.copy` 看输入宽度、数据搬运与编译选项。
 - [10 DeepSelect](./textbook/10_DeepSelect源码.md) · 手算 Top-3，从候选下标 13 追到 FlashMLA 的物理槽 197。
+- [10B 一次 Decoder Layer 的完整执行](./textbook/10B_Decoder层的完整执行.md) · 从 L20 全局写入、L24 候选重选、L25 复用到窗口、投影、专家与下一次残差合回。
 
 ### 第三篇：推理引擎、存储、硬件与分布式系统篇（11–14）
 - [11 DeepInfer 推理引擎](./textbook/11_DeepInfer推理引擎.md)（请求准入、跨步调度、输出提交与资源释放，含 19 个源码检查点）
@@ -93,8 +94,9 @@ node scripts/check_labs.cjs
 - [15 性能分析方法](./textbook/15_性能分析与Benchmark.md) · 定位 7 ms 停顿，检验计算和访存假设。
 - [15B 基准测试与复现](./textbook/15B_基准测试与复现.md) · 从 JSONL 回到 Pareto 坐标，再计算流式延迟与达标吞吐。
 - [15C 容量规划与部署优化](./textbook/15C_容量规划与部署优化.md) · 给定速度下限选工作点，核对整数卡组与有效并发。
-- [16 技术演进与横向比较](./textbook/16_技术演进与横向比较.md)（V1→V4.1 KV 演进 · DeepInfer / vLLM V1 / SGLang / TensorRT-LLM · [同一条 128K 请求如何恢复、入批与移交](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/#ch:16_技术演进与横向比较@sec-21)）
-- [17 源码索引与参考资料](./textbook/17_源码索引与参考资料.md)（21 仓库 Commit 总表 · 分类跳转索引 · 术语表 · 参考资料）
+- [16 模型架构演进](./textbook/16_技术演进与横向比较.md) · 在同一长度下核对 V1 到 V4.1 的历史记录、索引工作与查询行数。
+- [16B 推理引擎横向比较](./textbook/16B_推理引擎横向比较.md) · 固定一条 128K 请求，比较 DeepInfer、vLLM V1、SGLang 与 TensorRT-LLM 的恢复、调度、传输和提交。
+- [17 源码与证据中心](./textbook/17_源码索引与参考资料.md) · [按文件反查小节](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/#ch:17_源码索引与参考资料)，检索术语、数字和版本。旧版第 16 章的 57 个小节链接仍可使用。保存过小节编号的旧断点会恢复到对应的新小节开头。
 
 ### 第五篇 · 协议层、多模态与训练栈（18–19E）
 
@@ -123,7 +125,7 @@ deepseek_all/
 ├── README.md                  # 本总入口
 ├── CHANGELOG.md               # v1.0 → v5.0 版本迭代记录
 ├── open_reader.sh             # 一键启动本地交互式阅读门户（指向 docs/）
-├── textbook/                  # 正文与导读：00、00B、01..19E（含各分章）和六份附录（共 38 篇）
+├── textbook/                  # 正文与导读：00、00B、01..19E（含各分章）和六份附录（共 40 篇）
 ├── docs/                      # GitHub Pages 在线 & 本地离线双用阅读门户（含 .nojekyll 与 404.html）
 ├── scripts/                   # 站点构建器与校验脚本（无 repos/ 时自动回退 deepinfer_environ.json）
 ├── reports/                   # 各版本自动化审计报告（audit_v1.0..v5.0.md）
@@ -132,11 +134,15 @@ deepseek_all/
 
 ## 第二篇的本地检查
 
-更新正文后运行 `python3 scripts/build_site.py`。已安装 Chrome 和可供 Node 解析的 `playwright-core` 时，运行 `node scripts/check_part2.cjs` 检查离线页面、五章图表、交互算例与 Lab 5 跳转。也可以传入已启动的本地站点 URL。全书源码引用的检查见下方第四篇说明。
+更新正文后运行 `python3 scripts/build_site.py`。已安装 Chrome 和可供 Node 解析的 `playwright-core` 时，运行 `node scripts/check_part2.cjs` 检查离线页面、第二篇图表、交互算例与 Lab 5 跳转。也可以传入已启动的本地站点 URL。全书源码引用的检查见下方第四篇说明。
+
+`python3 -B scripts/check_decoder.py` 核对第 10B 章的数值与地址。用 `python3.12 -IB scripts/check_decoder.py /path/to/DeepInfer` 可从固定 Git 提交提取控制流，检查 L20–L39 的 6 条路径。设备算子用占位对象代替，不涉及模型质量和性能测量。
+
+`node scripts/check_study.cjs` 切换层号、阶段和专家路径，核对地址转换、等待时间、旧书签和第 17 章的反向链接。可在命令末尾指定在线阅读器网址。
 
 ## 第三篇的本地检查
 
-运行 `python3 scripts/build_site.py` 后，用 `node scripts/check_part3.cjs` 检查五章的导航、图、交互和 Lab 5 跳转。第 16 章的四引擎比较可用 `node scripts/check_engine_comparison.cjs` 回归。两者沿用第二篇的 Chrome 与 Playwright 环境。
+运行 `python3 scripts/build_site.py` 后，用 `node scripts/check_part3.cjs` 检查五章的导航、图、交互和 Lab 5 跳转。第 16B 章的四引擎比较可用 `node scripts/check_engine_comparison.cjs` 回归。两者沿用第二篇的 Chrome 与 Playwright 环境。
 
 第 12B 章另提供 `python3 scripts/check_3fs_rules.py /path/to/3FS`。它使用 C++20 编译器和 `sources/commits.json` 固定的 3FS 源码，检查目标状态转换、分片选取和版本计数。测试用模拟路由和响应，不需要启动集群。
 

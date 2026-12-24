@@ -105,6 +105,8 @@ async function check(browser,width){
   // A source index row occupies a different fraction of a screen on mobile.
   await p.goto(url(ids["17"]));await at(p,ids["17"]);
   const source=p.locator("table.source-list tbody tr").nth(128);
+  await source.evaluate(row=>row.closest("details").open=true);
+  await settled(p);
   await to(source,8);
   await p.reload();await at(p,ids["17"]);
   assert(Math.abs(await getTop(source)-8)<5,"row not restored");
@@ -120,8 +122,8 @@ async function check(browser,width){
   await p.press("#search-input","ArrowDown");
   assert(await p.locator(".search-hit.keyboard-hit").count());
   await p.press("#search-input","Enter");
-  await at(p,ids["16"]);
-  assert(await p.locator("#sec-34.sec-flash").count());
+  await at(p,ids["16B"]);
+  assert(await p.locator("#sec-13.sec-flash").count());
   // Save a partially read code block, including its fold state.
   await p.goto(url(ids["03"]));await at(p,ids["03"]);
   const code=p.locator(".code-card:has([data-toggle-fold])").first();

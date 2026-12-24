@@ -680,3 +680,6 @@ flowchart TB
 - [第 05B 章 DSpark 运行时](./05B_DSpark运行时与调度.md) — `dflash.py` 草稿采样对 `DeepSelect` 与 `fused_sample` 的调用。
 
 - [第 11 章 DeepInfer](./11_DeepInfer推理引擎.md) 接着看执行器如何安排这些调用。
+
+
+**把下标交给下一层。** [第 10B 章](./10B_Decoder层的完整执行.md)把同一行从 L20 追到 L24、L25。换一个页长后，逻辑位置 69 对应的物理槽也会变。

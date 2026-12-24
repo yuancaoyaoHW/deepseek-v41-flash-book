@@ -71,7 +71,7 @@ async function inspectAll(context) {
     chapters: window.DEEPSEEK_BOOK_DATA.chapters.map(c => c.id),
     labs: window.Labs.keys
   }));
-  assert.equal(chapters.length, 38);
+  assert.equal(chapters.length, 40);
   assert.equal(labs.length, 8);
   const ids = Object.fromEntries(chapters.map(id => [id.split("_")[0], id]));
   const anchors = new Map(), links = [];
@@ -140,22 +140,22 @@ async function deepLinks(context, ids) {
   const page = await context.newPage();
   await page.setViewportSize({width:390, height:844});
   await page.goto(base.href + chapter(ids["01"]));
-  await page.locator('article a[href$="@sec-21"]').click();
-  await atChapter(page, ids["16"], "sec-21");
-  assert.match(await page.innerText("#sec-21"), /128K/);
+  await page.locator('article a[href^="#ch:16B_"][href$="@sec-0"]').click();
+  await atChapter(page, ids["16B"], "sec-0");
+  assert.match(await page.innerText("#sec-0"), /128K/);
   await page.goBack();
   await atChapter(page, ids["01"]);
   await page.goForward();
-  await atChapter(page, ids["16"], "sec-21");
+  await atChapter(page, ids["16B"], "sec-0");
   await page.reload();
-  await atChapter(page, ids["16"], "sec-21");
+  await atChapter(page, ids["16B"], "sec-0");
   await page.goto(base.href + chapter(ids["00"]));
   await page.locator('article a[href$="@road-7"]').click();
   await atChapter(page, ids["附录"], "road-7");
   assert.match(await page.innerText("#road-7"), /训练与后训练/);
 
   for (const [source,old,dest,sec] of [
-    ["04",4,"04B","sec-12"],["05",2,"05B","sec-0"],["15",32,"附录B","sec-0"],
+    ["16",21,"16B","sec-0"],["16",34,"16B","sec-13"],["16",14,"16","evo-14"],["04",4,"04B","sec-12"],["05",2,"05B","sec-0"],["15",32,"附录B","sec-0"],
     ["18",11,"18C","sec-3"],["19",20,"19B","sec-6"],["附录",25,"附录E","sec-1"]
   ]) {
     await page.goto(base.href + chapter(ids[source], "sec-"+old));
