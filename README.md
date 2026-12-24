@@ -48,7 +48,7 @@
 
 ### 第四篇：性能、演进与全栈索引篇（15–17）
 - [15 性能分析与 Benchmark](./textbook/15_性能分析与Benchmark.md)（Roofline 建模 · 官方 Pareto 像素标定 · SM100 vs Ascend 950DT）
-- [16 技术演进与横向比较](./textbook/16_技术演进与横向比较.md)（V1→V4.1 437× KV 演进 · DeepInfer vs vLLM V1 / SGLang / TRT-LLM）
+- [16 技术演进与横向比较](./textbook/16_技术演进与横向比较.md)（V1→V4.1 KV 演进 · DeepInfer / vLLM V1 / SGLang / TensorRT-LLM · [同一条 128K 请求如何恢复、入批与移交](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/#ch:16_技术演进与横向比较@sec-21)）
 - [17 源码索引与参考资料](./textbook/17_源码索引与参考资料.md)（21 仓库 Commit 总表 · 分类跳转索引 · 术语表 · 参考资料）
 
 ### 第五篇：协议层、多模态与训练栈（18–19）

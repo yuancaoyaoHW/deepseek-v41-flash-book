@@ -233,12 +233,12 @@ CHAPTER_SYSTEM_META = {
     },
     "16_技术演进与横向比较": {
         "layerId": "L4",
-        "role": "V1→V4.1-Flash (-1214) 437× KV 演进与通用推理引擎 11 维对比",
-        "upstream": ["01_DeepSeek模型架构", "15_性能分析与Benchmark"],
+        "role": "从 KV 演进到四引擎的复用、准入、验证与跨池移交",
+        "upstream": ["01_DeepSeek模型架构", "11_DeepInfer推理引擎", "12_KVCache与存储系统", "14_分布式推理与通信", "15_性能分析与Benchmark"],
         "downstream": ["17_源码索引与参考资料"],
-        "causalChains": ["C1", "C6", "C10"],
-        "traceSteps": ["S6", "S13"],
-        "ripple": "混用代际规格或轻信未公开 V4.1-Pro 传闻会导致架构选型失真。",
+        "causalChains": ["C1", "C2", "C6", "C7", "C8", "C10"],
+        "traceSteps": ["S1", "S2", "S8", "S9", "S13", "S16"],
+        "ripple": "同一命中长度仍可能产生不同的重放行数。迁移时还要核对输出约定和两端的工作状态。",
     },
     "17_源码索引与参考资料": {
         "layerId": "L0",

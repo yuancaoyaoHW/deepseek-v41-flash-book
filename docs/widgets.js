@@ -1527,6 +1527,107 @@
     },
   };
 
+  // Chapter 16: equivalent inputs under explicitly selected cache conditions.
+  REGISTRY["engine-prefix-compare"] = {
+    mount(root) {
+      root.innerHTML = cardShell("16 · 前缀复用", "同一段历史，从哪个位置继续算", "128K 文本 · 条件推演");
+      const body = root.querySelector(".w-body");
+      const length = 131072;
+      const prefix = 122880;
+      const cases = [
+        ["di", "DeepInfer", [
+          ["生产问答 · 窗口命中", 0, "全局历史和窗口都可用，从命中端点继续。"],
+          ["生产问答 · 窗口缺失", 128, "从命中端点退一块，补窗口。旧的全局 KV 保持不变。"],
+        ]],
+        ["vl", "vLLM V1", [
+          ["只恢复全局组", 128, "已开启有界重放，加载结果缺少窗口组。调度器回退 128 行。"],
+          ["加载时带回全部窗口组", 0, "连接器确认所有重放组已恢复。这是带窗口加载的条件对照。"],
+        ]],
+        ["sg", "SGLang", [
+          ["新请求槽 · 开启重放", 128, "新请求槽没有自己的工作窗口。重放计入计算预算。"],
+          ["撤回后重新入场", 128, "旧窗口需要重建，前缀仍能命中。"],
+          ["后续块 · 已保有窗口", 0, "此时 120K 是同一请求的已处理部分。延续时无需再补窗口。"],
+        ]],
+        ["trt", "TensorRT-LLM", [
+          ["没有公共恢复点", 140, "显式开启块复用，块长 128，允许编码器重放，恢复窗口为 140。"],
+          ["公共恢复点早 64 行", 64, "各组可用区间的交集止于 122,816。只重放交点之后的 64 行。"],
+          ["端点处有完整检查点", 0, "所有组都能在 122,880 恢复，且新后缀足以提供解码器所需的行。"],
+          ["改取全量上下文 logits", null, "内置 CSA2 的私有 Decoder 窗口路径下，这次需要完整输出，不能跳过旧历史。任务条件已改变。"],
+        ]],
+      ];
+      body.innerHTML = `
+        <div>已知 120K 历史，新增 8,192 个位置。分别切换各行条件，比较编码器执行行数。下列分支并非四家的统一默认配置。</div>
+        <div class="e16-cases">${cases.map(([key, label, variants]) => `
+          <div class="e16-case">
+            <label>${label}<select id="w16-${key}" aria-label="${label} 恢复条件">
+              ${variants.map(([name], i) => `<option value="${i}">${name}</option>`).join("")}
+            </select></label>
+            <div class="e16-values" id="w16-${key}-out" aria-live="polite"></div>
+            <div class="e16-small" id="w16-${key}-why"></div>
+          </div>`).join("")}</div>
+        <div class="w-ctrl-inline"><button class="w-tab" type="button" id="w16-no-window">对比窗口缺失</button>
+          <button type="button" class="w-tab" id="w16-start">恢复初始条件</button></div>
+        <div class="e16-small">只算位置数。硬件、数据所在层级、是否分块和排队时间各不相同，行数不能直接换算成延迟。</div>`;
+      const selects = cases.map(([id,, variants]) => {
+        const select = body.querySelector("#w16-" + id);
+        const draw = () => {
+          const [, extra, note] = variants[select.selectedIndex];
+          const start = extra === null ? 0 : prefix - extra;
+          const result = [["起点",sysNumber(start)],["重放旧行",extra === null ? "全量计算" : sysNumber(extra)],["执行行数",sysNumber(length-start)]];
+          body.querySelector("#w16-" + id + "-out").innerHTML = result.map(([name, value]) =>
+            `<span>${name}<b>${value}</b></span>`).join("");
+          body.querySelector("#w16-" + id + "-why").textContent = note;
+        };
+        select.onchange = draw;
+        draw();
+        return {select, draw};
+      });
+      for (const button of body.querySelectorAll("button")) {
+        button.onclick = () => selects.forEach(({select, draw}, i) => {
+          select.selectedIndex = i === 0 && button.id === "w16-no-window" ? 1 : 0;
+          draw();
+        });
+      }
+    },
+  };
+
+  REGISTRY["engine-step-budget"] = {
+    mount(root) {
+      root.innerHTML = cardShell("16 · 调度", "一轮预算，先给谁用", "教学模型 · 每条生成 1 行");
+      const body = root.querySelector(".w-body");
+      body.innerHTML = `
+        <div class="w-ctrl-inline">
+          <label>每轮预算 <select id="w16-total"><option>512</option><option selected>1024</option><option>2048</option><option>4096</option></select> 行</label>
+          <label>正在生成 <select id="w16-running"><option>0</option><option selected>64</option><option>128</option><option>256</option></select> 条</label>
+          <label class="w-chk"><input id="w16-replay" type="checkbox">首轮需补 128 行窗口</label>
+        </div>
+        <div class="e16-small">蓝色为原有请求的生成，黄色为补窗口，绿色为 A 的新增位置。每行使用相同的总预算。</div>
+        <div id="w16-bands"></div>
+        <div id="w16-budget-info" class="w-readout" aria-live="polite"></div>`;
+      function draw() {
+        const budget = Number(body.querySelector("#w16-total").value);
+        const running = Number(body.querySelector("#w16-running").value);
+        const replay = body.querySelector("#w16-replay").checked ? 128 : 0;
+        const mixed = budget - running - replay;
+        const scenarios = [
+          ["整轮做 Prefill",0,replay,budget-replay],
+          ["先留 Decode，再混批",running,replay,mixed],
+          ["本轮只做 Decode",running,0,0],
+        ];
+        body.querySelector("#w16-bands").innerHTML = scenarios.map(([label,decode,rebuild,fresh]) => `
+          <div class="e16-band"><b>${label}</b>
+            <div class="e16-meter" aria-hidden="true">${[decode,rebuild,fresh].map(x=>`<i style="width:${x/budget*100}%"></i>`).join("")}</div>
+            <div class="e16-small">生成 ${decode}　补算 ${rebuild}　新增 <strong>${sysNumber(fresh)}</strong></div>
+          </div>`).join("");
+        const rounds = Math.ceil((8192 + replay)/(budget - running));
+        body.querySelector("#w16-budget-info").innerHTML = `混批首轮，A 推进 <b>${sysNumber(mixed)}</b> 个新位置，余 <b>${sysNumber(8192-mixed)}</b>。
+          假设旧请求数量固定、后面不再重放、没有其他限制，需要 <b>${rounds} 轮</b> 才读完 A。只做 Decode 时，未用预算也不能给 A。`;
+      }
+      body.addEventListener("change", draw);
+      draw();
+    },
+  };
+
   // 12. Ch 16: V1 -> V4.1-Flash 437.21× Global KV Compression Builder
   // =========================================================================
   REGISTRY["kv-evolution"] = {
