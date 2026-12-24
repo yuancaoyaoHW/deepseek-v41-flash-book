@@ -26,7 +26,7 @@
 
   let readSet = new Set(JSON.parse(localStorage.getItem(STORAGE_READ) || "[]"));
   let activeView = { type: "chapter", id: DATA.chapters[0]?.id };
-  let activeEv = new Set(["A", "B", "C", "D", "U"]);
+  const activeEv = new Set(Object.keys(DATA.evidenceRules));
   let dimUnmatchedEv = false;
   let minimapCollapsed = localStorage.getItem(STORAGE_MINIMAP) === "1";
   let sectionIndexCache = null;
@@ -610,8 +610,10 @@
       }
       const layout = lang.match(/^layout:([a-z0-9-]+)$/)?.[1];
       const isAsciiBox =
-        (layout || !lang || lang === "text" || lang === "txt" || lang === "ascii" || lang === "plaintext") &&
-        (/[┌└│├┼═╔╚║╠]/.test(text) || /\+-{3,}\+/.test(text));
+        Boolean(layout) || (
+          (!lang || ["text","txt","ascii","plaintext"].includes(lang)) &&
+          (/[┌└│├┼═╔╚║╠]/.test(text) || /\+-{3,}\+/.test(text))
+        );
       const lineCount = text.split("\n").length;
       const rawEncoded = encodeURIComponent(text);
       if (isAsciiBox) {
@@ -759,53 +761,44 @@
       }
     });
 
-    // Decorate [A]/[B]/[C]/[D]/[U] evidence tags (both inline `<code>[A]</code>` and plain text nodes, skipping `<pre>`)
-    container.querySelectorAll("code").forEach((codeEl) => {
-      if (codeEl.closest("pre, .katex, .mermaid-card")) return;
-      const t = codeEl.textContent.trim();
-      const m = t.match(/^\[([ABCDU])\]$/);
-      if (m) {
-        const sp = document.createElement("span");
-        sp.className = `ev-badge ev-${m[1]}`;
-        sp.textContent = t;
-        sp.dataset.ev = m[1];
-        codeEl.replaceWith(sp);
+    // Count exactly the badges readers can filter, including adjacent inline codes.
+    const matcher=/\[([ABCDU])\]/g;
+    const counts=Object.fromEntries(Object.keys(DATA.evidenceRules).map(k=>[k,0]));
+    const decorate=node=>{
+      const raw=node.textContent, fragment=document.createDocumentFragment();
+      let end=0;
+      for(const match of raw.matchAll(matcher)){
+        const k=match[1], badge=document.createElement("span");
+        fragment.append(raw.slice(end,match.index));
+        badge.className="ev-badge ev-"+k;
+        badge.dataset.ev=k;
+        badge.title=DATA.evidenceRules[k][1];
+        badge.textContent=match[0];
+        counts[k]++;
+        fragment.append(badge);
+        end=match.index+match[0].length;
       }
-    });
-    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        const p = node.parentElement;
-        if (!p || p.closest("pre, code, .katex, .mermaid-card, .ev-badge")) return NodeFilter.FILTER_REJECT;
-        return /\[[ABCDU]\]/.test(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
-      },
-    });
-    const textNodes = [];
-    let cur;
-    while ((cur = walker.nextNode())) textNodes.push(cur);
-    textNodes.forEach((tn) => {
-      const frag = document.createDocumentFragment();
-      const parts = tn.nodeValue.split(/(\[[ABCDU]\])/g);
-      parts.forEach((part) => {
-        const m = part.match(/^\[([ABCDU])\]$/);
-        if (m) {
-          const sp = document.createElement("span");
-          sp.className = `ev-badge ev-${m[1]}`;
-          sp.textContent = part;
-          sp.dataset.ev = m[1];
-          frag.appendChild(sp);
-        } else if (part) {
-          frag.appendChild(document.createTextNode(part));
-        }
-      });
-      tn.parentNode.replaceChild(frag, tn);
-    });
-
-    // Tag paragraphs/list items with evidence classes for dimming filter
-    container.querySelectorAll("p, li").forEach((el) => {
-      const found = new Set();
-      el.querySelectorAll(".ev-badge").forEach((b) => found.add(b.dataset.ev));
-      el.dataset.evs = Array.from(found).join(",");
-    });
+      if(end){fragment.append(raw.slice(end));node.replaceWith(fragment);}
+    };
+    for(const code of container.querySelectorAll("code")){
+      if(!code.closest("pre,.katex,.mermaid-card,.ascii-box")&&/^(?:\[[ABCDU]\][\s/、·]*)+$/.test(code.textContent))decorate(code);
+    }
+    const walker=document.createTreeWalker(container,NodeFilter.SHOW_TEXT);
+    const candidates=[];
+    while(walker.nextNode()){
+      const node=walker.currentNode;
+      if(!node.parentElement.closest("pre,code,.katex,.mermaid-card,.ascii-box,.ev-badge,svg")&&/\[[ABCDU]\]/.test(node.nodeValue))candidates.push(node);
+    }
+    candidates.forEach(decorate);
+    $("#chapter-evidence").textContent=Object.entries(counts).map(([k,n])=>k+":"+n).join(" ");
+    const targets=new Map();
+    for(const badge of container.querySelectorAll(".ev-badge")){
+      const el=badge.closest("p,li,tr,h2,h3,h4,summary");
+      if(!el)continue;
+      if(!targets.has(el))targets.set(el,new Set());
+      targets.get(el).add(badge.dataset.ev);
+    }
+    for(const [el,keys] of targets)el.dataset.evs=[...keys].join(",");
     applyEvidenceFilter();
 
     // Decorate matching glossary inline <code> tokens for click popover
@@ -993,7 +986,7 @@
     body.querySelectorAll(".ev-badge").forEach((b) => {
       b.style.opacity = activeEv.has(b.dataset.ev) ? "1" : "0.2";
     });
-    body.querySelectorAll("p, li").forEach((el) => {
+    body.querySelectorAll("[data-evs]").forEach((el) => {
       const evs = el.dataset.evs ? el.dataset.evs.split(",").filter(Boolean) : [];
       if (evs.length === 0) {
         el.classList.remove("ev-unmatched");
@@ -1195,7 +1188,6 @@
     renderSystemMinimap(ch);
 
     // Meta bar
-    const ev = ch.evidence;
     const isRead = readSet.has(cid);
     const ghChapterUrl = `${REPO_URL}/blob/main/textbook/${encodeURIComponent(ch.filename)}`;
     $("#chapter-meta").innerHTML = `
@@ -1203,7 +1195,7 @@
       <span class="meta-pill">${ch.lines} 行 · ${ch.kb} KB</span>
       <span class="meta-pill">Mermaid: ${ch.mermaidCount}</span>
       <span class="meta-pill">永久链接: ${ch.linkCount}</span>
-      <span class="meta-pill">A:${ev.A} B:${ev.B} C:${ev.C} D:${ev.D} U:${ev.U}</span>
+      <span class="meta-pill" id="chapter-evidence" title="正文和表格的可筛选标记，含同处的多个来源"></span>
       <span class="meta-actions">
         <a class="meta-gh-link" href="${escapeHtml(ghChapterUrl)}" target="_blank" rel="noopener noreferrer">在 GitHub 查看本章节 ↗</a>
         <button type="button" id="btn-mark-read" class="mark-read-btn${isRead ? " is-read" : ""}">${isRead ? "已读 ✓" : "标记本章已读"}</button>
@@ -1709,6 +1701,14 @@
       d:"19D_异步后训练与多教师OPD", e:"19E_训推一致性与数值验收"
     }}]
   ]);
+  // The original chapter IDs remain public. New section IDs use model-N.
+  for(const [number,items] of Object.entries(DATA.modelBookmarks)){
+    const idFor=n=>DATA.chapters.find(c=>c.id.split("_")[0]===n).id;
+    splitSections.set(idFor(number),{prefix:"model-",modelTargets:items.map(item=>{
+      const [n,section]=item.split(":");
+      return {chapter:idFor(n),section:Number(section)};
+    })});
+  }
   const headingId = (cid, i) => (splitSections.get(cid)?.prefix || "sec-") + i;
 
   function handleRouteFromHash() {
@@ -1723,7 +1723,10 @@
       const secId = atIdx >= 0 ? raw.slice(atIdx + 1) : null;
       const split = splitSections.get(cid);
       if (split && /^sec-\d+$/.test(secId)) {
-        const target = split.sections[Number(secId.slice(4))];
+        const index=Number(secId.slice(4));
+        const mapped=split.modelTargets?.[index];
+        if(mapped)return navigateToChapter(mapped.chapter,false,headingId(mapped.chapter,mapped.section));
+        const target = split.sections?.[index];
         if (target) {
           const dest = split.destinations[target[0]];
           return navigateToChapter(dest, false, headingId(dest, target.slice(1)));
@@ -1783,6 +1786,9 @@
     $("#brand-home").addEventListener("click", () => navigateToChapter(DATA.chapters[0].id));
     $$(".nav-lab-btn").forEach((b) => b.addEventListener("click", () => openLab(b.dataset.lab)));
 
+    // Render the same legend used by the chapter statistics and filters.
+    $("#ev-filters").innerHTML=Object.entries(DATA.evidenceRules).map(([k,[name,meaning]])=>
+      `<button class="ev-chip ev-${k} active" data-ev="${k}" title="${escapeHtml(meaning)}" aria-label="${k} ${escapeHtml(name)}" aria-pressed="true">${escapeHtml(name)}</button>`).join("");
     // Evidence chips
     $$(".ev-chip").forEach((c) => {
       c.addEventListener("click", () => {

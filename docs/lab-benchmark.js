@@ -66,7 +66,33 @@
     return {first,itl,tpot,endToEnd,tokens:tokens*1000/ms,good:good*1000/ms,goodTokens:goodTokens*1000/ms,
       success:first.length,timeouts,errors:rows.length-first.length-timeouts,n:rows.length};
   }
-  window.LabModel.benchmark={parse,sweep,serve};
+  // Only a scalar, reproducible subset crosses labs. Never turn a measured point
+  // into a baseline for a different EP group or attach the source JSON to a URL.
+  function measurement(row,value){
+    const {sizes,valid}=window.LabModel;
+    if(!value.step||!valid("observedMs",value.step)||row.mtp_varlen!==false||row.cp!==1||row.nextn!==3||
+       row.context_length!==131072||!valid("b",row.decode_num_requests)||
+       !sizes.includes(row.ep_size)||(row.dp_size!=null&&row.dp_size!==row.ep_size))return null;
+    const patch={ctx:row.context_length,b:row.decode_num_requests,cp:1,dp:row.ep_size,ep:row.ep_size,
+      nextn:3,variable:false,observedMs:value.step,measure:0,compareMs:0};
+    if(row.cached_tokens!=null||row.non_cached_tokens!=null){
+      const cached=row.cached_tokens??row.context_length-row.non_cached_tokens;
+      if(!Number.isSafeInteger(cached)||cached<0||cached>row.context_length||
+          (row.non_cached_tokens!=null&&cached+row.non_cached_tokens!==row.context_length))return null;
+      patch.hit=cached*100/row.context_length;
+      patch.scene=cached?"hit":"cold";
+    }
+    if(row.num_extra_experts!=null){
+      if(!valid("redundant",row.num_extra_experts))return null;
+      patch.redundant=row.num_extra_experts;
+    }
+    return patch;
+  }
+  const runKeys=["model_name","context_length","ep_size","dp_size","cp","nextn","mtp_varlen","decode_num_requests",
+    "prefill_batch_size","num_extra_experts","dflash_num_extra_experts","yoco_clip","non_cached_tokens","cached_tokens",
+    "prefill_num_requests","prompt_mode","profile","sampler_force_topk","num_nodes","device","dtype","backend","model_revision"];
+  const different=(a,b)=>runKeys.filter(k=>a[k]!==b[k]);
+  window.LabModel.benchmark={parse,sweep,serve,measurement,different};
   function measurements(ctx){
     const {root,card,message,grid,buttons,download,src,chapter,tiles,hop}=ctx;
     const box=document.createElement("div");
@@ -133,23 +159,25 @@
           const lines=[["P 步时 ms","pStep"],["P 位置/s/卡","prefill"],["D 步时 ms","step"],["满接受 tok/s/卡","full"],["当前假设 tok/s/卡","decode"],["每用户 tok/s","user"]];
           html=grid(["固定窗口",...labels],lines.filter(([,k])=>report.some(r=>r[k]!=null)).map(([label,k])=>[label,...report.map(r=>r[k]==null?"—":num(r[k]))]));
           if(inputs.length===2){
-            const keys=["model_name","context_length","ep_size","cp","nextn","mtp_varlen","decode_num_requests","prefill_batch_size","num_extra_experts","yoco_clip"];
-            const mismatch=keys.filter(k=>inputs[0].row[k]!==inputs[1].row[k]);
-            const absent=["model_name","context_length","ep_size"].filter(k=>first.row[k]==null);
+            const mismatch=different(inputs[0].row,inputs[1].row);
+            const absent=["model_name","context_length","ep_size"].filter(k=>first.row[k]==null||first.row[k]==="");
+            if(report.every(r=>r.prefill)){
+              if(first.row.cached_tokens==null&&first.row.non_cached_tokens==null)absent.push("命中或新增长度");
+              if(first.row.prefill_batch_size==null)absent.push("prefill_batch_size");
+            }
             const k=report.every(r=>r.decode)?"decode":report.every(r=>r.prefill)?"prefill":null;
             html+=message(!k?"两个窗口没有可比指标。":mismatch.length?"条件不同，不能直接归因 · "+mismatch.join("、"):
               absent.length?"缺少运行身份，暂不报倍率 · "+absent.join("、"):
               `B / A 的${k==="decode"?"有效解码":"预填充"}速率为 ${num(report[1][k]/report[0][k],3)}×。仍须复核设备、路由与实际精度。`,mismatch.length||absent.length?"warn":"");
           }
-          html+=`<div class="lx-actions">${inputs.map(({row,value},i)=>value.step&&row.cp===1&&row.nextn===3&&row.context_length===131072&&row.decode_num_requests<=4096?
+          html+=`<div class="lx-actions">${inputs.map(({row,value},i)=>measurement(row,value)?
             `<button data-use-point="${i}">把 ${labels[i]} 带入 Roofline</button>`:"").join("")}</div>`+
-            `<small>不从文件名猜设备，使用当前平台。只允许 CP1、128K、固定 3 个草稿的测点套用本章工作量假设。${hop("whatif","检验步时假设")}</small>`;
+            `<small>只带入 CP1、128K、固定 3 个草稿、已知且支持的 EP=DP 测点。保留并行组及已知的命中长度、冗余数。设备、ENP 和互联域需手工核实。导入步时不自动参与 Lab 6 的倍率计算。${hop("whatif","检验步时假设")}</small>`;
           summary={mode:"sweep",acceptance:+a.value,selected:inputs.map(i=>i.index),results:report};
         }
         output.innerHTML=html;
         buttons(output,"data-use-point",i=>{
-          const x=inputs[i];ctx.commit({ctx:x.row.context_length,b:x.row.decode_num_requests,cp:1,nextn:3,variable:false,measure:x.value.step});
-          root.dispatchEvent(new CustomEvent("lab-point",{detail:x.row.decode_num_requests}));
+          root.dispatchEvent(new CustomEvent("lab-point",{detail:inputs[i]}));
         });
         $("[data-report]").disabled=false;
       }catch(e){output.innerHTML=message(e.message,"error");}
@@ -187,7 +215,7 @@
     roof.after(measured);
     const map={"rf-hw":"hw","rf-min":"planFloor","rf-io":"planIO","rf-hit":"hit","rf-target":"planRate","rf-util":"planUtil","rf-bd":"planBatch","rf-max":"planCeiling"};
     const apply=(k,v)=>{const el=f(k);el.value=v;el.dispatchEvent(new Event("input",{bubbles:true}));};
-    let fromLog=ctx.s.measure>0;
+    let fromLog=ctx.s.observedMs>0;
     function linkRoof(b){
       const s=ctx.s;
       if(![...f("roof-batch").options].some(o=>+o.value===b))f("roof-batch").add(new Option(String(b),String(b)));
@@ -198,7 +226,7 @@
     function showMeasured(){
       const s=ctx.s,b=+f("roof-batch").value;
       measured.innerHTML=message(`第 15 章的敏感性模型固定 128K、每请求 4 个验证位置。仅计算选定子集，换参照精度不改布局。当前 Roofline 并发 ${b}。`+
-        (fromLog&&s.measure?`导入步时 ${num(s.measure,3)} ms。理想下界与实测之差不能直接认定为通信开销。`:""));
+        (fromLog&&s.observedMs?`导入 DP${s.dp} / EP${s.ep} 步时 ${num(s.observedMs,3)} ms。理想下界与实测之差不能直接认定为通信开销。`:""));
     }
     function sync(adopt){
       const patch={};
@@ -211,7 +239,7 @@
       const d=machine.decode.filter(r=>(!patch.planBatch||r[0]===patch.planBatch)&&r[1]>=patch.planFloor).sort((a,b)=>b[2]-a[2])[0];
       const p=machine.prefill.find(r=>!patch.planCeiling||r[1]<=patch.planCeiling);
       if(!d||!p){ctx.commit(patch);if(adopt)linkRoof(ctx.s.b);report.innerHTML=message("当前没有满足筛选的测点。下方只保留独立理论参照。","warn");return;}
-      if(adopt)patch.b=d[0];
+      if(adopt){patch.b=d[0];patch.observedMs=0;}
       if(adopt&&patch.planFloor<=400&&patch.planFloor%5===0&&+f("floor").value!==patch.planFloor)
         apply("floor",patch.planFloor);
       ctx.commit(patch);
@@ -225,14 +253,15 @@
         message((over?"测点显存超过预算。":"测点显存暂未超过预算。")+(low?"业务并发不能填满此点，取整卡数须复测。":"继续检查真实等待与尾部。")+
           (diff.length?"曲线固定 128K、nextn=3、75% 接受率和 EP64，与当前部分实验参数不同。":"图上读数不能代替真实负载。"),over?"error":low?"warn":"")+
         `<div class="lx-actions"><button data-adopt-point>用测点配置检查显存 →</button>${hop("whatif","保留当前设置做对照")}</div>`,"D 池 · 参考曲线");
-      report.querySelector("[data-adopt-point]").onclick=()=>{ctx.commit(point);ctx.go("kvcalc");};
+      report.querySelector("[data-adopt-point]").onclick=()=>{ctx.commit({...point,observedMs:0,measure:0,compareMs:0});ctx.go("kvcalc");};
       if(adopt){fromLog=false;linkRoof(d[0]);}
     }
     for(const [k,v] of Object.entries(map))f(k).value=ctx.s[v];
     apply("rf-min",ctx.s.planFloor);
     apply("floor",Math.min(400,Math.round(ctx.s.planFloor/5)*5));
     sync(false);linkRoof(ctx.s.b);
-    plan.addEventListener("input",()=>sync(true));
+    let syncingImport=false;
+    plan.addEventListener("input",()=>sync(!syncingImport));
     plan.addEventListener("click",e=>{if(e.target.closest("[data-plan]"))sync(true);});
     f("floor").addEventListener("input",e=>{
       if(!e.isTrusted)return;
@@ -251,7 +280,17 @@
     const jump=()=>roof.scrollIntoView({block:"start",behavior:"instant"});
     root.querySelector('[data-scroll="meas"]').onclick=()=>root.querySelector(".bench-data").scrollIntoView({block:"start"});
     root.querySelector('[data-scroll="roof"]').onclick=jump;
-    const track=e=>{fromLog=true;linkRoof(e.detail);jump();};
+    const track=e=>{
+      // Re-run the independent curve planner after importing a workload.
+      const patch=measurement(e.detail.row,e.detail.value);
+      ctx.commit(patch);
+      f("rf-hit").value=ctx.s.hit;
+      syncingImport=true;
+      try{apply("rf-hit",ctx.s.hit);}finally{syncingImport=false;}
+      fromLog=true;
+      linkRoof(ctx.s.b);
+      jump();
+    };
     root.addEventListener("lab-point",track);
     return ()=>root.removeEventListener("lab-point",track);
   };

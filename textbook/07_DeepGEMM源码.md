@@ -682,7 +682,7 @@ JIT Launchers: csrc/jit_kernels/impls/{sm100_fp8_fp4_gemm_1d1d,sm90_fp8_gemm_1d2
 - [第 01 章 DeepSeek 模型架构](./01_DeepSeek模型架构.md) —— V4.1-Flash 全局形状与精度总览。
 - [第 02 章 CED 与 Attention](./02_CED与Attention.md) —— Lightning Indexer 与 `fp8_fp4_mqa_logits` 调用场景。
 - [第 03 章 MoE 与专家路由](./03_MoE与专家路由.md) —— `sqrtsoftplus` + `noaux_tc`、MXFP4 专家与 Mega-MoE/Unfused 双路径。
-- [第 04 章 Engram 与 mHC](./04_Engram与mHC.md) —— Hyper-Connections 数学与 `sm100_mega_mhc_inference` 对应层。
-- [第 05 章 DSpark 推测解码](./05_DSpark推测解码.md) —— 小 Batch Decode 验证阶段对 Swap-AB 与 Mega-MoE 延迟的要求。
+- [第 04B 章](./04B_mHC与Mega-mHC.md) —— Hyper-Connections 数学与 `sm100_mega_mhc_inference` 对应层。
+- [第 05B 章 DSpark 运行时](./05B_DSpark运行时与调度.md) —— 小 Batch Decode 验证阶段对 Swap-AB 与 Mega-MoE 延迟的要求。
 
 - 继续读 [第 08 章 DeepEP](./08_DeepEP源码.md)，追踪多机上同一个 token 的收发。跨平台性能见[第 15 章](./15_性能分析与Benchmark.md)。

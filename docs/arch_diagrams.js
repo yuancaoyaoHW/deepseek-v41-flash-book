@@ -376,7 +376,7 @@
 
       // MIDDLE: 384 Routed Experts MXFP4
       s += box(158, 240, 608, 96, { fill: "var(--bg-panel)", stroke: "var(--ev-b)", sw: 1.5, rx: 9 });
-      s += txt(174, 260, "② 384×MXFP4 路由专家（4.25b · 268.95 GiB · EP64 4.20 GiB/卡）", { size: 10.2, weight: 700, fill: "var(--ev-b)" });
+      s += txt(174, 260, "② 384×MXFP4 路由专家（4.25b · 268.95 GiB · EP64 无冗余 4.20 GiB/卡）", { size: 10.2, weight: 700, fill: "var(--ev-b)" });
 
       s += box(174, 272, 134, 52, { fill: "var(--ev-d-bg)", stroke: "var(--ev-d)", sw: 1.3 });
       s += txt(241, 293, "EP Dispatch", { size: 10.6, weight: 700, anchor: "middle", fill: "var(--ev-d)" });
@@ -422,7 +422,7 @@
     } else {
       // Tab 2: EP64 Overlap & Prefill vs Decode Bottleneck
       s += txt(24, 30, "图 3 · MoE 硬件执行视图：Unfused 重叠 vs Mega-MoE 单核 · Prefill vs Decode 瓶颈翻转", { size: 13.5, weight: 700 });
-      s += txt(24, 49, "同一套 384 MXFP4 专家权重，在大 batch Prefill 与 EP64 Decode 下呈现截然不同的 Arithmetic Intensity 瓶颈", { size: 11, fill: "var(--text-muted)" });
+      s += txt(24, 49, "同一套 384 MXFP4 专家权重，在大 batch Prefill 与 EP64 Decode 下可有不同的算术强度，瓶颈需另行测量", { size: 11, fill: "var(--text-muted)" });
 
       // Top panel: Dual-lane execution timeline
       s += box(24, 68, 872, 178, { fill: "var(--bg-panel)", stroke: "var(--border)", rx: 9 });
@@ -440,41 +440,41 @@
       s += txt(42, 160, "并行 Compute 流", { size: 10, fill: "var(--ev-a)" });
       s += box(510, 142, 152, 26, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", rx: 5 });
       s += txt(586, 159, "Shared Expert (FP8)", { size: 10, weight: 700, anchor: "middle", fill: "var(--ev-a)" });
-      s += txt(674, 159, "← limit_num_sms 预留 SM，零暴露延迟", { size: 9.8, fill: "var(--ev-a)" });
+      s += txt(674, 159, "← 限制 SM 用量，争取覆盖共享计算", { size: 9.8, fill: "var(--ev-a)" });
 
       // Lane 2: Mega-MoE
       s += txt(42, 210, "Mega-MoE 单持久核", { size: 10.6, weight: 700, fill: "var(--accent)" });
       s += box(150, 190, 412, 34, { fill: "var(--accent-bg)", stroke: "var(--accent)", sw: 1.8, rx: 6 });
-      s += txt(356, 211, "sm100_fp8_fp4_mega_moe_inference_impl（全阶段融合，零 HBM 中间落盘）", { size: 10.2, weight: 700, anchor: "middle", fill: "var(--accent)" });
+      s += txt(356, 211, "sm100_fp8_fp4_mega_moe_inference_impl（单核协作，保留中间缓冲）", { size: 10.2, weight: 700, anchor: "middle", fill: "var(--accent)" });
       s += box(568, 190, 122, 34, { fill: `url(#${id}-hatch)`, stroke: "var(--ok)", dash: "4 3", rx: 6 });
-      s += txt(629, 211, "省去 Kernel 启动/访存", { size: 9.6, anchor: "middle", fill: "var(--ok)" });
+      s += txt(629, 211, "减少独立核启动", { size: 9.6, anchor: "middle", fill: "var(--ok)" });
 
       // Bottom left: Prefill
       s += box(24, 262, 424, 184, { fill: "var(--bg-panel)", stroke: "var(--ev-b)", sw: 1.4, rx: 9 });
       s += txt(42, 286, "B. Prefill 阶段（EP4DP4 · 大 Batch）", { size: 12, weight: 700, fill: "var(--ev-b)" });
       s += pill(326, 270, 106, 20, "算力受限", { fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", color: "var(--ev-b)", mono: false });
       s += txt(42, 314, "• 单专家命中数十~数百 Token → 算术强度（AI）高", { size: 10.8 });
-      s += txt(42, 336, "• Two-Batch Overlap (TBO) 把通信完全藏在 GEMM 下", { size: 10.8 });
+      s += txt(42, 336, "• 两个微批交错，观察最晚到达和实际重叠", { size: 10.8 });
       s += txt(42, 358, "• 通信量占比低，核心优化目标是 Tensor Core 满载", { size: 10.8 });
       // AI bar
       s += txt(42, 392, "MXFP4 权重读取摊薄", { size: 10, fill: "var(--text-muted)" });
       s += box(42, 400, 384, 16, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 4 });
       s += box(42, 400, 312, 16, { fill: "var(--ev-b)", stroke: "none", rx: 4 });
-      s += txt(42, 434, "SM100 EP4DP4 实测：~79,248 tok/s/GPU [B]", { size: 10.2, mono: true, fill: "var(--ev-b)", weight: 700 });
+      s += txt(42, 434, "SM100 EP4DP4 图读数约 79,248 位置/s/卡 [B][D]", { size: 10.2, mono: true, fill: "var(--ev-b)", weight: 700 });
 
       // Bottom right: Decode
       s += box(472, 262, 424, 184, { fill: "var(--bg-panel)", stroke: "var(--ev-a)", sw: 1.4, rx: 9 });
       s += txt(490, 286, "C. Decode 阶段（EP64DP64 · B_d = 64）", { size: 12, weight: 700, fill: "var(--ev-a)" });
-      s += pill(756, 270, 124, 20, "带宽 + 延迟受限", { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", color: "var(--ev-a)", mono: false });
-      s += txt(490, 314, "• 均匀路由下每张卡 6 个专家，平均每专家仅 ~6.4 token", { size: 10.8 });
-      s += txt(490, 336, "• 必须从 HBM 读完整专家权重：MXFP4 比 FP8 省 50% 带宽！", { size: 10.8, weight: 600, fill: "var(--ev-a)" });
-      s += txt(490, 358, "• 单卡路由权重仅 4.20 GiB，为 HBM 留出海量 KV 空间", { size: 10.8 });
+      s += pill(756, 270, 124, 20, "核对读量与等待", { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", color: "var(--ev-a)", mono: false });
+      s += txt(490, 314, "• 每卡 64 查询行，384 选 6，每逻辑专家平均 64 行", { size: 10.8 });
+      s += txt(490, 336, "• 固定每卡 64 条请求，验证 3 个草稿时均值变为 256 行", { size: 10.8, weight: 600, fill: "var(--ev-a)" });
+      s += txt(490, 358, "• 无冗余时 4.20 GiB/卡，每卡每层加 1 份后约 4.90 GiB", { size: 10.8 });
       // Band comparison bar
       s += txt(490, 392, "每步权重读流量：MXFP4 (4.25b) vs FP8 (8.25b)", { size: 10, fill: "var(--text-muted)" });
       s += box(490, 400, 384, 16, { fill: "var(--bg-code)", stroke: "var(--border-soft)", rx: 4 });
       s += box(490, 400, 198, 16, { fill: "var(--ev-a)", stroke: "none", rx: 4 });
-      s += txt(700, 412, "↓48.5% 带宽", { size: 9.8, weight: 700, fill: "var(--ev-a)", mono: true });
-      s += txt(490, 434, "EP64 实测：t_step=11.52 ms · 18,003 tok/s/GPU [B]", { size: 10.2, mono: true, fill: "var(--ev-a)", weight: 700 });
+      s += txt(700, 412, "少 48.5% 字节", { size: 9.8, weight: 700, fill: "var(--ev-a)", mono: true });
+      s += txt(490, 434, "单域图约 18,003 tok/s/卡 · 11.52 ms 为反推 [B][D]", { size: 10.2, mono: true, fill: "var(--ev-a)", weight: 700 });
     }
 
     s += "</svg>";
@@ -568,7 +568,7 @@
     ]);
   }
 
-  // 5. Ch 04 · 图 9 — Single-Pass mHC 移位破除 RAW 依赖 (20d -> 10d)
+  // 5. Ch 04B · 图 9 — Single-Pass mHC 移位破除 RAW 依赖 (20d -> 10d)
   // =========================================================================
   function renderCh04Mhc(id, mode) {
     const H = 472;
@@ -576,20 +576,20 @@
     const dimSp = mode === "v4" ? 0.25 : 1;
 
     let s = svgOpen(id, 920, H, "Single-Pass mHC 与传统 mHC 访存量对比（20d 到 10d）");
-    s += txt(24, 30, "图 9 · Single-Pass mHC 核心突破：系数移位一格（用 Aₗ₋₁）解除 RAW 依赖，访存 20d → 10d", { size: 13.5, weight: 700 });
-    s += txt(24, 49, "以 n=4 流、d=5120 (BF16) 计，1d = 10 KiB/token · 77/80 子层入口启用 Mega-mHC，每步省 ~7.52 MiB/token 激活 HBM 流量", { size: 11, fill: "var(--text-muted)" });
+    s += txt(24, 30, "图 9 · 改用上一子层的 Aₗ₋₁，当前输入可以和新系数一起算", { size: 13.5, weight: 700 });
+    s += txt(24, 49, "n=4，d=5,120。每 d 个 BF16 元素为 10 KiB。只计边界的主激活读写，实际 HBM 流量还取决于缓存与工作区。", { size: 11, fill: "var(--text-muted)" });
 
     // Panel A: Traditional V4 mHC (y=68..236)
     s += `<g opacity="${dimV4}">`;
     s += box(24, 68, 872, 168, { fill: "var(--bg-panel)", stroke: "var(--border)", rx: 9 });
-    s += txt(42, 92, "A. 传统 mHC（DeepSeek-V4）· 3+1 个 Kernel · 总访存 (4n+4)d = 20d = 200 KiB/tok", { size: 11.8, weight: 700, fill: "var(--danger)" });
+    s += txt(42, 92, "A. 传统 mHC（DeepSeek-V4）· 3+1 个 Kernel · 主激活 (4n+4)d = 20d = 200 KiB/tok", { size: 11.8, weight: 700, fill: "var(--danger)" });
     s += pill(748, 75, 132, 20, "基线 1.00× (200 KiB)", { fill: "var(--bg-code)", stroke: "var(--danger)", color: "var(--danger)" });
 
     // Kernels
     s += box(42, 108, 178, 60, { fill: "var(--bg-code)", stroke: "var(--border-soft)", sw: 1.3 });
     s += txt(131, 130, "Kernel 1 · Post", { size: 10.6, weight: 700, anchor: "middle" });
     s += txt(131, 148, "Xₗ = B·Xₗ₋₁ + C·Yₗ₋₁", { size: 9.8, anchor: "middle", mono: true, fill: "var(--text-muted)" });
-    s += txt(131, 162, "读写 9d（必须落盘 Xₗ）", { size: 9.2, anchor: "middle", fill: "var(--danger)" });
+    s += txt(131, 162, "读 5d，写 4d", { size: 9.2, anchor: "middle", fill: "var(--danger)" });
 
     // RAW dependency wall (split arrows cleanly enter/exit the wall box)
     s += line(220, 138, 227, 138, { stroke: "var(--danger)", sw: 1.8 });
@@ -601,14 +601,14 @@
 
     s += box(298, 108, 206, 60, { fill: "var(--bg-code)", stroke: "var(--border-soft)", sw: 1.3 });
     s += txt(401, 130, "Kernel 2 · Coeff + Sinkhorn", { size: 10.6, weight: 700, anchor: "middle" });
-    s += txt(401, 148, "二次读 Xₗ → H(Xₗ) → Aₗ", { size: 9.8, anchor: "middle", mono: true, fill: "var(--text-muted)" });
+    s += txt(401, 148, "读 Xₗ → H(Xₗ) → Aₗ", { size: 9.8, anchor: "middle", mono: true, fill: "var(--text-muted)" });
     s += txt(401, 162, "读 4d（等 K1 完成才能跑）", { size: 9.2, anchor: "middle", fill: "var(--danger)" });
 
     s += line(504, 138, 540, 138, { stroke: "var(--text-muted)", sw: 1.5, arrow: `${id}-arr-n` });
 
     s += box(542, 108, 214, 60, { fill: "var(--bg-code)", stroke: "var(--border-soft)", sw: 1.3 });
-    s += txt(649, 130, "Kernel 3 · Pre + RMSNorm", { size: 10.6, weight: 700, anchor: "middle" });
-    s += txt(649, 148, "三次读 Xₗ → Aₗ·Xₗ → x_in", { size: 9.8, anchor: "middle", mono: true, fill: "var(--text-muted)" });
+    s += txt(649, 130, "Kernel 3–4 · Pre 与 RMSNorm", { size: 10.6, weight: 700, anchor: "middle" });
+    s += txt(649, 148, "重读 Xₗ → Aₗ·Xₗ → x_in", { size: 9.8, anchor: "middle", mono: true, fill: "var(--text-muted)" });
     s += txt(649, 162, "读 4d + 写 1d + Norm 2d", { size: 9.2, anchor: "middle", fill: "var(--danger)" });
 
     s += line(756, 138, 796, 138, { stroke: "var(--text-muted)", sw: 1.5, arrow: `${id}-arr-n` });
@@ -617,7 +617,7 @@
 
     // HBM bus below V4
     s += box(42, 196, 834, 24, { fill: "var(--bg-code)", stroke: "var(--danger)", rx: 4 });
-    s += txt(459, 212, "HBM 内存总线：Xₗ 被反复往返读写 3 趟（合计 12d 读 + 8d 写 = 20d = 200 KiB/tok）", { size: 10, weight: 700, anchor: "middle", fill: "var(--danger)", mono: true });
+    s += txt(459, 212, "Post 读 5d 写 4d，预测读 4d，Pre 读 4d 写 d，Norm 读 d 写 d。共读 14d、写 6d。", { size: 10, weight: 700, anchor: "middle", fill: "var(--danger)", mono: true });
     s += line(96, 196, 96, 170, { stroke: "var(--danger)", sw: 1.4, arrow: `${id}-arr-r` });
     s += line(166, 168, 166, 194, { stroke: "var(--danger)", sw: 1.4, arrow: `${id}-arr-r` });
     s += line(401, 196, 401, 170, { stroke: "var(--danger)", sw: 1.4, arrow: `${id}-arr-r` });
@@ -629,29 +629,29 @@
     s += `<g opacity="${dimSp}">`;
     s += box(24, 252, 872, 200, { fill: "var(--bg-panel)", stroke: "var(--ev-a)", sw: 1.8, rx: 9 });
     s += txt(42, 276, "B. Single-Pass mHC + Mega-mHC（V4.1-Flash）· 1 个融合核 · (2n+2)d = 10d = 100 KiB/tok", { size: 11.8, weight: 700, fill: "var(--ev-a)" });
-    s += pill(722, 259, 158, 20, "物理下界 0.50× (↓50%)", { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", color: "var(--ev-a)" });
+    s += pill(722, 259, 158, 20, "主激活 0.50×", { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", color: "var(--ev-a)" });
 
     // Key breakthrough pill
     s += box(42, 288, 834, 26, { fill: "var(--accent-bg)", stroke: "var(--accent)", rx: 5 });
-    s += txt(459, 305, "关键数学突破：Pre 混合移位一格，改用上一层已就绪的 Aₗ₋₁（而非 Aₗ），彻底解除 RAW 依赖！", { size: 10.6, weight: 700, anchor: "middle", fill: "var(--accent)" });
+    s += txt(459, 305, "当前子层用 Aₗ₋₁ 混合刚更新的 Xₗ，预测出的 Aₗ 留给下一子层。", { size: 10.6, weight: 700, anchor: "middle", fill: "var(--accent)" });
 
     // Single fused kernel mega-box
     s += box(42, 326, 714, 72, { fill: "var(--ev-a-bg)", stroke: "var(--ev-a)", sw: 1.8, rx: 8 });
-    s += txt(58, 345, "deep_gemm.mega_mhc 单趟 Tile 流式遍历（Split-K=16 铺满 SM）", { size: 10.4, weight: 700, fill: "var(--ev-a)", mono: true });
+    s += txt(58, 345, "deep_gemm.mega_mhc · 按块处理隐藏维，Split-K 取决于形状和确定性设置", { size: 10.4, weight: 700, fill: "var(--ev-a)", mono: true });
 
     s += box(58, 354, 224, 34, { fill: "var(--bg-panel)", stroke: "var(--ev-a)", rx: 5 });
-    s += txt(170, 369, "WG0–3 · 寄存器内同步计算", { size: 9.8, weight: 700, anchor: "middle" });
+    s += txt(170, 369, "WG0–3 · 更新和部分和", { size: 9.8, weight: 700, anchor: "middle" });
     s += txt(170, 382, "Post → x_in=Aₗ₋₁·Xₗ → 累加 H(Xₗ)", { size: 8.8, anchor: "middle", mono: true, fill: "var(--text-muted)" });
 
     s += line(282, 371, 306, 371, { stroke: "var(--ev-a)", sw: 1.4, arrow: `${id}-arr-a` });
     s += box(308, 354, 114, 34, { fill: "var(--bg-panel)", stroke: "var(--accent)", rx: 5 });
     s += txt(365, 369, "Split 同步", { size: 9.8, weight: 700, anchor: "middle", fill: "var(--accent)" });
-    s += txt(365, 382, "仅 16 标量归约", { size: 8.8, anchor: "middle", fill: "var(--text-muted)" });
+    s += txt(365, 382, "归约各段部分和", { size: 8.8, anchor: "middle", fill: "var(--text-muted)" });
 
     s += line(422, 371, 446, 371, { stroke: "var(--ev-a)", sw: 1.4, arrow: `${id}-arr-a` });
     s += box(448, 354, 146, 34, { fill: "var(--bg-panel)", stroke: "var(--ev-c)", rx: 5 });
     s += txt(521, 369, "WG4 · Sinkhorn 20 轮", { size: 9.6, weight: 700, anchor: "middle", fill: "var(--ev-c)" });
-    s += txt(521, 382, "双随机 ‖B‖₂≤1 → 下层系数", { size: 8.8, anchor: "middle", fill: "var(--text-muted)" });
+    s += txt(521, 382, "算出 Aₗ、Bₗ、Cₗ", { size: 8.8, anchor: "middle", fill: "var(--text-muted)" });
 
     s += box(604, 354, 138, 34, { fill: "var(--bg-panel)", stroke: "var(--ev-b)", rx: 5 });
     s += txt(673, 369, "WG5 · RMSNorm", { size: 9.6, weight: 700, anchor: "middle", fill: "var(--ev-b)" });
@@ -663,10 +663,10 @@
 
     // Single HBM pass bus
     s += box(42, 416, 714, 24, { fill: "var(--bg-code)", stroke: "var(--ev-a)", rx: 4 });
-    s += txt(399, 432, "HBM 仅 1 趟：读 Xₗ₋₁(4d)+Yₗ₋₁(1d)=5d ↗   |   ↘ 写 Xₗ(4d)+x_in(1d)=5d  （总 10d = 理论下界）", { size: 10, weight: 700, anchor: "middle", fill: "var(--ev-a)", mono: true });
+    s += txt(399, 432, "主激活一趟：读 Xₗ₋₁(4d)+Yₗ₋₁(1d)=5d ↗   |   ↘ 写 Xₗ(4d)+x_in(1d)=5d  （总 10d = 理论下界）", { size: 10, weight: 700, anchor: "middle", fill: "var(--ev-a)", mono: true });
     s += line(170, 416, 170, 398, { stroke: "var(--ev-a)", sw: 1.8, arrow: `${id}-arr-a` });
     s += line(673, 398, 673, 414, { stroke: "var(--ev-a)", sw: 1.8, arrow: `${id}-arr-a` });
-    s += txt(768, 432, "注: L0/L1/L14 回退", { size: 9.5, fill: "var(--ev-d)", weight: 600 });
+    s += txt(768, 432, "L0/1/14 注意力例外", { size: 9.5, fill: "var(--ev-d)", weight: 600 });
     s += `</g>`;
 
     s += "</svg>";
@@ -1506,7 +1506,7 @@
           id: "ep",
           label: "② EP64 重叠 & P/D 瓶颈翻转",
           render: (id) => renderCh03Moe(id, "ep"),
-          takeaway: "<b>一眼看懂：</b>Prefill 大 batch 是 <b>Compute-bound</b>（TBO 藏通信）；EP64 Decode 每专家仅 ~6.4 tok 是 <b>MXFP4 权重带宽受限</b>（比 FP8 少读 48.5% 字节）。",
+          takeaway: "先固定全组输入，再固定每卡输入。只有第二组的每专家平均行数随 EP 增长。",
         },
       ],
     },
@@ -1532,25 +1532,25 @@
       ],
     },
     "ch04-mhc-singlepass": {
-      title: "图 9 · Single-Pass mHC 移位破除 RAW 依赖（20d → 10d）",
+      title: "图 9 · Single-Pass mHC 移位与边界融合（20d → 10d）",
       tabs: [
         {
           id: "both",
           label: "上下对比（20d vs 10d）",
           render: (id) => renderCh04Mhc(id, "both"),
-          takeaway: "<b>一眼看懂：</b>传统 mHC 卡在 <b>Xₗ 落盘 RAW 依赖墙</b>，不得不 3 核读写 HBM 共 20d；Single-Pass 把 Pre 移位一格改用上一层 <b>Aₗ₋₁</b>，1 趟流式遍历压到 <b>10d 物理下界</b>。",
+          takeaway: "传统四核边界先让系数预测读一次新残差，再让输入混合读一次。移位后，已知的 <b>Aₗ₋₁</b> 可以直接作用到新残差的每块。",
         },
         {
           id: "v4",
-          label: "聚焦 V4 传统 3 核",
+          label: "聚焦 V4 传统四核",
           render: (id) => renderCh04Mhc(id, "v4"),
-          takeaway: "<b>瓶颈诊断：</b>传统路径里 <code>Xₗ</code>（40 KiB/tok）必须先写回 HBM，K2 和 K3 再反复读回两遍，造成 200 KiB/tok 的巨额带宽浪费。",
+          takeaway: "同一个 <code>Xₗ</code> 要给系数预测和输入混合各用一次。这里分开计算 Pre 和 RMSNorm，合计 200 KiB/token。",
         },
         {
           id: "sp",
           label: "聚焦 V4.1 Mega-mHC",
           render: (id) => renderCh04Mhc(id, "sp"),
-          takeaway: "<b>工程落地：</b><code>77/80</code> 子层入口直走单个 <code>deep_gemm.mega_mhc</code>（Split-K=16 铺满 SM），L0 初始化残差流，L1 和 L14 插入 Engram，这三个注意力入口单独处理。",
+          takeaway: "完整主干每个子层各执行一次且形状合规时，80 个入口里有 77 个候选。L0 注意力要展开输入，L1、L14 注意力需先写入 Engram。",
         },
       ],
     },

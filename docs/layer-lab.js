@@ -91,9 +91,9 @@ window.mountLayerLab = function mountLayerLab(root, data, ctx) {
    <span>结构取自固定配置，图中为跨层共享基线。融合须按每次调用判断。</span>
    <nav aria-label="相关章节">
      <a href="#ch:02_CED与Attention">02 CED 与 Attention</a>
-     <a href="#ch:04_Engram与mHC">04 Engram 与 mHC</a>
+     <a href="#ch:04_Engram与mHC">04 Engram</a> <a href="#ch:04B_mHC与Mega-mHC">04B mHC</a>
    </nav>
-   <span><a href="#ch:05_DSpark推测解码">05 DSpark</a></span>
+   <span><a href="#ch:05_DSpark推测解码">05 DSpark</a> <a href="#ch:05B_DSpark运行时与调度">05B 运行时</a></span>
  </div>`;
   const app = root.querySelector("#dsv41-flow");
   const el = (q) => app.querySelector(q),
@@ -582,8 +582,8 @@ window.mountLayerLab = function mountLayerLab(root, data, ctx) {
     const note=l.draft ? (prefill?"预填充只播种草稿窗口，不做完整草稿前向。":draft?
        (s.nextn?"三层草稿接收主干特征，生成下一轮候选。":"未启用推测。"):"先由目标模型验证前一轮草稿。"):
        draft?(l.dspark_target?"当前层提供特征，交给草稿分支。":"此阶段不重复执行主干。"):
-       prefill&&n===20?`所有 ${num(r.work)} 个新增位置投影 KV，只有尾部查询。`:
-       prefill?"按单个请求新增段计算。":"按一个 DP 副本算，动态验证显示行数上限。";
+       prefill&&n===20?`新增 ${num(r.fresh)} 个位置，重放 ${r.replay} 行不重复计入历史。仅尾部查询。`:
+       prefill?`每请求新增 ${num(r.fresh)}，重放 ${r.replay}，编码器执行 ${num(r.work)} 行。`:"按一个 DP 副本算，动态验证显示行数上限。";
     const size=!q?"本阶段无新增查询":l.draft?`${num(q)} 个草稿位置`:`[${num(q)}, 4, 5120]`;
     el(".lx-layer-exec").innerHTML=`<div><b>${size} · BF16</b><span>${note}</span></div>
       <small>${s.reuse&&s.fp4?"图示为模型的静态依赖，行数为逻辑工作量。":"反事实仅在容量推演中生效，层图保留原始结构。"}${s.cp>1?"CP 重排前。":""}</small>`;

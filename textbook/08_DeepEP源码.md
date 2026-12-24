@@ -937,7 +937,7 @@ repos/DeepEP/
 
 - ← 模型全景：[01_DeepSeek模型架构.md](./01_DeepSeek模型架构.md)
 - ← MoE 路由与 EPLB：[03_MoE与专家路由.md](./03_MoE与专家路由.md)
-- ← Engram 算法与残差流：[04_Engram与mHC.md](./04_Engram与mHC.md)
-- ← DSpark 投机解码：[05_DSpark推测解码.md](./05_DSpark推测解码.md)
+- ← Engram 算法与残差流：[04 Engram](./04_Engram与mHC.md) · [04B mHC](./04B_mHC与Mega-mHC.md)
+- ← DSpark 投机解码：[05 DSpark 原理](./05_DSpark推测解码.md) · [05B 运行时](./05B_DSpark运行时与调度.md)
 
 - → [第 07 章 DeepGEMM 与 Mega-MoE](./07_DeepGEMM源码.md) · [第 09 章 TileLang](./09_TileLang与TileKernels.md) · [第 11 章 DeepInfer](./11_DeepInfer推理引擎.md) · [第 15 章性能对比](./15_性能分析与Benchmark.md)

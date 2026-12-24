@@ -535,150 +535,6 @@
     },
   };
 
-  // The Sinkhorn demonstration stays with the mHC diagram.
-  REGISTRY["engram-mhc"] = {
-    mount(root) {
-      root.innerHTML = cardShell("mHC", "Sinkhorn 迭代如何让行和、列和接近 1", "4 条残差流");
-      const body = root.querySelector(".w-body");
-      const BASE_LOGITS = [
-        [2.4, 0.3, -0.4, 0.1],
-        [-0.2, 2.0, 0.6, 0.2],
-        [0.4, -0.3, 1.9, 0.5],
-        [0.1, 0.5, 0.2, 2.2],
-      ];
-      body.innerHTML = `
-          <div class="w-ctrl-inline">
-            <label class="w-ctrl flex1"><span>Sinkhorn 迭代次数</span><input id="w4-it" type="range" min="0" max="20" step="1" value="6"/><strong id="w4-itv" class="w-mono">6 / 20</strong></label>
-            <button type="button" class="w-mini-btn" id="w4-play">▶ 演示 0→20</button>
-          </div>
-          <div id="w4-mat" class="w-mat-wrap"></div>
-          <div class="w-readout" id="w4-mhc-bw"></div>
-      `;
-      let timer = null;
-      const computeSinkhorn = (iters) => {
-        let M = BASE_LOGITS.map((r) => r.map((v) => Math.exp(v)));
-        for (let k = 0; k < iters; k++) {
-          // row norm
-          M = M.map((r) => {
-            const s = r.reduce((a, b) => a + b, 0) + 1e-6;
-            return r.map((v) => v / s);
-          });
-          // col norm
-          const colSums = [0, 1, 2, 3].map((j) => M.reduce((a, r) => a + r[j], 0) + 1e-6);
-          M = M.map((r) => r.map((v, j) => v / colSums[j]));
-        }
-        return M;
-      };
-
-      const drawMhc = () => {
-        const it = Number(body.querySelector("#w4-it").value);
-        body.querySelector("#w4-itv").textContent = `${it} / 20`;
-        const M = computeSinkhorn(it);
-        const rowSums = M.map((r) => r.reduce((a, b) => a + b, 0));
-        const colSums = [0, 1, 2, 3].map((j) => M.reduce((a, r) => a + r[j], 0));
-        const maxErr = Math.max(...rowSums.map((s) => Math.abs(s - 1)), ...colSums.map((s) => Math.abs(s - 1)));
-        const maxV = Math.max(...M.flat(), 1);
-        let html = `<table class="w-mat"><thead><tr><th>4×4 混合矩阵</th><th>流 0</th><th>流 1</th><th>流 2</th><th>流 3</th><th>行和</th></tr></thead><tbody>`;
-        M.forEach((r, i) => {
-          html += `<tr><th>流 ${i}</th>` + r.map((v) => {
-            const a = Math.min(0.65, 0.08 + (v / maxV) * 0.55);
-            return `<td class="w-mono" style="background:rgba(88,166,255,${a.toFixed(2)})">${v.toFixed(3)}</td>`;
-          }).join("") + `<td class="w-mono" style="color:${Math.abs(rowSums[i] - 1) < 0.02 ? "var(--ok)" : "var(--ev-d)"}">${rowSums[i].toFixed(3)}</td></tr>`;
-        });
-        html += `<tr><th>列和</th>` + colSums.map((s) => `<td class="w-mono" style="color:${Math.abs(s - 1) < 0.02 ? "var(--ok)" : "var(--ev-d)"}">${s.toFixed(3)}</td>`).join("") + `<td class="w-mono"><b>Δ=${maxErr.toFixed(4)}</b></td></tr></tbody></table>`;
-        body.querySelector("#w4-mat").innerHTML = html;
-        body.querySelector("#w4-mhc-bw").innerHTML = `
-          <div><b>残差流访存对比</b>（<code>hc_mult=4, d=5120</code>）：未融合分离路径 <b>20d</b>（<code>204.8 KB/tok</code>） vs <b>Single-Pass Mega-mHC</b> <b style="color:var(--ok)">10d</b>（<code>102.4 KB/tok</code>，访存 <b>↓50%</b>）。</div>
-          <div class="w-muted">注意：<b>L1 与 L14</b> 因存在 Engram <code>hc_post_intervention</code>，必须绕过 Mega-mHC。</div>
-        `;
-      };
-
-      body.querySelector("#w4-it").addEventListener("input", drawMhc);
-      body.querySelector("#w4-play").addEventListener("click", (e) => {
-        if (timer) { clearInterval(timer); timer = null; e.target.textContent = "▶ 演示 0→20"; return; }
-        body.querySelector("#w4-it").value = 0;
-        drawMhc();
-        e.target.textContent = "⏸ 停止";
-        timer = setInterval(() => {
-          const el = body.querySelector("#w4-it");
-          if (!el) { clearInterval(timer); return; }
-          const next = Number(el.value) + 1;
-          if (next > 20) { clearInterval(timer); timer = null; e.target.textContent = "▶ 演示 0→20"; return; }
-          el.value = next;
-          drawMhc();
-        }, 180);
-      });
-      drawMhc();
-    },
-  };
-
-  // =========================================================================
-  // 4. Ch 05: DSpark Speculative Decoding Variable-Length Verifier
-  // =========================================================================
-  REGISTRY["dspark-spec"] = {
-    badge: "交互微模型 · 第 05 章",
-    title: "DSpark 变长草稿校验 & 置信度阈值动态模拟",
-    subtitle: "3L SWA + Markov rank=256",
-    mount(root) {
-      root.innerHTML = cardShell(this.badge, this.title, this.subtitle);
-      const body = root.querySelector(".w-body");
-      const DRAFTS = [
-        { tok: "def", p: 0.96, ok: true },
-        { tok: "forward", p: 0.91, ok: true },
-        { tok: "(self,", p: 0.84, ok: true },
-        { tok: "x:", p: 0.68, ok: false },
-        { tok: "Tensor)", p: 0.42, ok: false },
-      ];
-      body.innerHTML = `
-        <div class="w-ctrl-inline">
-          <label class="w-ctrl flex1"><span>MTP 置信度阈值</span><input id="w5-th" type="range" min="0.2" max="0.98" step="0.02" value="0.6"/><strong id="w5-thv" class="w-mono">0.60</strong></label>
-          <label class="w-chk"><input type="checkbox" id="w5-inv"/><span>开启 DEEPINFER_BATCH_INVARIANT=1</span></label>
-        </div>
-        <div id="w5-slots" class="w-slot-row"></div>
-        <div class="w-kpi-row" id="w5-kpi"></div>
-      `;
-      const draw = () => {
-        const th = Number(body.querySelector("#w5-th").value);
-        const batchInv = body.querySelector("#w5-inv").checked;
-        body.querySelector("#w5-thv").textContent = th.toFixed(2);
-        const activeLen = batchInv ? 4 : Math.max(1, DRAFTS.filter((d) => d.p >= th).length);
-        let accepted = 1; // guaranteed bonus token / root
-        let rejectedAt = -1;
-        for (let i = 0; i < Math.min(activeLen, DRAFTS.length); i++) {
-          if (DRAFTS[i].ok) accepted++;
-          else { rejectedAt = i; break; }
-        }
-        body.querySelector("#w5-slots").innerHTML = DRAFTS.map((d, i) => {
-          const sent = i < activeLen;
-          const st = !sent ? "skip" : rejectedAt === -1 ? "acc" : i < rejectedAt ? "acc" : i === rejectedAt ? "rej" : "drop";
-          const stLabel = { acc: "✓ 接受", rej: "✕ 拒绝回滚", drop: "截断丢弃", skip: "未送检(省算力)" }[st];
-          return `
-            <div class="w-tok-card w-tok-${st}">
-              <div class="w-mono"><b>t+${i + 1}</b> ${esc(d.tok)}</div>
-              <div class="w-bar-track" style="height:8px"><div class="w-bar-seg" style="width:${(d.p * 100).toFixed(0)}%;background:${d.p >= th ? "var(--ev-b)" : "var(--text-dim)"}"></div></div>
-              <div class="w-mono" style="font-size:11px">conf=${d.p.toFixed(2)}</div>
-              <div style="font-size:11px;font-weight:600">${stLabel}</div>
-            </div>
-          `;
-        }).join("");
-        const wasted = sentWasted(activeLen, accepted - 1);
-        const effStepMs = batchInv ? 11.52 * 1.11 : 10.6 + activeLen * 0.25;
-        const speedup = (accepted / effStepMs) / (1 / 10.1);
-        body.querySelector("#w5-kpi").innerHTML = `
-          <div class="w-kpi"><span>本步送检草稿数 (block_size=5)</span><strong class="w-mono">${activeLen} ${batchInv ? "(强制固定!)" : "(动态变长)"}</strong></div>
-          <div class="w-kpi"><span>有效产出 τ (含验证 Bonus)</span><strong class="w-mono" style="color:var(--ok)">${accepted} tok/step</strong></div>
-          <div class="w-kpi"><span>无效验证槽位</span><strong class="w-mono">${wasted} 个</strong></div>
-          <div class="w-kpi"><span>相对无投机解码加速比 [D]</span><strong class="w-mono">${speedup.toFixed(2)}×</strong></div>
-        `;
-      };
-      const sentWasted = (sent, accDraft) => Math.max(0, sent - accDraft);
-      body.querySelector("#w5-th").addEventListener("input", draw);
-      body.querySelector("#w5-inv").addEventListener("change", draw);
-      draw();
-    },
-  };
-
-  // =========================================================================
   // Part II. All worked examples are local, deterministic and independent of the theme.
   function exampleStats(rows) {
     return rows.map(([label, value]) => `<div class="w-kpi"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join("");
@@ -1798,7 +1654,7 @@
       const update=()=>{
         const length=+body.querySelector('[data-field="history"]').value;
         const idx=+body.querySelector('[data-field="index"]').value;
-        const flash=21/4*(528+idx)+20/128*528;
+        const flash=window.LabModel.historicalKV(idx).find(([k])=>k==="V4-Flash")[1];
         const scenarios=[
           ["V3 · BF16",70272,"主注意力看全长 "+fmt(length)],
           ["V3.2 · 布局估算",47336,"先打分 "+fmt(length)+"，至多选 2,048"],
@@ -1861,6 +1717,9 @@
     },
   };
 
+  for(const register of [window.createPartOneWidgets, window.createCedWidgets, window.createMhcWidgets, window.createDSparkWidgets]){
+    Object.assign(REGISTRY, register({cardShell, stats:sysStats, esc}));
+  }
   Object.assign(REGISTRY, window.Handbook.widgets({cardShell, stats:sysStats, esc}));
   Object.assign(REGISTRY, window.createTrainingWidgets({cardShell, stats:sysStats}));
   Object.assign(REGISTRY, window.createPerformanceWidgets({cardShell, stats:sysStats}));

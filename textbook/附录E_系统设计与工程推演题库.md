@@ -55,7 +55,7 @@
 <details>
 <summary>先算理论下界，再核对实际调用</summary>
 
-按[技术报告](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/DeepSeek_V41_Tech_Report.pdf#page=12)和[第 4 章](./04_Engram与mHC.md)的边界，传统路径包含 post、系数计算、pre 和归一化，计 $(4n+4)d=20d$。单遍路径保留残差的一次读写和两份宽度为 $d$ 的向量，计 $(2n+2)d=10d$。换算分别为 200 KiB 与 100 KiB。这里只计指定激活，不能推出整层时间减半。
+按[技术报告](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/DeepSeek_V41_Tech_Report.pdf#page=12)和[第 04B 章](./04B_mHC与Mega-mHC.md)的边界，传统路径包含 post、系数计算、pre 和归一化，计 $(4n+4)d=20d$。单遍路径保留残差的一次读写和两份宽度为 $d$ 的向量，计 $(2n+2)d=10d$。换算分别为 200 KiB 与 100 KiB。这里只计指定激活，不能推出整层时间减半。
 
 [融合条件](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/hc.py#L171-L210) 检查干预、延后数据和形状。L1、L14 的相关边界需要在 post 与 pre 之间插入 Engram 回调。第一层刚展开也缺少上一子层的延后数据。记录哪一次调用带回调，比只统计层号可靠。
 

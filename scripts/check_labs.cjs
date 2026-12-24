@@ -109,7 +109,25 @@ async function verify(browser,width,theme){
   await fill('[data-run="1"]',JSON.stringify({...row,decode_avg_sps:row.decode_avg_sps*2}));
   assert.match(await text("[data-analysis]"),/2×/);
   await click("[data-use-point]");
-  assert.match(page.url(),/measure=/);
+  assert.match(page.url(),/observedMs=/);
+  await fill('[data-run="0"]',JSON.stringify({...row,ep_size:8,dp_size:8,non_cached_tokens:4096,decode_avg_sps:100}));
+  assert.match(await text("[data-analysis]"),/ep_size/);
+  await click('[data-use-point="0"]');
+  assert.match(await text(".lx-toggle"),/DP8 .*EP8/);
+  assert.equal(await $(field("rf-hit")).inputValue(),"96.875");
+  await click("[data-hop=whatif]");
+  assert.equal(await $(param("measure")).inputValue(),"0");
+  await fill(param("compareMs"),20);
+  assert.match(await text(".wi-time"),/待复测/);
+  assert.match(await text(".wi-time"),/EP8 的 10 ms/);
+  await goto("roofline");
+  const pref={model_name:"demo",ep_size:4,cp:1,context_length:131072,prefill_batch_size:8192,
+    prefill_window_steps:2,prefill_window_tokens:16384,prefill_window_seconds:.2,non_cached_tokens:4096};
+  await fill('[data-run="0"]',JSON.stringify(pref));
+  await fill('[data-run="1"]',JSON.stringify({...pref,non_cached_tokens:8192,prefill_window_seconds:.1}));
+  assert.match(await text("[data-analysis]"),/non_cached_tokens/);
+  assert.doesNotMatch(await text("[data-analysis]"),/2×/);
+  await click('[data-example="decode"]');
   await fill('[data-run="0"]',JSON.stringify({...row,mtp_varlen:true}));
   assert.match(await text("[data-analysis]"),/mtp_varlen=false/);
   assert(await $("[data-report]").isDisabled());
@@ -133,6 +151,14 @@ async function verify(browser,width,theme){
     if(id==="tma"){await click('[data-tma="3"]');assert.match(await text(".pt-out"),/可交接/);}
     await audit(id);
   }
+  await goto("tracer","@S5?scene=window&phase=prefill&layer=0");
+  assert.match(await text("#tr-detail"),/8,320/);
+  await click("[data-hop=kvcalc]");
+  assert.match(await text(".mem-result"),/新增 8,192 行，恢复窗口重放 128 行，编码器执行 8,320 行/);
+  assert.match(await text(".mem-result"),/3,211.5/);
+  assert.match(await text(".mem-result"),/3,547.5/);
+  await goto("layers","?scene=window&phase=prefill&layer=0");
+  assert.match(await text(".lx-layer-exec"),/8,320, 4, 5120/);
   await goto("tracer");
   for(const [scene,step] of Object.entries({cold:1,hit:1,window:2,shard:2,reject:9,slow:14,cancel:1,resume:9})){
     await select("#tr-scene",scene);

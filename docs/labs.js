@@ -31,6 +31,7 @@ window.Labs = (() => {
   const fromEl=el=>el.type==="checkbox"?el.checked:value(el.dataset.param,el.value);
   const changes=(s,patch)=>{
     if(patch.hw && patch.hw!==s.hw)patch={hbm:patch.hw==="ascend"?128:167.64,host:patch.hw==="sm100",...patch};
+    if("hit" in patch && patch.hit!==s.hit && !("scene" in patch) && s.scene==="cold")patch={...patch,scene:"hit"};
     return M.normalize({...s,...patch});
   };
   function decode(params) {
@@ -113,8 +114,8 @@ window.Labs = (() => {
     };
     function commit(patch) {
       // Invalidate carried step times when the hardware or load changes.
-      const identity=["hw","precision","ctx","b","dp","cp","ep","enp","domain","nextn","shortPct","shortCtx","redundant","fp4","host","reuse","inv","variable","ced","swa","keep","hit","skew","share"];
-      if (identity.some(k=>k in patch && patch[k]!==state[k])) patch={measure:0,compareMs:0,...patch};
+      const identity=["hw","precision","ctx","b","dp","cp","ep","enp","domain","nextn","shortPct","shortCtx","redundant","fp4","host","reuse","inv","variable","ced","swa","keep","hit","skew","share","rollback"];
+      if (identity.some(k=>k in patch && patch[k]!==state[k])) patch={observedMs:0,measure:0,compareMs:0,...patch};
       state=changes(state,patch);stateSummary();
       if(!compare.hidden)showCompare();
     }
@@ -164,14 +165,14 @@ window.Labs = (() => {
         const r=M.budget(s);
         return [M.devices[s.hw],num(s.ctx),s.b,r.requests,`${s.dp}/${s.cp}/${s.ep}/${s.enp}`,s.hit+"%",s.nextn,r.bpt,
           r.errors.length?"配置冲突":bytes(r.total),bytes(r.persisted),`${s.pp} / ${s.micro}`,s.atol, "L"+s.layer+" · "+s.phase, "S"+s.trace+" · "+s.scene, s.ptx, s.fault, s.ckpt?"开":"关", s.link,
-          s.measure||"—",s.compareMs||"—",s.acceptance+"%",s.planFloor];
+          s.observedMs||"—",s.measure||"—",s.compareMs||"—",s.acceptance+"%",s.planFloor];
       };
       const a=metrics(state);
       const records=saved.slice(0,2), comp=records.map(r=>metrics(r.settings));
       const changed=Object.keys(M.defaults).filter(k=>records.some(r=>r.settings[k]!==state[k]));
       compare.innerHTML=`<div class="lx-cardline"><b>实验对照 · 本机 ${saved.length} / 8</b><button type="button" data-dismiss>收起</button></div>
         <p class="lx-sub">并排显示当前设置与最近两份保存。只保存数值、开关与内置场景，不保存文件、轨迹内容或配置原文。导入数据需重新选择。</p>
-        ${grid(["条件","当前",...records.map(r=>r.label)],["平台","上下文","每副本并发","全组请求","DP/CP/EP/ENP","命中","草稿上限","全局 B/tok","最忙卡预算","单请求逻辑存储","PP / 微批","分数容差","层与阶段","追踪步骤","PTX","轨迹样例","激活重算","传输刻度","参考步时 ms","候选步时 ms","假设接受率","速度下限"].map((k,i)=>[k,a[i],...comp.map(r=>r[i])]))}
+        ${grid(["条件","当前",...records.map(r=>r.label)],["平台","上下文","每副本并发","全组请求","DP/CP/EP/ENP","命中","草稿上限","全局 B/tok","最忙卡预算","单请求逻辑存储","PP / 微批","分数容差","层与阶段","追踪步骤","PTX","轨迹样例","激活重算","传输刻度","导入步时 ms","参考步时 ms","候选步时 ms","假设接受率","速度下限"].map((k,i)=>[k,a[i],...comp.map(r=>r[i])]))}
         ${changed.length?`<details><summary>全部差异字段（${changed.length}）</summary>${grid(["键","当前",...records.map(r=>r.label)],changed.map(k=>[k,state[k],...records.map(r=>r.settings[k])]))}</details>`:""}
         <div class="lx-saves">${saved.map((r,i)=>`<div><span>${esc(r.label)}</span><button type="button" data-load="${i}">恢复并打开</button><button type="button" data-base="${i}">放到对照首列</button><button type="button" data-remove="${i}">移除</button></div>`).join("")}</div>
         <div class="lx-actions"><button type="button" data-export-lab>导出实验 JSON</button><label class="lx-file">导入实验 JSON<input type="file" accept=".json" data-import-lab></label></div>`;

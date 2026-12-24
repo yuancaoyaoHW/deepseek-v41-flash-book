@@ -48,7 +48,8 @@
         ["全组 HBM",num(r.world)+" 卡",bytes(r.unique*r.page*s.cp),"含 CP 完整驻留假设"]];
       const generated=s.rate*s.ttl*3600, nodeCapacity=614.6*s.water/100/r.ec;
       const minNodes=Math.max(r.readNodes,r.storageNodes);
-      const labels=[["V1",389120],["V3",70272],["V3.2 约",47200],["V4-Pro 约",4862],["V4-Flash 约",3395],["当前推演",r.bpt]];
+      const history=window.LabModel.historicalKV;
+      const labels=[...history(68).slice(0,3),...[68,132].flatMap(index=>history(index).slice(3).map(([name,v])=>[name+" · 索引 "+index+" B",v])),["当前推演",r.bpt]];
       result.innerHTML=tiles([["全组请求",num(count),`${r.ranks} 个副本 × ${s.b} 条`],
         ["长请求 KV 净重",bytes(r.net),`${num(r.bpt)} B / token`],
         ["最忙卡预算",bytes(r.total),`最闲 ${bytes(r.leastBytes)} · 平均 ${bytes(r.average)}`],
@@ -61,9 +62,9 @@
           <p>全局页每 128 个位置分一页，按主记录长度和 128 B 的最小公倍数 ${num(r.pageAlignment)} B 对齐。每个副本仅把设置为共用的完整前缀页计一次。历史命中不自动减少活跃 KV。CP 保守按完整驻留。最忙副本从其余副本借入额外请求，余者尽量均分。所有 rank 的状态池按最忙值预留。并发上界通过二分搜索求得，忽略没有填写的开销。</p>
           <p>CUDA 的主表按 ENP 切分，设备缩放按高速域分片。Ascend 强制设备驻留，表与缩放按 ENP 分片。关闭共享或改精度只估算全局记录的改变，状态池仍用第 12 章布局。用实测替换开销后再做放行判断。</p></details>`,"按设备分解 · [D]")+
         card("02　从每条记录到全组页表",grid(["范围","计数","KV 容量","分配"],hbmRows)+
-          `<p>每条记录 ${r.record} B 主 KV + 68 B 索引，每位置 ${r.slots} 条。对齐页长 ${num(r.page)} B。全组 ${num(r.shortCount)} 条短请求（${num(r.shortLength)} 个位置），其余为长请求。短请求数按各副本比例向下取整。每副本共用 ${r.sharedPages} 个完整页，最多共用到最短序列的整页边界。</p>`+
-          grid(["等长外推","B / tok","每请求净重"],labels.map(([l,b])=>[l,num(b),bytes(b*s.ctx)]))+
-          '<p class="lx-sub">仅做相同长度下的空间外推。旧模型未必支持所选长度。</p>',"逻辑量与对齐分开")+
+          `<p>每条记录 ${r.record} B 主 KV + 68 B 索引，每位置 ${r.slots} 条。对齐页长 ${num(r.page)} B。全组 ${num(r.shortCount)} 条短请求（${num(r.shortLength)} 个位置），其余为长请求。短请求数按各副本比例向下取整。每副本共用 ${r.sharedPages} 个完整页，最多共用到最短序列的整页边界。</p><p>长请求新增 ${num(r.fresh)} 行，恢复窗口重放 ${r.replay} 行，编码器执行 ${num(r.work)} 行。重放部分复用已存的全局记录。</p>`+
+          grid(["等长外推","B / tok","每请求净重"],labels.map(([l,b])=>[l,num(b,3),bytes(b*s.ctx)]))+
+          '<p class="lx-sub">按第 16 章的两种布局假设估计。V4 的 CSA 槽存 528 B 主记录和一条索引，HCA 槽只存主记录。旧模型未必支持所选长度。</p>',"逻辑量与对齐分开")+
         card("03　哪一项先达到上限",ranking(r.limits)+
           grid(["资源","当前占用","上限或要求"],[
             ["主机 / 节点",bytes(r.hostUse),num(s.hostBudget)+" GiB"],
@@ -149,7 +150,7 @@
       const measured=valid&&s.measure>0&&s.compareMs>0;
       const estimate=measured&&!s.variable?`${num((r.tau/s.compareMs)/(b.tau/s.measure),3)}×`:"待复测";
       const srcPoint=point(s);
-      $(".wi-time").innerHTML=tiles([["查询位置变化",num(b.decoder)+" → "+num(r.decoder),"同一条请求的新增段"],["整条 KV 顺序读下界",num(r.net/s.readBW/1e9,4)+" ms","假定每字节只读一次"],["每用户速度比",estimate,"候选 / 参考，固定草稿宽度"]])+
+      $(".wi-time").innerHTML=(s.observedMs?message(`Lab 3 导入的是 DP${s.dp} / EP${s.ep} 的 ${num(s.observedMs,3)} ms。参考配置固定 DP64 / EP64。导入记录只供核对，请确认平台、权重与验证条件后分别填写两端步时。`,"warn"):"")+tiles([["查询位置变化",num(b.decoder)+" → "+num(r.decoder),"同一条请求的新增段"],["整条 KV 顺序读下界",num(r.net/s.readBW/1e9,4)+" ms","假定每字节只读一次"],["每用户速度比",estimate,"候选 / 参考，固定草稿宽度"]])+
         message(measured&&!s.variable?`分别假设每步有效提交 ${num(b.tau)} 与 ${num(r.tau)} 个。比值采用两次提交量除以对应步时，不代表整组设备吞吐。`:"没有可用的同口径步时对，或已开启动态验证。不能从字节变化推断 TTFT、吞吐和训练精度。")+
         `<p class="lx-sub">${srcPoint.reasons.length?"既有单域图不匹配 · "+srcPoint.reasons.join("，"):"可核对第 15B 章同条件图读数 · "+num(srcPoint.row[2])+" tok/s/卡，仍需业务复测。"} ${hop("roofline","导入实测记录")}</p>`;
       $("#wi-ripples").innerHTML=card("接下来验证什么",changes.length?changes.map(([label,ch,reason])=>`<p><b>${label}</b>　${reason} ${chapter(ch)}</p>`).join(""):"<p>先关闭 FP4 主 KV。看记录从 890 变成 1,490 B，再比较吞吐所需的额外证据。</p>")+sourceLinks(ctx);
@@ -159,9 +160,9 @@
       let patch={[k]:checked};
       if(k==="wide_ep"){const ep=checked?64:8;patch={ep,dp:ep,enp:ep};}
       if(k==="dspark"){if(!checked)last=ctx.s.nextn;patch={nextn:checked?last:0};}
-      ctx.commit({...patch,measure:ctx.s.measure,compareMs:0});$('[data-param="compareMs"]').value=0;update();
+      ctx.commit({...patch,observedMs:0,measure:ctx.s.measure,compareMs:0});$('[data-param="compareMs"]').value=0;update();
     });
-    $("#wi-reset").onclick=()=>{ctx.commit({...base(ctx.s),measure:0,compareMs:0});for(const k of ["compareMs","measure"])$('[data-param="'+k+'"]').value=0;last=3;update();};
+    $("#wi-reset").onclick=()=>{ctx.commit({...base(ctx.s),observedMs:0,measure:0,compareMs:0});for(const k of ["compareMs","measure"])$('[data-param="'+k+'"]').value=0;last=3;update();};
     $("#wi-chains").innerHTML=dataChains(ctx);
     bindTimes();
     function bindTimes(){root.querySelectorAll("[data-param]").forEach(input=>input.oninput=()=>{

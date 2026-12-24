@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content="DeepSeek-V4.1-Flash 全栈架构与底层推理系统源码导读在线电子书：从 CED/CSA2/MoE/Engram/mHC/DSpark 到 FlashMLA/DeepGEMM/DeepEP/DeepSelect/DeepInfer/3FS、分布式训练、异步后训练与训推一致性，含 8 大交互式 AI Infra 工程实验室。" />
   <meta property="og:title" content="DeepSeek-V4.1-Flash · AI Infra 全栈源码导读在线电子书" />
-  <meta property="og:description" content="36 篇源码与系统导读、全栈因果地图与单请求解剖标本、交互式架构图、KaTeX 公式、证据筛选与 8 大 AI Infra 工程实验室。" />
+  <meta property="og:description" content="38 篇源码与系统导读、全栈因果地图与单请求解剖标本、交互式架构图、KaTeX 公式、证据筛选与 8 大 AI Infra 工程实验室。" />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%232563eb'/%3E%3Cstop offset='100%25' stop-color='%237c3aed'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='url(%23g)'/%3E%3Ctext x='50%25' y='54%25' text-anchor='middle' dominant-baseline='middle' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='28' font-weight='800' fill='%23ffffff'%3EDS%3C/text%3E%3C/svg%3E" />
   <title>DeepSeek-V4.1-Flash · AI Infra 全栈源码导读在线电子书</title>
@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="./layer-lab.css" />
   <link rel="stylesheet" href="./handbook.css" />
   <link rel="stylesheet" href="./labs.css" />
+  <link rel="stylesheet" href="./part1.css" />
 </head>
 <body>
   <!-- Top Bar -->
@@ -33,7 +34,7 @@
       </button>
     </div>
     <div class="topbar-right">
-      <div class="progress-pill" id="reading-progress" title="已读章节进度">0 / 36</div>
+      <div class="progress-pill" id="reading-progress" title="已读章节进度">0 / 38</div>
       <a class="icon-btn gh-link" href="https://github.com/yuancaoyaoHW/deepseek-v41-flash-book" target="_blank" rel="noopener noreferrer" title="GitHub 仓库" aria-label="GitHub 仓库">
         <svg viewBox="0 0 16 16" width="17" height="17" fill="currentColor" aria-hidden="true">
           <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
@@ -84,16 +85,11 @@
       <div class="rail-box">
         <div class="rail-title">证据筛选</div>
         <div class="ev-filters" id="ev-filters">
-          <button class="ev-chip ev-A active" data-ev="A" title="官方源码直接证实" aria-label="A 源码" aria-pressed="true">源码</button>
-          <button class="ev-chip ev-B active" data-ev="B" title="官方论文/报告/README" aria-label="B 报告" aria-pressed="true">报告</button>
-          <button class="ev-chip ev-C active" data-ev="C" title="第三方实测/分析" aria-label="C 第三方" aria-pressed="true">第三方</button>
-          <button class="ev-chip ev-D active" data-ev="D" title="工程推断" aria-label="D 推断" aria-pressed="true">推断</button>
-          <button class="ev-chip ev-U active" data-ev="U" title="待验证/未公开" aria-label="U 未公开" aria-pressed="true">未公开</button>
         </div>
         <div class="ev-mode-row">
           <label class="ev-toggle">
             <input type="checkbox" id="chk-focus-evidence" />
-            <span>淡化未选中的段落</span>
+            <span>淡化未选中的段落和表格行</span>
           </label>
         </div>
       </div>
@@ -165,6 +161,10 @@
   <script src="./performance.js"></script>
   <script src="./training.js"></script>
   <script src="./handbook.js"></script>
+  <script src="./part1.js"></script>
+  <script src="./part1-ced.js"></script>
+  <script src="./part1-mhc.js"></script>
+  <script src="./part1-dspark.js"></script>
   <script src="./widgets.js"></script>
   <script src="./layer-lab.js"></script>
   <script src="./lab-model.js"></script>

@@ -27,3 +27,4 @@ __pycache__/
 
 !sources/pareto.json
 !sources/engine_commits.json
+!sources/model_bookmarks.json

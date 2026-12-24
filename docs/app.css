@@ -517,10 +517,8 @@ a:hover { text-decoration: underline; }
 .ev-badge.ev-D { color: var(--ev-d); background: var(--ev-d-bg); border-color: var(--ev-d); }
 .ev-badge.ev-U { color: var(--ev-u); background: var(--ev-u-bg); border-color: var(--ev-u); }
 
-.markdown-body.ev-dim-mode p.ev-unmatched,
-.markdown-body.ev-dim-mode li.ev-unmatched { opacity: 0.28; transition: opacity 0.15s; }
-.markdown-body.ev-dim-mode p.ev-unmatched:hover,
-.markdown-body.ev-dim-mode li.ev-unmatched:hover { opacity: 1; }
+.markdown-body.ev-dim-mode [data-evs].ev-unmatched { opacity: 0.28; transition: opacity 0.15s; }
+.markdown-body.ev-dim-mode [data-evs].ev-unmatched:hover { opacity: 1; }
 
 /* Mermaid Cards */
 .mermaid-card {

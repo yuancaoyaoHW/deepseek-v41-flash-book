@@ -1,91 +1,64 @@
-# 第 02 章：CED 架构与 CSA2 Attention 深度导读
+# 第 02 章 CED 与 CSA2，省掉哪些计算，还能找回哪些历史
 
-> **所属教材**：《DeepSeek-V4.1-Flash 架构与底层推理系统源码导读教材》
-> **核心主题**：Causal Encoder-Decoder（CED）、Compressed Sparse Attention 2（CSA2）、Hierarchical Sparse Indexer、FP4 主 KV Cache（890 B/token 精确推导）与 SWA Bounded Replay
-> **版本基线**：
-> - `HF:DeepSeek-V4.1-Flash` commit `314113f8a7dadb388215396ba5fbee2c610a04d6`
-> - `DeepInfer` commit `cdd32f0ce5827ccdb817745d961d27c5353ec61e`
-> - `DeepSeek-V3` commit `9b4e9788e4a3a731f7567338ed15d3ec549ce03b`
-> - `DeepSeek-V3.2-Exp` commit `87e509a2e5a100d221c97df52c6e8be7835f0057`
->
-> **证据分级约定**：
-> - `[A]`：本仓/上游源码与配置直接证实（附精确永久链接与行号）
-> - `[B]`：官方技术报告《DeepSeek-V4.1-Flash Technical Report》直接证实（附页码与节号）
-> - `[C]`：官方部署文档（如 `DeepInfer/doc/inference_deployment_qa.md`、`README.md`）直接证实
-> - `[D]`：基于 `[A]/[B]/[C]` 的严格数学推导或工程推论
-> - `[U]`：公开材料未披露或存在待核实边界
+一份 8,192 个位置的长文开头写着「项目代号是青松」，结尾问代号。解码器只保留末尾 140 行，最后的提问还能看到开头吗？
 
----
+先把长文缩成七个位置。即使只有七行，仍然可以把**保存什么、对谁打分、最终读什么**这三件事算清楚。下文先用小数字保留算法的关键选择，再把真实维度和系统开销逐项加回来。
 
-> **系统定位锚（Macro ↔ Micro）**  
-> - **全栈坐标与上下游**：`L1 · 模型算法架构` · 上游 [01 模型架构](./01_DeepSeek模型架构.md) → **本章** → 下游 [06 FlashMLA](./06_FlashMLA源码.md) · [10 DeepSelect](./10_DeepSelect源码.md) · [12 KV Cache 与存储](./12_KVCache与存储系统.md)  
-> - **服务的因果主链**：`C1`（72h 3FS 成本墙 → FP4 `890 B/tok`）· `C2`（SWA 零落盘 → Replay）· `C4`（L20 候选块池 `2048×8`）  
-> - **128K 统一标本账单**：主导 `S6`（`L20` KV 投影 + `clip=140` 截断）、`S7`（140 tok Bounded Replay）及 Decode `S12/S13`（40L CSA2 仅 **2.5 槽位/tok**，128K 净载荷 **111.25 MiB**）`[A][D]`。  
-> - **容量对照**　按每条 FP8 主记录 528 B、索引 68 B 保持不变，2.5 条合计 1,490 B/token。另假定 40 层各位置均存一条时为 23,840 B/token，约为原基线 26.8 倍。见 [Lab 6](#lab:whatif)。
+[第 01 章](./01_DeepSeek模型架构.md) 的因果编码器和解码器（CED）决定长历史在哪里生成。压缩稀疏注意力（CSA2）决定怎样用更少的记录保存历史、怎样选出值得细读的那几条。前者可以让解码器少发起查询，后者还要减少每个查询读取的内容。
 
-## 1. 本章技术目标
+## 1. 从七个位置开始
 
-长周期 Agent 工作负载（Agentic Workloads）呈现典型的**重输入、多轮工具调用、超长前缀复用**特征 `[B]`（Abstract, p.1; Sec. 2.2, p.9）。在这种场景下，传统 Decoder-only 架构面临双重瓶颈：
+### 1.1 留下了历史，为什么还可能漏掉线索
 
-1. **Prefill 计算昂贵**：KV Cache 未命中或工具返回新内容时，需要完整重算全部 40 层；
-2. **KV Cache 存储与带宽受限**：长上下文（最高 1M tokens）同时压榨 HBM（运行时 Global KV）、主机 DRAM（短期 SWA KV）与 SSD/3FS（72h–7d 持久化 KV）。
+用 0 到 6 标记位置。位置 0 是项目名，位置 1 是代号，位置 6 是提问。假设局部窗口只看 5、6，还有一条独立的全局检索路径。全局路径每次只读两个位置，后续层只能从两个候选块中重选，每块两个位置。这些上限都是教学设置 [D]。
 
-本章围绕 DeepSeek-V4.1-Flash 的两大核心架构创新——**CED** 与 **CSA2**（含 **Hierarchical Sparse Indexer** 与 **FP4 Main KV Cache**）——建立从论文公式、配置映射到生产级推理引擎源码（`DeepInfer`）的完整认知闭环。读完本章，你将能够：
+```widget:ced-toy
+```
 
-1. 用数据流图讲清 20 层 Causal Encoder 与 20 层 Decoder 如何解耦 Prefill（激活 8B）与 Decode（激活 16B），以及 **SWA Bounded Replay** 如何让绝大多数 prompt token 跳过完整 Decoder 计算。
-2. 完整映射 `config.json` 中 43 项 `compress_ratios` 与每一层的静态 CSA2 模式（Pure SWA / Full / Reindex / Reuse / DSpark-SWA）。
-3. 推导从 **MLA（V3）→ DSA（V3.2-Exp）→ CSA2（V4.1-Flash）** 的数学演进与张量维度变化，杜绝跨代参数串代。
-4. 逐字节核算 **890 bytes/token** 的 Global KV Cache（HBM 常驻 + 3FS 持久化）以及 **528 bytes/token** 的 SWA KV Cache（主机 DRAM 短期池）。
-5. 精读 `hf_v41_flash/inference/model.py`、`kernel.py` 以及 `DeepInfer` 的 `attention_backend.py`、`input_metadata/yoco.py`、`v4_modules/{yoco,cross_layer,attn,index_attn,v41f_projections}.py`、`tilelang_ops/cuda/{compress,candidate_blocks,store_kv_cache,swa_index}.py` 核心实现，理解 Prefill 与 Decode 截然不同的执行路径。
+保持查询在 6，先看 L20 的七个分数。关掉「给最新有效块留一个名额」再打开。L20 自己选中的位置没有变化，L24 的结果却变了。原因在于 L20 同时给出**位置列表和候选块列表**，两个列表的用途不同。
 
----
+### 1.2 第一步，按组保存历史
 
-## 1.5 Infra 工程师 60 秒速查卡（Architecture Cheat Sheet）
+编码器中的 L2、L8、L14 都会把连续两个位置汇成一条全局记录。读到位置 6 时，每个源层完成了 `[0,1]、[2,3]、[4,5]` 三组，位置 6 暂存。L20 采用一行一条，七条全部可见。
 
-> [!NOTE]
-> 本卡汇总 CED + CSA2 线上部署、排障与算子开发的高频硬约束，全部数值与默认项均来自 `config.json` / `DeepInfer` 源码 `[A]` 及官方报告 `[B]`/`[C]`。
+| 查询位置 | L2 已完成的全局组数 | L20 已完成的全局条数 |
+| ---: | ---: | ---: |
+| 0 | 0 | 1 |
+| 1 | 1 | 2 |
+| 5 | 3 | 6 |
+| 6 | 3 | 7 |
 
-### 核心不变量（Invariants）
+假设序列又写入位置 7。此时 L2 才发布 `[6,7]` 的压缩结果。若让第 6 行提早读到这一条，它就能偷看未来。即便整个输入都在一次前向中提交，**每行各有自己的可见长度**。
 
-1. **拓扑划分**：主干 `40` 层 = Encoder `L00–L19`（2 层 Pure SWA + 18 层 CSA2 `m=2`）+ Decoder `L20–L39`（20 层 CSA2 `m=1`），尾部另接 `L40–L42` 共 3 层 DSpark-SWA 草稿层（`compress_ratio=0`）`[A]`。
-2. **源层解耦**：`kv_source_layer_ids = [2, 8, 14, 20]`（4 层产 Global KV & Indexer K）；`index_source_layer_ids = [2, 8, 14, 20, 24, 28, 32, 36]`（8 层做打分）；`candidate_source_layer_id = 20`（唯一候选块池生成层）`[A]`。
-3. **因果与末块保护**：压缩条目仅在组内末 token 到达后可见（$\text{clen}_t = \lfloor (t+1)/m \rfloor$）；`L20` 生成 2048×8 候选池时**必须**将未满末块 `b == floor((clen_t - 1) / 8)` 分数强制置 `+inf`，防止最新 token 被历史满块挤出 `[A]`。
-4. **先分叉后旋转量化**：`Indexer K` 必须从 **Pre-RoPE** Main KV latent 投影后再独立施加位置 $p_j = j\cdot m$ 的 RoPE；Main KV 采用 `group=16, E4M3`（288 B/entry），Indexer K 采用 `group=32, UE8M0`（68 B/entry，**已移除 Hadamard 旋转**）`[A]`。
-5. **保留多少个查询**。启用 YoCo 截断时，[预填充检查](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/worker/model_runner.py#L111-L120)要求 `KEEP_TOKENS >= 128 + DEEPINFER_MAX_BACKTRACKING_TOKENS`。生成时，[环形缓存容量](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/worker/cache_engine.py#L90-L93)另按 `128 + get_runtime_backtracking_tokens(max_nextn)` 计算。`[A]`
-6. **算子与硬件边界**：`FlashMLA` 当前版本仅限 NVIDIA **`SM100/SM103`** 与华为昇腾 **`dav-3510`**（Ascend 950 NPU，已移除 Hopper 及旧 V3/V3.2/V4.0 支持）`[A]`（[`README.md#L47-L49`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/README.md#L47-L49)、[`setup.py#L253`](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/setup.py#L253)）；`DeepSelect` 基于**随机块序阈值筛选**（无排序 `sorted_index=False`、`return_value=False` 性能最优）`[A]`（[`DeepSelect-deep-dive.zh.md#L11-L53`](https://github.com/deepseek-ai/DeepSelect/blob/e90f113014a2b8ad49082ecc4829c4511b1e9c13/docs/DeepSelect-deep-dive.zh.md#L11-L53)）。
+### 1.3 第二步，L20 同时选位置与选块
 
-### CSA2 三模式与 `890 B/tok` 速查
+用下面两排整数代替索引器算出的分数。越大，越有资格被读取。第二排完整分数只用于事后检查漏选，实际走候选路径时不必把整排算出来。
 
-| 模式 | 层 ID（主干 38 层 CSA2） | Main KV 来源 | Indexer 行为 | 候选域 | Kernel / 层（Prefill / Decode） |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Full** (4 层) | `L02, L08, L14` (`m=2`), `L20` (`m=1`) | 自产并写 `ca_cache` | 自产 `index_k` + 全范围打分 Top-512 | 仅 `L20` 产 `2048×8` 池 | — |
-| **Reindex** (4 层) | `L24, L28, L32, L36` (`m=1`) | 复用 `L20` | 复用 `L20` `index_k` + 重打分 Top-512 | 限 `L20` 池（≤16,384） | — |
-| **Reuse** (30 层) | 其余 15 Enc + 15 Dec | 复用最近 Full 层 | 跳过 Indexer（复用 `topk_idxs`） | — | **15 / 11** `[B]` |
+| 块 | 位置 | L20 分数 | L24 全域对照 |
+| --- | --- | --- | --- |
+| 0 | 0、1 | 8、1 | 1、6 |
+| 1 | 2、3 | 4、2 | 9、3 |
+| 2 | 4、5 | 7、3 | 8、2 |
+| 3 | 6 | 0 | 4 |
 
-**Global KV 速算**：`3×(1/2) + 1×(1/1) = 2.5 entry/tok` × `(288 B Main KV + 68 B Indexer K) = 2.5 × 356 B =` **`890 B/tok`**（含 RoPE，**不含** SWA DRAM 短期池 `528 B/tok`）`[A][B]`。
+- **位置选择。** L20 取最大的 8 和 7，读位置 0、4。L21–23 沿用这两个全局位置。
+- **候选块选择。** 每块取最高分，得到 `[8,4,7,0]`。最后一个可见块按规则占一个名额，另一个给块 0。候选域成为 `[0,1,6]`。块 3 只有一条有效记录，补齐的空位不能参选。
 
-### 关键 `DEEPINFER_YOCO_*` 与相关开关
+强制保留只改变选块时的优先级。位置 6 的原始得分仍然是 0，它没有因此进入 L20 的最终两项。锁定的 [HF 参考函数](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L584-L611) 与 [DeepInfer 候选块规约](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/candidate_blocks.py#L90-L123) 都对最新有效块做特殊处理 [A]。
 
-| 开关 / 配置项 | 默认值 | 取值 / 约束 | 作用与来源 `[A]` |
-| :--- | :--- | :--- | :--- |
-| `DEEPINFER_YOCO_PREFILL_TRUNCATION_MODE` | `"off"` | `off` / `mask` / `compact` | `compact` 从 `L20` 开始裁剪 query；`mask` 仅收窄 SWA 可见域用于等价校验（[`environ.py#L207-L209`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L207-L209)） |
-| `DEEPINFER_YOCO_PREFILL_KEEP_TOKENS` | `0` | 生产推荐 `140`（`>= 128 + backtrack`） | Decoder Bounded Replay 保留末尾 query 数（[`environ.py#L210-L213`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L210-L213)） |
-| `DEEPINFER_MAX_BACKTRACKING_TOKENS` | `0` | 业务允许回退的最大位置数 | 预填充按此值留出回退空间。启用推测解码（`DEEPINFER_USE_NEXTN_DECODE > 0`）时，生成阶段另为回退预留至少 `3 × max_nextn + 1` 个位置，见 [environ.py](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L232-L235) |
-| `cfg["yoco_swa_share_hidden"]` | `True` | `bool`（模型配置项，非 env） | 开启时 `L20–L39` 的 `kv_swa` 从 `shared_hidden_bf16` 投影（[`yoco.py#L39`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/yoco.py#L39)） |
+### 1.4 第三步，L24 重选，L25 沿用
 
-### 主瓶颈象限与 Top-3 必读源码
+L24 在候选域 `[0,1,6]` 上得到 `[1,6,4]`，因此选中 1 和 6。代号虽然没有被 L20 直接读出，却因为与项目名同块而得到一次新机会。L25 不再运行索引器，直接用这两个全局位置。L25 自己的注意力查询仍会重新决定两者的贡献。
 
-- **Prefill Compute**：图 2 的例子中，Encoder 处理全部位置，L20 写入全段 KV，Decoder 只保留末尾 140 个查询；**Decode Attention/Indexer**：`L20` Full Indexer 仍为 $\mathcal{O}(N)$，是超长上下文高并发 Decode 头号热点（`L24–L36` 已压至 $\mathcal{O}(16,384)$）。
-- **HBM Capacity**：1M 上下文 Global KV 仅 **~933.2 MB/req**；**3FS Persistent KV**：仅存 Global KV，SWA 留宿主机 DRAM（`1.35 MiB/seq`）。
-- **必读 Top-3 源码**：① [`HF:inference/model.py#L614-L791`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L614-L791)（CSA2 参考逻辑与量化分流）；② [`DeepInfer:cache_common.py#L95-L125`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cache_common.py#L95-L125)（物理字节布局真值）；③ [`DeepInfer:v4_modules/attn.py#L731-L782`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L731-L782)（`_store_yoco_full_kv` 边界写入）。
+把规则反过来试。取消最新块保留后，入池的是块 0、2，L24 选出位置 1、4。若在整个序列上重选，最高两项来自位置 2、4。**只要位置 2 所在的块没进候选池，后面的重选就救不回它。** 这里说的是全局路径，若某个位置仍在局部窗口内，局部路径还可以读取它。
 
----
+现在将查询从 6 拖回 5。块 2 变成最新块，位置 6 不可见。假如同一次 Prefill 中所有查询共用最后一行的候选，前面的查询就可能漏掉原本应该保留的最新块，也可能读到未来。候选可以跨层复用，跨查询复用则需要额外证明。
 
 ## 2. 从读入长文到回答问题
 
-### 2.1 CED 如何从结尾查到开头？
+### 2.1 图 2 · CED 如何从结尾查到开头
 
-一份项目记录有 **8,192 个 token**，开头写着「项目代号是青松」，结尾问「项目代号是什么？」。第一次读入全文（Prefill）并启用 `compact` 时，模型把「青松」写进缓存。到了后 20 层，开头的位置仍然可以**被查询**，只有末尾的位置继续**发起查询**。
+恢复真实的滑动窗口注意力（SWA），每个查询最多读取含自己在内的 128 个局部位置。先用一段**没有命中历史**的 8,192 行输入。编码器处理所有行。L20 让这些行都能被查询，下游只有末尾 140 行继续发起查询。
 
 ```mermaid
 %% arch: ch02-ced-yoco
@@ -104,28 +77,26 @@ flowchart TB
     classDef query fill:#10b98119,stroke:#10b981
 ```
 
-**为什么是 140？** 解码器的滑动窗口注意力（SWA）最多看最近 **128** 个位置。图 2 按 DeepInfer 的建议多留 **12** 个位置，这样即使回退 12 步，窗口也能填满。只用末尾一段来近似恢复窗口状态，叫作**有界重放（Bounded Replay）**。`[C]`
+在普通逐层自注意力中，深层的历史键和值来自各层自己的表示。若第 38 层从未算过某段开头，第 39 层就拿不到那段输入在第 38 层之后的表示。CED 把解码器的长历史改为来自编码器末端的共享投影，解除了这项依赖。剩下的逐层局部窗口仍有依赖，需要重放末尾一段来建立。
 
-<details class="ch02-note">
-<summary>试一试 · 如果把输入缩短，解码器还能少算多少个查询？</summary>
+以 128 窗口为例，末尾保留 140 个位置，还能给业务回退留下 12 个位置。[引擎检查](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/worker/model_runner.py#L113-L121) 要求保留量覆盖窗口与业务允许回退的总和。这里的 140 来自[推荐设置](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/README.md#L25)，环境变量[默认关闭截断](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L207-L213)。演算只针对单段输入 [A][B]。
+
+[三种视图的实现](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/input_metadata/yoco.py#L32-L114)提供了一个有用的对照。固定这一段 8,192 行和同样的权重 [A][D]。
+
+| 模式 | 解码器的查询张量行数 | 新输入的局部可见范围 |
+| --- | ---: | --- |
+| `off` | 8,192 | 每行使用通常的因果窗口 |
+| `mask` | 8,192 | 限制窗口的可见范围，保留区外的局部下标无效 |
+| `compact` | 140 | 压紧后只保留与 mask 尾部对应的行 |
+
+在 mask 下，虽然前面的局部下标已经失效，查询和后续变换的张量仍有 8,192 行。要确认真的少发出了计算，应该观察压紧后的形状。下方可调整保留量。如果设为 140 再把业务回退改为 13，应先看到配置不成立。
 
 ```widget:ced-replay
 ```
 
-</details>
+### 2.2 图 4 · CSA2 如何选出要读的位置
 
-<details class="ch02-note">
-<summary>核对图 2 的实现与配置 · compact、mask 和两处重放</summary>
-
-- **L20 为什么既处理全段又只算末尾？** 主干共 [40 层](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/config.json#L27) `[A]`，前 20 层是编码器，后 20 层是解码器 `[B]`（技术报告 §4.2.1）。在第一层解码器 L20，[保留完整输入并取出末尾的副本](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/decoder_layer.py#L134-L153)。完整输入用于[写入 Main KV 和 Indexer K](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L731-L782)，末尾的副本继续做注意力和专家计算（MoE）`[A]`。
-- **什么时候才省掉查询？** [环境变量](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L207-L213) 默认关闭截断。`mask` 保留所有查询，只限制局部可见范围。[只有 compact 会裁剪查询](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/input_metadata/yoco.py#L70-L104) `[A]`。图中采用 [README 推荐的 compact 和 KEEP_TOKENS=140](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/README.md#L25) `[C]`。分块预填充还会为完全落在保留区间前的块[留一行占位](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/csrc/engine/input_metadata/prepare_tensor_input_v4.cpp#L244-L256) `[A]`。
-- **两处重放从哪里开始？** 复用前缀时，若全局缓存命中而编码器的局部状态已过期，编码器重放**旧前缀末尾**的 128 个位置。解码器从**整段输入末尾**保留查询，重建的窗口只供本次生成使用。两处都把局部注意力限制在已重放的范围内。见[部署说明中的两个例子](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L235-L242) `[C]`。
-
-</details>
-
-### 2.2 CSA2 如何选出要读的位置？
-
-回到图 2 第一次读入的场景。现在只跟踪 140 个查询中的**最后一个**。它的局部窗口够不到开头的「青松」，但全局缓存还保留着这条线索。索引器（Indexer）先给位置打分，再把选中的位置交给注意力层读取。
+这次只看问题的最后一行。全局路径先用 **Indexer K** 打分，再按选中的位置读取 **Main KV**。两份数据从同一条未旋转的表示产生，承担的工作和存储格式各不相同。
 
 ```mermaid
 %% arch: ch02-csa2-funnel
@@ -140,47 +111,30 @@ flowchart TB
     classDef query fill:#10b98119,stroke:#10b981
 ```
 
-**140 和 512 分别在数什么？** 图 2 中，解码器保留了 140 个发起查询的位置。图 4 中，每个查询最多选出 512 个全局位置。开头的「青松」能否被选中，取决于它在这次查询中的得分。
+对刚才的七行实验，以下四个量要分别放大。
 
-<details class="ch02-note">
-<summary>核对图 4 的索引规则与模型参数</summary>
+| 控制量 | 教学设置 | 本模型的上限或示例值 |
+| --- | ---: | ---: |
+| 局部窗口 | 2 | 128 |
+| 每个查询选择的全局位置 | 2 | 512 |
+| 一个候选块覆盖的位置 | 2 | 8 |
+| 每个查询保留的候选块 | 2 | 2,048 |
 
-图中的打分和读取还对应两种数据。索引器用 **Indexer K** 打分，注意力层按选中的位置读 **Main KV**。两者在旋转位置编码（RoPE）前从同一向量分出，各自施加位置编码并量化。§7.2 会对照这两步看数据在内存中的排列。
+L20 先对全部可见位置打分。8,192 行正好分成 1,024 块，全部放得进候选池，因此 L24 并没有缩小选择范围。延长到 128K，块数变成 16,384，只保留其中 2,048 块，L24 至多重选 16,384 个位置。到 1M 时，L20 的打分范围还在增长，后续重选仍然受这个上限约束。[候选池配置](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/config.json#L111-L127) [A][D]
 
-[L20 用同一份分数分别选块和选位置](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/index_attn.py#L342-L372)。每块取最大分，最后一个有效块[强制进入候选池](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/candidate_blocks.py#L114-L121)，进入候选池后仍要竞争 Top-512。索引源层和候选块大小见 [config.json](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/config.json#L106-L127) `[A]` 与技术报告图 4、§2.3.1–2.3.2 `[B]`。
-
-| 模块 | 参数名 (`config.json`) | 数值 | 作用与物理意义 |
-| :--- | :--- | ---: | :--- |
-| **主注意力** | `num_attention_heads` | `64` | Query 头数 |
-| **主注意力** | `num_key_value_heads` | `1` | 单共享 KV 头（MQA 形式，不解压回多头） |
-| **主注意力** | `head_dim` | `512` | 单头总维度（含 `448` nope + `64` rope） |
-| **主注意力** | `qk_rope_head_dim` | `64` | 旋转位置编码子维度（尾部 64 维） |
-| **主注意力** | `q_lora_rank` | `1280` | Query 低秩瓶颈维度 |
-| **输出投影** | `o_groups` / `o_lora_rank` | `8` / `1024` | 8 组块对角低秩投影：`[8×4096→8×1024→5120]` |
-| **SWA 分支** | `sliding_window` | `128` | 局部滑动窗口大小 $n_{\text{win}}$ |
-| **KV 共享源** | `kv_source_layer_ids` | `[2, 8, 14, 20]` | 唯一产生并存储 Global KV + Indexer K 的 4 层 |
-| **索引源** | `index_source_layer_ids` | `[2, 8, 14, 20, 24, 28, 32, 36]` | 唯一执行 Indexer 打分并更新 Top-512 的 8 层 |
-| **Indexer** | `index_n_heads` / `index_head_dim` / `index_topk` | `32` / `128` / `512` | 32 头、128 维、每 query 选 Top-512 压缩位置 |
-| **分层候选池** | `candidate_source_layer_id` | `20` | 仅 Decoder 首层 L20 构建候选块池 |
-| **分层候选池** | `candidate_topk_blocks` / `candidate_block_size` | `2048` / `8` | 最多选 2048 个 8-entry 块 = **16,384 候选位置** |
-| **RoPE** | `rope_theta` / `compress_rope_theta` | `10000` / `160000` | 纯 SWA 用 10K 无 YaRN；CSA2 层用 160K + YaRN |
-| **YaRN** | `original_max_position_embeddings` / `factor` | `65536` / `16` | 外推至 `max_position_embeddings = 1,048,576` |
-
-</details>
+这里的 **140** 限制发问的行数，**512** 限制每一行到全局缓存里拿几条，**16,384** 限制每行重选时的候选宽度。不能将三者相加当作缓存长度。
 
 ### 2.3 逐层看谁写缓存，谁重新选位置
 
-沿着图 4 的查询，依次点 **L20、L24、L25**。L20 写入缓存并选位置（Full）。L24 读取 L20 的缓存，重新选位置（Reindex）。L25 沿用 L24 选出的位置（Reuse），再计算自己的注意力权重。
+在下面依次点 L20、L24、L25，再回到 L14 和 L19。特别留意 L14 的注意力配置和 L19 相同的部分。两层虽然都标了压缩比 2，只有 L14 负责创建这一组层共用的记录。
 
 ```widget:ced-csa2
 ```
 
-40 层主干中，2 层只做局部注意力，其余 38 层分成 4 层 Full、4 层 Reindex 和 30 层 Reuse。这样，**只有 4 层写全局缓存，8 层运行索引器**。每个输入 token 平均占用 890 字节的全局缓存，§4.4 会从这 4 层逐项算出这个数。`[D]`
+[配置](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/config.json#L59-L127) 分开定义每层使用的压缩比、KV 源、索引源和候选源。四者共同确定**记录所有者、选择所有者、候选所有者**。例如 L25 的记录来自 L20，选择来自 L24，候选来自 L20。主干 40 层中，只有 4 层写全局缓存，8 层运行全局索引器。所有层都要处理自己的局部窗口。[共享拓扑校验](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/cross_layer.py#L12-L120) [A]
 
 <details class="ch02-note">
-<summary>查看完整层表 · 40 层主干与 3 层 DSpark 草稿层</summary>
-
-`config.json` 的 `compress_ratios` 数组共有 **43 项**（`40` 层主干 + `3` 层 DSpark 草稿层）`[A]`（[`config.json#L60-L104`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/config.json#L60-L104)、[`config.json#L145`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/config.json#L145)）：
+<summary>核对 43 个位置的压缩比与逐层责任表</summary>
 
 ```text
 compress_ratios = [
@@ -197,423 +151,122 @@ compress_ratios = [
 ]
 ```
 
-| 层号 | 角色 | `compress_ratio` | 静态 Attention 模式 | Global KV 来源 | Indexer K 来源 | Top-512 来源 | 分层候选池角色 | 备注 |
-| :--- | :--- | :---: | :--- | :---: | :---: | :---: | :--- | :--- |
-| `L00` | Encoder | `0` | Pure SWA | — | — | — | — | 无 YaRN, `rope_theta=10000` |
-| `L01` | Encoder | `0` | Pure SWA | — | — | — | — | 含 **Engram** (`engram_layer_ids=[1,14]`) |
-| `L02` | Encoder | `2` | **Full** | 自产 (`m=2`) | 自产 (`L02`) | 自算 (`L02`) | — | 2-to-1 门控压缩起点 |
-| `L03–L07` | Encoder | `2` | Reuse (×5) | `L02` | — | `L02` | — | 复用 `L02` KV 与 Top-512 |
-| `L08` | Encoder | `2` | **Full** | 自产 (`m=2`) | 自产 (`L08`) | 自算 (`L08`) | — | 2-to-1 门控压缩起点 |
-| `L09–L13` | Encoder | `2` | Reuse (×5) | `L08` | — | `L08` | — | 复用 `L08` KV 与 Top-512 |
-| `L14` | Encoder | `2` | **Full** | 自产 (`m=2`) | 自产 (`L14`) | 自算 (`L14`) | — | 含 **Engram** (`engram_layer_ids=[1,14]`) |
-| `L15–L19` | Encoder | `2` | Reuse (×5) | `L14` | — | `L14` | — | `L19` 输出即 $H_{L/2}$ |
-| `L20` | Decoder | `1` | **Full** | 自产 (`m=1`, 自 $H_{L/2}$) | 自产 (`L20`) | 自算 (`L20`) | **Candidate Source** | 唯一 Decoder KV 源；生成 2048×8 候选池 |
-| `L21–L23` | Decoder | `1` | Reuse (×3) | `L20` | — | `L20` | — | 复用 `L20` KV 与 Top-512 |
-| `L24` | Decoder | `1` | **Reindex** | `L20` | `L20` | 自算 (`L24`) | Uses `L20` pool | 仅在 ≤16,384 候选位置打分 |
-| `L25–L27` | Decoder | `1` | Reuse (×3) | `L20` | — | `L24` | — | 复用 `L20` KV 与 `L24` Top-512 |
-| `L28` | Decoder | `1` | **Reindex** | `L20` | `L20` | 自算 (`L28`) | Uses `L20` pool | 仅在 ≤16,384 候选位置打分 |
-| `L29–L31` | Decoder | `1` | Reuse (×3) | `L20` | — | `L28` | — | 复用 `L20` KV 与 `L28` Top-512 |
-| `L32` | Decoder | `1` | **Reindex** | `L20` | `L20` | 自算 (`L32`) | Uses `L20` pool | 仅在 ≤16,384 候选位置打分 |
-| `L33–L35` | Decoder | `1` | Reuse (×3) | `L20` | — | `L32` | — | 复用 `L32` KV 与 `L32` Top-512 |
-| `L36` | Decoder | `1` | **Reindex** | `L20` | `L20` | 自算 (`L36`) | Uses `L20` pool | 仅在 ≤16,384 候选位置打分 |
-| `L37–L39` | Decoder | `1` | Reuse (×3) | `L20` | — | `L36` | — | **DSpark 目标层** (`[37,38,39]`) |
-| `L40–L42` | Draft | `0` | DSpark-SWA (×3) | — | — | — | — | 3 层 DSpark 草稿块 (`block_size=5`, `W=128`) |
+| 层 | 职责 | 全局 KV 源 | 本轮选择源 |
+| --- | --- | --- | --- |
+| 0–1 | 纯 SWA | — | — |
+| 2–7 | Full 后接五层 Reuse | 2 | 2 |
+| 8–13 | Full 后接五层 Reuse | 8 | 8 |
+| 14–19 | Full 后接五层 Reuse | 14 | 14 |
+| 20–23 | Full，创建候选，再复用 | 20 | 20 |
+| 24–27 | Reindex 后接三层 Reuse | 20 | 24 |
+| 28–31 | 同上 | 20 | 28 |
+| 32–35 | 同上 | 20 | 32 |
+| 36–39 | 同上，最后三层给草稿提供特征 | 20 | 36 |
+| 40–42 | 独立草稿层，仅局部窗口 | — | — |
 
 </details>
 
----
+## 3. 从压缩向量到注意力输出
 
-## 3. 原理解释
+### 3.1 两个位置怎样压成一条记录
 
-### 3.1 为什么需要 CED（相比 YoCo 的改进）
+取某个全局 KV 源层归一化后的输入 $x_t$。编码器侧的源层分别投影出内容向量 $v_t$ 与门控分数 $g_t$，两者都是 512 维。对压缩组 $G_j=\{2j,2j+1\}$ 的每个通道 $d$ 单独做一次 softmax [A]。
 
-YoCo（You Only Cache Once）让上半层直接共享下半层生成的 KV Cache，将 Prefill 降为约一半。但若简单共享一层，会出现**表示容量不足**与**局部感受野受限**两个问题。CED 的核心设计是**全局与局部双轨解耦** `[B]`（Sec. 2.2, p.9）：
+$$
+p_{t,d}=\frac{\exp(g_{t,d})}{\sum_{u\in G_j}\exp(g_{u,d})},
+\qquad
+z_{j,d}=\sum_{t\in G_j}p_{t,d}v_{t,d}.
+$$
 
-- **Global Attention 轨**：Decoder 侧只需从 Encoder 末层隐藏状态 $H_{L/2}$ 投影出自己的 Global KV（`L20`, `m=1`），完全不需要逐层运行 Decoder 层的完整前向来生成 Global KV。
-- **SWA（Sliding Window Attention）轨**：论文中为每一层保留独立的层内 SWA（窗口 $n_{\text{win}}=128$），保证局部建模深度与逐层细粒度语法/位置依赖。
-- **复杂度跃迁**：当序列长度 $N \gg n_{\text{win}}$ 时，Prefill 主计算从 $\mathcal{O}(NL)$ 降至：
-  $$\mathcal{O}\!\left(\frac{NL}{2} + n_{\text{win}} \cdot \frac{L}{2}\right) \approx \mathcal{O}\!\left(\frac{NL}{2}\right)$$
-  （若不做 Bounded Replay，精确重建 Decoder SWA KV 需要 $\mathcal{O}(n_{\text{win}} \cdot (L/2)^2)$ 的额外重放，即 $128 \times 20 = 2560$ token `[C]`；Bounded Replay 将其压成常数级 $128$–$140$ token。）
-
-### 3.2 CSA2 的三维联合压缩与三大简化
-
-论文 Sec. 2.3 (p.9–10) 将 KV Cache 与 Attention 开销分解为三个可相乘的压缩维度 `[B]`：
-
-1. **条目维度（Entry Size）**：继承并演进自 MLA 的单共享 latent 向量（`head_dim=512`, `num_key_value_heads=1`），配合 **FP4 E2M1 + E4M3/16** 存储量化（288 B/entry，对比 FP8 528 B/entry 近乎减半）。
-2. **序列维度（Sequence Length）**：Encoder 侧每 `m=2` 个 token 门控池化为一个压缩 KV 条目（条目数直接减半）；Decoder 侧使用 `m=1` 无压缩特例保留高分辨率语义。
-3. **层维度（Layer Depth）**：40 层只有 4 个 KV source（`[2, 8, 14, 20]`），只有 8 个 Indexer source（`[2, 8, 14, 20, 24, 28, 32, 36]`），**cache 共享与 Top-K 索引复用完全解耦**。
-
-相比 DeepSeek-V4 的 CSA，CSA2 还做了两项关键简化 `[B]`（Sec. 2.3, p.10）：
-- **移除重叠压缩窗口与压缩内绝对位置编码**：V4 CSA 从 $2m$ 个原始条目重叠生成 1 个压缩条目，且带有绝对位置嵌入；CSA2 改为**非重叠**的 `m` 个连续 token 门控加权池化，消除重叠与冗余位置编码。
-- **Indexer K 直接从 Main KV pre-RoPE latent 投影**：取代 CSA 从隐藏状态 `x` 单独压缩一条分支的做法，既减少参数和算力，又保证 Indexer K 与 Main KV 严格对齐。
-
-### 3.3 Hierarchical Sparse Indexer（两级筛选）
-
-在 1M 上下文中，即便 Decoder 只剩 5 个 Indexer 层（`L20, L24, L28, L32, L36`），如果每个 Reindex 层都扫全量历史，Decode 阶段打分开销仍与上下文长度 $N$ 线性增长。**Hierarchical Sparse Indexer** 仅用于 Decoder（`candidate_source_layer_id = 20`）`[B]`（Sec. 2.3.2, p.11–12）：
-
-- **Level 1（L20 Full Mode）**：扫描全部因果可见的 Main KV 位置（`m=1`），既选出自己的 `Top-512` 作为 Attention 索引，又按连续 `block_size = 8` 划分为块，取每块内**最大** Indexer 分数，保留分数最高的 `2048` 块，形成最多 $2048 \times 8 = 16,384$ 个候选位置。
-  - **关键工程保护（未满末块强制置 $+\infty$）**：当前 query 所在的最后一个 block 可能只填入了 1–7 个 token，容易被历史满块挤出；源码将其分数强制设为 `torch.inf`（[`model.py#L605-L606`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L605-L606)、[`candidate_blocks.py#L119-L120`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/candidate_blocks.py#L119-L120)），保证最新上下文永远在候选池内。
-- **Level 2（L24, L28, L32, L36 Reindex Mode）**：只在共享的 ≤16,384 个候选位置内用各自独立的 `wq_b` 和 `weights_proj` 打分并选出自己的 `Top-512`。每层打分复杂度从 $\mathcal{O}(N)$ 降为**常数 $\mathcal{O}(16,384)$**！
-- **Train-aware**：该候选域限制在 Post-Training 阶段即以相同规则施加，确保深层 Reindex 层的权重适配该搜索空间 `[B]`（Sec. 2.3.2, p.12）。
-
-### 3.4 为什么 FP4 主 KV Cache 可以省略全局 Scale（NVFP4 → per-16 E4M3）
-
-标准 NVFP4 采用两级缩放（per-16 E4M3 局部 scale + per-tensor/row FP32 全局 scale）。V4.1-Flash 省略了第二级全局 scale `[B]`（Sec. 2.4.4, p.14），数学依据如下：
-
-1. Main KV 经过 `kv_norm`（RMSNorm），其训练权重最大绝对值约为 `1`；
-2. 归一化后 `d = 512` 维 latent 的 $L_2$ 范数上限约为 $\sqrt{512} \approx 22.6$；
-3. RoPE 是正交变换，严格保持 $L_2$ 范数，因此旋转后任意单通道的绝对值上界仍为 $\sqrt{512} \approx 22.6$（训练中观测到的实际最大值约 `10`）；
-4. E2M1（最大值 `6`）乘以 E4M3（最大值 `448`）可表示动态范围高达 $448 \times 6 = 2688 \gg 22.6$，且下界 `E4M3_min_normal × E2M1_max` 远低于激活幅度。省略全局 scale 后精度无损，同时大大简化了 KV Cache 物理布局与反量化 kernel。
-5. **为何在 RoPE 之后量化？** 论文实验表明在 RoPE 之前量化仅带来极微弱精度提升，却会在 Decode 时引入额外的在线旋转开销，因此统一采用 **Post-RoPE 量化** `[B]`（Sec. 2.4.4, p.14）。
+例子取两维。两个位置的内容为 $(2,10)$ 和 $(6,2)$，门分数为 $(\ln3,0)$ 和 $(0,\ln3)$。第一维给前一个位置 3/4 的权重，第二维给后一个位置 3/4。池化后得到 $(3,4)$。如果先把两个位置直接平均，得到的是 $(4,6)$。因此门控压缩能在不同通道保留不同位置的特征 [D]。
 
----
-
-## 4. 数学公式与张量维度演进
-
-### 4.1 跨代演进总览：MLA（V3）→ DSA（V3.2-Exp）→ CSA2（V4.1-Flash）
-
-> [!IMPORTANT]
-> **防串代警戒线**：DeepSeek-V3 与 V3.2-Exp 的 `kv_lora_rank=512`、`qk_nope_head_dim=128`、`qk_rope_head_dim=64`、`v_head_dim=128`（单头展开拼接 `512+64=576`）**绝不能**套用到 V4.1-Flash！V4.1-Flash 取消了 `wkv_b` 上投影，采用**单一 `head_dim=512` 共享向量（内含 `448` nope + `64` rope）+ 8 组低秩输出投影 `wo_a / wo_b`** `[A]`。
-
-| 维度 / 机制 | DeepSeek-V3 (MLA) `[A]` | DeepSeek-V3.2-Exp (DSA) `[A]` | DeepSeek-V4.1-Flash (CSA2) `[A][B]` |
-| :--- | :--- | :--- | :--- |
-| 源码依据 | [`DeepSeek-V3/inference/model.py#L76-L79,L430-L495`](https://github.com/deepseek-ai/DeepSeek-V3/blob/9b4e9788e4a3a731f7567338ed15d3ec549ce03b/inference/model.py#L76-L79) | [`DeepSeek-V3.2-Exp/inference/model.py#L76-L90,L435-L487`](https://github.com/deepseek-ai/DeepSeek-V3.2-Exp/blob/87e509a2e5a100d221c97df52c6e8be7835f0057/inference/model.py#L76-L90) | [`hf_v41_flash/config.json#L25-L34,L59-L127`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/config.json#L25-L34) |
-| 主 KV 维度构成 | `kv_lora_rank=512` + `k_pe=64` (**576**) | 同 V3 (`512 + 64 = 576`) | 单一共享 `head_dim=512` (**448 nope + 64 rope**) |
-| 解码矩阵吸收 | 需要 `wkv_b` (`512 → H×(128+128)`) 吸收进 Q/O | 同 V3 | **无 `wkv_b`**：直接做 64-head × 1-KV MQA |
-| 输出投影 | `wo: [H×128 → dim]` | 同 V3 | 分组低秩：`wo_a: 8×[4096→1024]`, `wo_b: [8192→5120]` |
-| Indexer | 无（全量稠密因果注意力） | `64` 头, `d=128`, `topk=2048`, FP8+Hadamard 旋转 | `32` 头, `d=128`, `topk=512`, **MXFP4 无 Hadamard** |
-| 分层候选池 | 无 | 无 | 有（`L20` 选 2048×8=16,384 位置） |
-| 序列压缩比 `m` | `1`（无压缩） | `1`（无压缩） | Encoder `2` / Decoder `1`（非重叠门控池化） |
-| 跨层复用 | 无 | 无 | 4 KV 源 / 8 Indexer 源 / 30 Reuse 层 |
-| 主 KV 精度 | BF16 / FP8 | BF16 / FP8 | **FP4 E2M1 + E4M3/16**（SWA 保留 MXFP8） |
-| Global KV/token | 全层独立存储 | 全层独立存储（另加每层 FP8 index K） | **890 bytes/token**（约 V4-Flash 的 1/4、V1 的 1/437 `[B]`） |
+[Compressor.forward](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L458-L485) 在压缩比 2 的路径上以 FP32 做池化，再转回输入精度，最后执行 RMSNorm。压缩比 1 的 L20 直接做投影和归一化，连门控矩阵都不需要。比例为 0 表示没有全局路径。
 
-### 4.2 三代核心公式推导
+组 $j$ 的旋转位置取第一行 $2j$，能开始被查到却要等第二行 $2j+1$。一般地，零基查询 $t$ 可见的完整组数是 $\lfloor(t+1)/r\rfloor$，组的旋转位置是 $jr$。[参考实现](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L536-L568) 分两步计算。若把可见条件错写成 $jr\le t$，七行例子的最后一个查询就能读到尚未完成的第四组。
 
-#### (1) MLA（DeepSeek-V3）
-$$c_t^{KV} = \text{RMSNorm}(x_t W^{DKV}) \in \mathbb{R}^{512}, \qquad k_t^{R} = \text{RoPE}(x_t W^{KR}) \in \mathbb{R}^{64}$$
-Decode 矩阵吸收形式（`wkv_b` 被吸收进 $q_t^C$ 与输出）：
-$$\tilde{q}_{t,h}^{C} = q_{t,h}^{C} (W_{h}^{UK})^\top \in \mathbb{R}^{512}, \qquad s_{t,h,j} = \frac{\langle \tilde{q}_{t,h}^{C}, c_j^{KV} \rangle + \langle q_{t,h}^{R}, k_j^{R} \rangle}{\sqrt{d_k}}$$
-$$o_{t,h} = \left(\sum_j \alpha_{t,h,j} c_j^{KV}\right) (W_h^{UV})^\top \in \mathbb{R}^{128}$$
+### 3.2 为什么在旋转前分开
 
-#### (2) DSA（DeepSeek-V3.2-Exp）
-在 MLA 基础上引入 Lightning Indexer（带 Hadamard 旋转 `H` 与 FP8 量化）：
-$$q_{t,h}^{I} = \text{Quant}_{\text{FP8}}\!\big(\mathcal{H}(\text{RoPE}(q_t^{r} W^{IQ}_h))\big), \qquad k_{j}^{I} = \text{Quant}_{\text{FP8}}\!\big(\mathcal{H}(\text{RoPE}(\text{LN}(x_j W^{IK})))\big)$$
-$$I_{t,j} = \sum_{h=1}^{64} w_{t,h} \cdot \text{ReLU}\!\left(\langle q_{t,h}^{I}, k_j^{I} \rangle\right), \qquad \mathcal{S}_t = \text{TopK}(I_{t,:},\; k=2048)$$
-其中 $w_{t,h} = (x_t W^w)_h \cdot \frac{1}{\sqrt{64 \cdot 128}}$（注：V3.2-Exp 每层仍独立保存 `c_t^{KV}`, `k_t^R` 与 `k_j^I`，不省主 KV 存储）。
+记池化和归一化后的向量为 $c_j$。它被送到两个分支。$R_p$ 只对末尾 64 个通道施加位置 $p$ 的旋转。下面的 $Q$ 表示按各自规则量化。
 
-#### (3) CED + CSA2（DeepSeek-V4.1-Flash）
+$$
+m_j=Q_{\rm main}(R_{jr}c_j),\qquad
+k^I_j=Q_{\rm index}\left(R_{jr}\mathrm{RMSNorm}(W_k^I c_j)\right).
+$$
 
-**① CED 跨半区输入（$l \in \{20,\dots,39\}$）**：
-$$x_{\text{kvsrc}}^{(20)} = \text{RMSNorm}\!\left(\text{hc\_pre}(H_{L/2})\right) \in \mathbb{R}^{B \times S \times 5120}$$
-其中 Encoder（`L02, L08, L14`）使用自身层 `attn_norm(hc_pre(H_l))`。
-
-**② 非重叠门控压缩（Compressor，`m=2` 时在 FP32 执行）**：
-对于第 $j$ 个压缩组 $G_j = \{j m, \dots, (j+1)m - 1\}$（`m=1` 时退化为无门控线性投影）：
-$$v_t = x_t W^{KV} \in \mathbb{R}^{512}, \qquad g_t = x_t W^{\text{gate}} \in \mathbb{R}^{512}$$
-$$\bar{c}_j = \text{RMSNorm}\!\left(\sum_{t \in G_j} \text{softmax}_{t \in G_j}(g_t) \odot v_t\right) \in \mathbb{R}^{512}$$
-（其中 `softmax` 沿组内时间维逐通道独立计算 `[A]`，[`model.py#L475`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L475)、[`compress.py#L151-L159`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/compress.py#L151-L159)。）
-
-**③ 写缓存前的分叉（Pre-RoPE → Indexer K & Main KV）**：
-- **Main KV**（按组首 token 位置 $p_j = j \cdot m$ 施加 `compress_rope_theta=160000` 的 RoPE，再做 per-16 E4M3 FP4 量化）：
-  $$\hat{c}_j = Q_{\text{FP4,g16,E4M3}}\!\big([\bar{c}_{j,:448},\; \text{RoPE}_{p_j}(\bar{c}_{j,448:})]\big)$$
-- **Indexer K**（从**旋转前**的 $\bar{c}_j$ 投影，再施加位置 $p_j$ 的 RoPE，并做 MXFP4 per-32 UE8M0 量化，**无 Hadamard 旋转**）：
-  $$k_j^I = Q_{\text{MXFP4,g32,UE8M0}}\!\big(\text{RoPE}_{p_j}(\text{RMSNorm}(\bar{c}_j W^{IK}))\big) \in \mathbb{R}^{128}$$
-
-**④ Hierarchical Lightning Indexer（32 头，候选域 $\mathcal{C}_t$）**：
-$$q_{t,h}^I = Q_{\text{MXFP4,g32,UE8M0}}\!\big(\text{RoPE}_t(q_t^r W^{IQ}_h)\big) \in \mathbb{R}^{128}, \quad q_t^r = \text{RMSNorm}(x_t W^{QA}) \in \mathbb{R}^{1280}$$
-$$I_{t,j} = \sum_{h=1}^{32} \underbrace{\frac{(x_t W^w)_h}{\sqrt{32 \cdot 128}}}_{\text{weight}} \cdot \text{ReLU}\!\left(\langle q_{t,h}^I, k_j^I \rangle\right)$$
-- 因果可见长度：$\text{clen}_t = \lfloor (t+1) / m \rfloor$（压缩组只有在其最后一个 token 到达后才可见 `[A]`，[`model.py#L565`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L565)）。
-- 仅 `L20` 生成块级候选池（`block_size=8`, `topk_blocks=2048`）：
-  $$B_{t,b} = \begin{cases} +\infty & b = \lfloor (\text{clen}_t - 1)/8 \rfloor \text{（强制保留当前末块）}\\ \max_{j \in [8b, 8b+7]} I_{t,j} & \text{otherwise}\end{cases}$$
-  $$\mathcal{C}_t = \bigcup_{b \in \text{Top-2048}(B_{t,:})} [8b, 8b+7] \quad (|\mathcal{C}_t| \le 16,384)$$
-- `L24/28/32/36`（Reindex 层）仅在 $j \in \mathcal{C}_t$ 上计算 $\mathcal{S}_t = \text{Top-512}(I_{t,j})$；`L02/08/14/20` 在全部因果位置上选取 `Top-512`。
-
-**⑤ 联合 Sparse Attention + Learnable Attn Sink + 逆 RoPE + 分组低秩输出**：
-将局部 SWA KV（MXFP8, 窗口 $W=128$）与选中的 Global KV（FP4, Top-512）沿 KV 序列维拼接为统一池 $\mathcal{K}_t$（最多 $128+512=640$ 个 KV 槽位），对每个 head $h \in \{1,\dots,64\}$：
-$$o_{t,h} = \frac{\sum_{j \in \mathcal{K}_t} \exp(s_{t,h,j} - M_{t,h})\, k_j}{\sum_{j \in \mathcal{K}_t} \exp(s_{t,h,j} - M_{t,h}) + \exp(\text{sink}_h - M_{t,h})}, \qquad s_{t,h,j} = \frac{\langle q_{t,h}, k_j \rangle}{\sqrt{512}}$$
-其中 $\text{attn\_sink} \in \mathbb{R}^{64}$ 为每头可学习标量 `[A]`（[`model.py#L640`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L640)、[`kernel.py#L382-L385`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/kernel.py#L382-L385)）。随后对输出尾部 64 维执行**共轭逆 RoPE**（以消除 query 的旋转，使 Value 缓存与 Key 缓存共享同一份旋转后存储！）：
-$$\tilde{o}_{t,h,448:} = \text{RoPE}_t^{-1}(o_{t,h,448:})$$
-最后按 `o_groups=8` 分组投影回残差流（每组 $8\times 512=4096$ 维）：
-$$u_{t,g} = \tilde{o}_{t,g} W_{o,a}^{(g)} \in \mathbb{R}^{1024}\;(g=1\dots 8), \qquad y_t = [u_{t,1};\dots;u_{t,8}] W_{o,b} \in \mathbb{R}^{5120}$$
-
-### 4.3 张量维度流转表（单步 Decode $B=b, S=1$ 与 Prefill $B=b, S=s$）
-
-| 阶段 | 张量 | 形状（TP/world_size=1） | 精度（存储 / 计算） |
-| :--- | :--- | :--- | :--- |
-| 输入 | `x` | `[b, s, 5120]` | BF16 / FP8 dynamic |
-| Q 压缩 | `qr = q_norm(wq_a(x))` | `[b, s, 1280]` | BF16 |
-| Q 展开 | `q = wq_b(qr)` | `[b, s, 64, 512]` | BF16（DeepInfer 融合进 `32768` 或 `36864`） |
-| SWA KV | `window_kv` | `[b, W=128, 512]`（或 `[b, s, 512]` prefill） | **MXFP8**（512B + 16B = 528 B/tok） |
-| Main KV (m=2/1) | `compress_kv` | `[b, ⌊(p+s)/m⌋, 512]` | **FP4 E2M1**（256B + 32B E4M3 = 288 B/entry） |
-| Indexer K | `index_k` | `[b, ⌊(p+s)/m⌋, 128]` | **MXFP4**（64B + 4B UE8M0 = 68 B/entry） |
-| Indexer Q | `iq` | `[b, s, 32, 128]` | **MXFP4** |
-| Indexer Weights | `weights` | `[b, s, 32]` | BF16 / FP32 |
-| 候选块 (L20) | `block_candidate_idxs` | `[b, s, 2048]` int32 | 每块 8 位置 → ≤16,384 候选 |
-| Sparse Indices | `topk_idxs` | `[b, s, 128 + 512]` int32 | SWA 槽 + Global Top-512 槽 |
-| Core Attn 输出 | `o` | `[b, s, 64, 512]` → `[b, s, 8, 4096]` | BF16 / (FP8, sf) |
-| 分组输出投影 | `wo_a → wo_b` | `[b, s, 8, 1024]` → `[b, s, 5120]` | BF16 / FP8 |
-
----
-
-### 4.4 FP4 主 KV Cache 精确字节推导：**验证 890 bytes/token**
-
-> [!TIP]
-> 结论先行：**890 bytes/token** = **Global KV Cache**（含 Main KV 与 Indexer K 及其全部 scale，**已包含**位于 `head_dim=512` 尾部的 64 维 RoPE，**不含**独立存放在 DRAM 短期池的 SWA KV）。
-
-下面从 `config.json` 与 `DeepInfer` 的 [`cache_common.py#L95-L120`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cache_common.py#L95-L120) 逐项精确核算：
-
-#### 第一步：每单个压缩条目（Entry）的字节数
-
-| 子缓存 | 逻辑元素数 | 量化数据格式 | 数据字节 | Scale 格式与粒度 | Scale 字节 | 单 Entry 小计 | 源码确认 |
-| :--- | :---: | :--- | :---: | :--- | :---: | :---: | :--- |
-| **Main KV**（含 448 nope + 64 rope） | `512` | FP4 E2M1（0.5 B/elem） | $512 \times 0.5 = 256\text{ B}$ | E4M3（1 B），每 **16** 通道 1 个 | $512 / 16 \times 1 = 32\text{ B}$ | **288 B** | `V41_FP4_FORMAT` `[A]` |
-| **Indexer K** | `128` | FP4 E2M1（0.5 B/elem） | $128 \times 0.5 = 64\text{ B}$ | UE8M0（1 B），每 **32** 通道 1 个 | $128 / 32 \times 1 = 4\text{ B}$ | **68 B** | `FP4_INDEX_KV_FORMAT` `[A]` |
-| **单 Entry 合计** | — | — | **320 B** | — | **36 B** | **356 B** | $288 + 68 = 356$ `[D]` |
-
-*(核验：RoPE `64` 维占 `head_dim=512` 中的 64 个通道，即 $64 \times 0.5 + 4 = 36\text{ B}$，已被包含在 Main KV 的 288 B 之内，**不额外叠加**！论文 p.14 明示 "The non-RoPE and RoPE components use the same quantization format" `[B]`。)*
-
-#### 第二步：折算到全模型 4 个 KV source 层的每 Token 平均字节数
-
-| 层组 | KV Source 层 ID | 层数 | `compress_ratio` | 等效 Entry / token | Main KV 数据 | Main KV Scale (E4M3) | Indexer K 数据 | Indexer K Scale (UE8M0) | 每 Token 小计 |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Encoder** | `L02, L08, L14` | 3 | `2` | $3 \times \frac{1}{2} = 1.5$ | $1.5 \times 256 = 384\text{ B}$ | $1.5 \times 32 = 48\text{ B}$ | $1.5 \times 64 = 96\text{ B}$ | $1.5 \times 4 = 6\text{ B}$ | **534 B** |
-| **Decoder** | `L20` | 1 | `1` | $1 \times \frac{1}{1} = 1.0$ | $1.0 \times 256 = 256\text{ B}$ | $1.0 \times 32 = 32\text{ B}$ | $1.0 \times 64 = 64\text{ B}$ | $1.0 \times 4 = 4\text{ B}$ | **356 B** |
-| **Global KV 总计** | **4 层** | **4** | — | **2.5** | **640 B** | **80 B** | **160 B** | **10 B** | **890 B** |
-
-$$\underbrace{3 \times \frac{1}{2} \times (256 + 32 + 64 + 4)}_{\text{Encoder: } 1.5 \times 356 = 534\text{ B}} + \underbrace{1 \times \frac{1}{1} \times (256 + 32 + 64 + 4)}_{\text{Decoder: } 1.0 \times 356 = 356\text{ B}} = 2.5 \times 356 = \mathbf{890\;\text{bytes/token}}$$
-
-与官方技术报告 Abstract (p.1) 与 Conclusion (p.37) 给出的 **890 bytes per token** **分字节不差完全吻合** `[A][B]`！
-
-#### 第三步：顺带核算 SWA KV Cache（独立状态池，不计入 890 B/token）
-
-- 格式 `V41_FORMAT`：MXFP8（`512` B E4M3 data + `512/32 = 16` B UE8M0 scale = **528 B/token**）`[A]`（[`cache_common.py#L95-L103`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cache_common.py#L95-L103)、[`cache_engine.py#L155-L157`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/worker/cache_engine.py#L155-L157)）。
-- 生产问答的 DRAM 短期池大小（仅前 20 层 Encoder SWA，保留 `128` 窗口 + `6` 投机回退 = `134` token/seq）：
-  $$\text{state\_size\_to\_disk} = 20 \times 134 \times 528\text{ B} = \mathbf{1,415,040\;\text{B}} \approx 1.35\;\text{MiB/seq}$$
-  与 [`inference_deployment_qa.md#L223`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L223) 一致 `[B]`。开源运行时另按最大推测宽度预留，保存切片和 P→D 传输量见[第 12 章第 4 节](./12_KVCache与存储系统.md)。
-
----
-
-## 5. 真实源码定位
-
-| 模块职责 | 仓库 / 文件路径 | 关键类 / 函数与永久链接（精确行号） |
-| :--- | :--- | :--- |
-| 模型完整配置 | `HF:DeepSeek-V4.1-Flash/config.json` | [`config.json#L22-L156`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/config.json#L22-L156) |
-| 门控压缩参考实现 | `HF:DeepSeek-V4.1-Flash/inference/model.py` | [`Compressor#L429-L485`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L429-L485) |
-| 分层索引器参考实现 | `HF:DeepSeek-V4.1-Flash/inference/model.py` | [`Indexer#L488-L581`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L488-L581)、[`select_candidate_blocks#L584-L611`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L584-L611) |
-| CSA2 Attention 参考实现 | `HF:DeepSeek-V4.1-Flash/inference/model.py` | [`Attention#L614-L791`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L614-L791)、[`SharedAttentionRuntime#L1169-L1183`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L1169-L1183) |
-| FP4 / FP8 TileLang 量化核 | `HF:DeepSeek-V4.1-Flash/inference/kernel.py` | [`fp4_quant_kernel#L128-L181`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/kernel.py#L128-L181)、[`sparse_attn_kernel#L311-L389`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/kernel.py#L311-L389) |
-| Attention 后端分发 | `DeepInfer/.../layers/attention_backend.py` | [`prefill_attn_varlen_sparse#L25-L70`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/attention_backend.py#L25-L70)、[`decode_mla_mqa_sparse#L73-L139`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/attention_backend.py#L73-L139) |
-| YoCo 截断元数据与视图 | `DeepInfer/.../input_metadata/yoco.py` | [`YocoMetadataMixin#L32-L196`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/input_metadata/yoco.py#L32-L196) |
-| YoCo 边界裁剪算子 | `DeepInfer/.../models/v4_modules/yoco.py` | [`compact_yoco_boundary#L112-L144`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/yoco.py#L112-L144) |
-| 跨层共享拓扑校验 | `DeepInfer/.../models/v4_modules/cross_layer.py` | [`SharedLayerTopology#L12-L217`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/cross_layer.py#L12-L217)、[`CrossLayerRuntime#L230-L279`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/cross_layer.py#L230-L279) |
-| 生产级 V4Attention | `DeepInfer/.../models/v4_modules/attn.py` | [`_compute_kv_ca_index#L558-L622`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L558-L622)、[`_store_yoco_full_kv#L731-L782`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L731-L782)、[`forward#L813-L979`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L813-L979) |
-| V4.1-Flash 融合投影 | `DeepInfer/.../models/v4_modules/v41f_projections.py` | [`init_v41f_wv_o_proj#L35-L50`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/v41f_projections.py#L35-L50)、[`v41f_qkv_lora_decode#L125-L154`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/v41f_projections.py#L125-L154) |
-| 分层索引器生产实现 | `DeepInfer/.../models/v4_modules/index_attn.py` | [`_topk_candidate_block#L201-L223`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/index_attn.py#L201-L223)、[`_topk_decode#L453-L511`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/index_attn.py#L453-L511) |
-| KV Cache 物理格式定义 | `DeepInfer/.../tilelang_ops/cache_common.py` | [`V41_FORMAT / V41_FP4_FORMAT / FP4_INDEX_KV_FORMAT#L95-L125`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cache_common.py#L95-L125) |
-| TileLang 核心 CUDA 算子 | `DeepInfer/.../tilelang_ops/cuda/` | [`compress.py#L31-L208`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/compress.py#L31-L208)、[`candidate_blocks.py#L16-L225`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/candidate_blocks.py#L16-L225)、[`store_kv_cache.py#L29-L239`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/store_kv_cache.py#L29-L239)、[`swa_index.py#L8-L73`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/swa_index.py#L8-L73) |
-| YoCo 边界触发点 | `DeepInfer/.../models/{deepseek,decoder_layer}.py` | [`deepseek.py#L218-L236`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L218-L236)、[`decoder_layer.py#L134-L153`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/decoder_layer.py#L134-L153) |
-
----
-
-## 6. 逐行中文源码注释与深度解剖
-
-### 6.1 HF 参考实现：`Attention._compress_kv` 与 FP4 / MXFP4 量化分流
-
-节选自 [`hf_v41_flash/inference/model.py#L740-L791`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L740-L791) `[A]`：
-
-```python
-    def _compress_kv(self, x, qr, start_pos, offset):
-        bsz, seqlen, _ = x.size()
-        ratio = self.compress_ratio
-        # 只有完整的压缩组才会对外可见，避免半成品进入 Attention 或 Indexer
-        compress_len = (start_pos + seqlen) // ratio
-        latent = None
-        if self.is_kv_source:
-            # 仅 L02/L08/L14/L20 会运行 Compressor，并发布 cache 句柄到全局单例 shared_attn
-            latent = self.compressor(x, start_pos)
-            shared_attn.compress_kv = self.compress_kv_cache
-        # 关键顺序！Indexer 需要的是 RoPE 之前的 latent（wk 之后再单独旋转），
-        # 因此必须在下方 apply_rotary_emb 和原地量化覆写 latent 之前调用
-        idxs = self._compress_topk_idxs(x, qr, latent, start_pos, offset, compress_len)
-        if latent is not None:
-            # 每个压缩条目代表其组的第一个 token 位置 j * ratio（Decode 时为刚凑满组的起始位置）
-            freqs = (
-                self.freqs_cis[: seqlen - seqlen % ratio : ratio]
-                if start_pos == 0
-                else self.freqs_cis[start_pos + 1 - ratio].unsqueeze(0)
-            )
-            apply_rotary_emb(latent[..., -self.rope_head_dim :], freqs)
-            # 核心量化区别：Main KV 用 group=16 + E4M3 scale（288 B/entry）；
-            # 而 Indexer K（见 Indexer.forward L546）用 group=32 + UE8M0 scale（68 B/entry）
-            fp4_act_quant(latent, 16, True, scale_dtype=torch.float8_e4m3fn)
-            self.compress_kv_cache[:bsz, start_pos // ratio : start_pos // ratio + latent.size(1)] = latent
-        # 先写后读，确保返回的切片包含本步刚提交的压缩条目
-        return shared_attn.compress_kv[:bsz, :compress_len], idxs
-```
-
-紧接着看 `Attention.forward` 的联合注意力与分组低秩输出投影：
-
-```python
-        kv, topk_idxs = self._window_kv(x, freqs_cis, start_pos)  # SWA: MXFP8, 528 B/tok
-        if self.compress_ratio:
-            compress_kv, compress_idxs = self._compress_kv(x, qr, start_pos, kv.size(1))
-            # 将 SWA KV 与 Global KV 在同一张量上拼接，只需一次 sparse_attn 调用
-            kv = torch.cat([kv, compress_kv], dim=1)
-            topk_idxs = torch.cat([topk_idxs, compress_idxs], dim=-1)
-
-        o = sparse_attn(q, kv, self.attn_sink, topk_idxs, self.softmax_scale)
-        # 逆 RoPE：消除 query 位置旋转，使 Value 与 Key 共享同一份 Post-RoPE 缓存
-        apply_rotary_emb(o[..., -rd:], freqs_cis, True)
-
-        # wo_a 是 8 组块对角矩阵：每组仅投影自己的 8 个头 (8 * 512 = 4096 -> 1024)
-        o = o.view(bsz, seqlen, self.n_local_groups, -1)
-        act_quant(o, fp8_block_size, scale_fmt, scale_dtype, True)
-        wo_a = self.wo_a.weight.view(self.n_local_groups, self.o_lora_rank, -1)
-        o = torch.einsum("bsgd,grd->bsgr", o, wo_a)
-        x = self.wo_b(o.flatten(2))  # [b, s, 8*1024=8192] -> [b, s, 5120]
-        return x
-```
-
-### 6.2 HF 参考实现：`Indexer.forward` 与 `select_candidate_blocks`
-
-节选自 [`hf_v41_flash/inference/model.py#L537-L611`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L537-L611) `[A]`：
-
-```python
-        # 若本层拥有 Indexer K（即 L02/L08/L14/L20）且压缩组已凑满
-        if self.owns_k and latent is not None:
-            freqs = (
-                self.freqs_cis[: seqlen - seqlen % ratio : ratio]
-                if start_pos == 0
-                else self.freqs_cis[start_pos + 1 - ratio].unsqueeze(0)
-            )
-            k = self.k_norm(self.wk(latent))               # 512 -> 128，从 Pre-RoPE Main KV 投影
-            apply_rotary_emb(k[..., -rd:], freqs)          # 尾部 64 维施加 RoPE
-            fp4_act_quant(k, fp4_block_size, True)         # MXFP4: group=32, UE8M0 scale（无 Hadamard!）
-            self.k_cache[:bsz, start_pos // ratio : start_pos // ratio + k.size(1)] = k
-        if self.owns_k:
-            shared_attn.index_k = self.k_cache
-
-        q = self.wq_b(qr).unflatten(-1, (self.n_local_heads, self.index_head_dim))  # 1280 -> 32x128
-        apply_rotary_emb(q[..., -rd:], self.freqs_cis[start_pos:end_pos])
-        fp4_act_quant(q, fp4_block_size, True)             # 与 k 对称的 MXFP4 伪量化
-
-        index_k = shared_attn.index_k[:bsz, : end_pos // ratio]
-        # 缩放系数融合了 head 维 1/sqrt(128) 与头数平均 1/sqrt(32)
-        weights = self.weights_proj(x) * (self.softmax_scale * self.n_heads**-0.5)
-        index_score = torch.einsum("bshd,btd->bsht", q, index_k)
-        # ReLU 加权求和，得到每个 query 对每个压缩位置的标量相关性分数
-        index_score = (index_score.relu_() * weights.unsqueeze(-1)).sum(dim=2)
-        ...
-        if self.is_candidate_source:                       # 仅 L20 触发
-            shared_attn.candidates = select_candidate_blocks(
-                index_score, compress_lens, self.candidate_topk_blocks, self.candidate_block_size
-            )
-        elif self.uses_candidates:                         # L24/L28/L32/L36 仅在候选池内选 Top-512
-            index_score = index_score.masked_fill(~shared_attn.candidates, -torch.inf)
-```
-
-而在 `select_candidate_blocks` 中：
-
-```python
-    scores = F.pad(logits, (0, -width % block_size), value=-torch.inf)
-    scores = scores.unflatten(-1, (-1, block_size)).amax(dim=-1)  # 块内取 max
-    num_blocks = scores.size(-1)
-    # 关键工程细节：把当前 query 所在的最末块（可能未填满 8 个位置）强制置 +inf，
-    # 避免最新 token 被历史满块挤出候选池
-    last = (compress_lens - 1) // block_size
-    scores = scores.masked_fill(torch.arange(num_blocks, device=logits.device) == last, torch.inf)
-    top = scores.topk(min(topk_blocks, num_blocks), dim=-1)
-    keep = torch.zeros_like(scores, dtype=torch.bool).scatter_(-1, top.indices, top.values > -torch.inf)
-    return keep.repeat_interleave(block_size, dim=-1)[..., :width]
-```
-
-### 6.3 生产级引擎 `DeepInfer`：Attention 后端与 YoCo 边界裁剪
-
-#### (1) `attention_backend.py`：Prefill / Decode 双路径融合分发
-
-节选自 [`DeepInfer/.../layers/attention_backend.py#L49-L70,L103-L139`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/attention_backend.py#L49-L70) `[A]`：
-
-```python
-    # Prefill 分支：若启用 fused_norm_rope_cast_kwargs，一次 kernel 完成
-    # q norm + q RoPE + 稀疏 Attention + o 逆 RoPE + per-32 FP8 量化输出
-    if fused_norm_rope_cast_kwargs is not None:
-        output_fp8, output_sf, _max_logits, lse = fused_norm_rope_attn_rope_cast.prefill(
-            q=query,
-            kv=kv_a_with_mqa,
-            indices=index_topk.unsqueeze(1),
-            sm_scale=softmax_scale,
-            attn_sink=attn_sink,
-            topk_length=index_length,
-            **fused_norm_rope_cast_kwargs,
-        )
-        return (output_fp8, output_sf), lse
-```
-
-而在 Decode 分支（`decode_mla_mqa_sparse`），**不把 SWA KV 与 Global KV 物理拼接**，而是利用 `FlashMLA`（当前仅支持 NVIDIA `SM100/SM103` 与华为昇腾 `dav-3510`，已移除 Hopper 支持 `[A]`）的 `k_cache`（主路径传入 `swa_cache`）与 `extra_k_cache`（传入 `ca_cache`）双指针参数直接从两块分页缓存中零拷贝读取 `[A]`（[`attn.py#L699-L706`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L699-L706)）：
-
-```python
-        if self.use_swa:
-            attn_kv_args = dict(
-                key_cache=kv_cache.swa_cache,                  # 528 B/tok MXFP8 state ring
-                indices_in_kvcache=kv_swa_index,               # [total_q, 128]
-                key_cache_extra=kv_cache.ca_cache,             # 288 B/entry FP4 paged cache
-                indices_in_kvcache_extra=kv_ca_index,          # [total_q, 512]
-                index_length_extra=dense_index_len,
-            )
-```
-
-#### (2) `yoco.py` + `decoder_layer.py` + `attn.py`：Decoder Bounded Replay 边界
-
-在 `L20`（`yoco_boundary_layer_idx`）处：
-1. [`deepseek.py#L224-L226`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L224-L226) 将 `input_metadata` 切换为 `get_consumer_view()`（compact 布局，总行数由 `total_q` 降至 `total_q_c`），并把原始 full metadata 暂存进 `cross_layer_runtime.consumer_full_metadata`；
-2. [`decoder_layer.py#L137-L141`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/decoder_layer.py#L137-L141) 调用 `compact_yoco_boundary()`，返回裁剪后的 `compact_inputs` 和完整 `full_inputs`，并立即对 `full_inputs` 做一次 `attn_norm_forward` 存入 `cross_layer_runtime.consumer_full_hidden`；
-3. [`attn.py#L731-L782`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L731-L782) 的 `_store_yoco_full_kv()` 使用 `consumer_full_hidden` 与 `consumer_full_metadata` 把全长 `0..N-1` 的 Main KV（FP4）与 Indexer K（MXFP4）写入 paged cache；
-4. 回到图 2，单次读入 8,192 个位置并设置 `KEEP_TOKENS=140` 时，`L20–L39` 的注意力和 MoE 只处理末尾 140 个查询，前 8,052 个位置的全局 KV 仍然可用。
-
-#### (3) `v41f_projections.py`：SM100 极致融合投影
-
-针对 V4.1-Flash 的精确几何形状，DeepInfer 启用了两项 DeepGEMM 实验融合算子 `[A]`（[`v41f_projections.py#L47,L69-L78`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/v41f_projections.py#L47)）：
-- **`v41f_qkv_lora`**：融合 `[wq_a (1280), wkv_swa (512)] = 1792` 投影、`q_a_norm`/`kv_swa_norm`、RoPE、`swa_cache` 写入以及 `q_b_proj`（Reuse 层输出 `32768 = 64×512`，Full/Reindex 层输出 `36864 = 64×512 + 32×128`，一次 GEMM 同时算出主 Q 与 Indexer Q！）。
-- **`v41f_wv_o_proj`**：融合 8 组 `wo_a`（`[8, 4096→1024]`）与 `wo_b`（`[8192→5120]`），直接吃 FlashMLA 融合核吐出的 `(context_fp8, context_sf)`。
-
-#### (4) TileLang CUDA 算子剖析
-
-- **`compress.py`**（[`compress_and_update_state_prefill_tl#L31-L208`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/compress.py#L31-L208)）：支持 chunked prefill 跨块状态衔接，从 `state_cache`（形状 `[num_state_slots, state_cache_size, 2, DIM]` FP32，slot `0` 存 score、slot `1` 存 latent）读取上一块末尾未凑满组的 token，在 FP32 下完成 softmax 加权池化，再写回本块尾部。
-- **`store_kv_cache.py`**（[`store_kv_cache_tl#L153-L185`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/store_kv_cache.py#L153-L185)）：按 `layout.sf_format` 原地分流——Main KV（`e4m3`）取 `absmax / 6.0` 并 clamp 到 `[E4M3_min_pos, 448]`；Indexer K（`ue8m0`）调用 `ue8m0_exp_scale` 做 2 的幂次取整。
-- **`candidate_blocks.py`**（[`candidate_block_max_tl#L16-L123`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/candidate_blocks.py#L16-L123) 与 [`restore_candidate_indices_inplace_tl#L182-L225`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/candidate_blocks.py#L182-L225)）：先按块做 `reduce_max` 并将 `block_id == valid_blocks - 1` 置 `T.infinity`，随后调用 `DeepSelect`（基于**随机块序阈值筛选**，避免极端输入退化并保持候选缓冲在 SMEM 内 `[A]`）执行 topk 选块；Reindex 层算出的局部 compact 索引再由 `restore_candidate_indices_inplace` 映射回全局逻辑位置 `block_id * block_size + compact_idx % block_size`。
-- **`swa_index.py`**（[`expand_swa_index_tl#L8-L34`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/swa_index.py#L8-L34)）：Prefill 阶段用 `[offset1, len1, offset2, len2]` 四个 pivot 紧凑描述「缓存 SWA 段 ∩ 当前段」的双区间可见域，并由 GPU kernel 在线展开成 `[n, width]` 索引表；YoCo `mask` / `compact` 模式共用同一套 C++ pivot 生成逻辑。
-
----
-
-### 6.4 源码与论文差异及实现边界说明
-
-| 差异项 | 技术报告表述 `[B]` | HF `inference/model.py` `[A]` | DeepInfer 生产引擎 `[A][C]` |
-| :--- | :--- | :--- | :--- |
-| **CED 跳过 Prefill 与 Bounded Replay** | Sec. 2.2 / 3.2.2 完整描述跳过 Decoder 及两处 Bounded Replay | **未实现**跳过/截断（`L20` 输入恰为 $H_{L/2}$，数学等价，但无 `compact` 裁剪与 chunked prefill） | 支持 `compact` 和 `mask`，校验 `KEEP_TOKENS >= window + backtracking`，图 2 的示例值为 140 |
-| **Decoder SWA 的隐藏状态来源** | Sec. 2.2 (p.9)：SWA KV 由各层自身 $H_l$ 计算 | 由各层自身 $x$ 计算（`model.py:706`） | 提供 `yoco_swa_share_hidden` 开关（[`yoco.py#L39`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/yoco.py#L39) **代码默认 `True`**，`attn.py:426-428`），开启时由 `shared_hidden_bf16` 投影 `[A]`（需与具体导出 config 匹配 `[U]`） |
-| **FP4 格式与字节细项** | Sec. 2.4.4 (p.14)：Main KV 为 per-16 E4M3；Indexer 为 MXFP4；SWA 为 FP8（只给总计 890 B） | 明示 `group=16, e4m3` 与 `group=32, e8m0`；但仅做伪量化（`inplace=True` 写回 BF16） | 真物理打包：`288 B` token-interleaved（Main）、`68 B` block-wide（Index）、`528 B` token-interleaved（SWA） |
-| **候选池最末块强制保留** | Sec. 2.3.2 未提及该保护细节 | `model.py:605-606` 强制置 `+inf` | `candidate_blocks.py:119-120` 强制置 `+inf` |
-| **Indexer Hadamard 旋转** | V3.2-Exp 采用；V4.1 报告未重点强调移除 | **已移除**（与 V3.2-Exp 源码对照确认） | **已移除** |
-
----
-
-## 7. 执行流程与内存布局
-
-### 7.1 Prefill vs Decode 执行路径对照
-
-| 维度 | Prefill 路径（`is_prompt=True`） | Decode 路径（`is_prompt=False`） |
-| :--- | :--- | :--- |
-| **执行层范围** | Encoder `L00–L19` 跑全长 $N$；Decoder `L20–L39` 经 `compact` 仅跑末尾 `≤140` token（`L20` 单独用 `consumer_full_hidden` 写全长 Global KV） | 完整 40 层（`L00–L39`），启用 DSpark 时另有 3 层草稿模型 |
-| **激活参数** | **~8B / token** `[B]` | **~16B / token** `[B]` |
-| **Reuse 层 Kernel 数** | **15 kernels / layer** `[B]`（Sec. 3.2, p.19） | **11 kernels / layer** `[B]`（Sec. 3.2, p.19） |
-| **KV 读取方式** | 从 paged cache `load_paged_kv_cache` 解压为 BF16，拼接 `[cached SWA \| cur SWA \| compressed KV]`（同段 Reuse 层复用 `loaded_prefill_kv`） | **零拷贝双指针**：`FlashMLA`（SM100/SM103 + `dav-3510`）直接读 `swa_cache` + `ca_cache`（`extra_k_cache`）并在核内反量化 |
-| **融合投影** | 走常规 GEMM 路径 | SM100 启用 `v41f_qkv_lora` + `v41f_wv_o_proj` |
-| **CP 并行（若开启）** | 支持先 compact 再 zigzag CP 重分布（`yoco_boundary_compact`） | 生产推荐 DP/EP64–128（不开 CP/TP `[C]`） |
-
-### 7.2 把图 4 的查询对应到 KV Cache 字节布局
-
-再次跟踪「项目代号是什么？」的最后一个查询。**先打分，再读取，同时看近处**，分别用到下面三种缓存。先看各字段所占字节数。切换到「布局明细」可按偏移核对原图，SF 表示量化的缩放因子。可对照 [缓存格式](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cache_common.py#L95-L120)、[内存分配](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cache_common.py#L212-L229)、[数据和缩放因子的切分](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cache_common.py#L252-L270) 以及 [写入算子](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/store_kv_cache.py#L115-L185) `[A]`。
+主记录 $m_j$ 有 512 个分量。索引键 $k^I_j$ 只有 128 个。若先对主记录旋转，再用它投影索引键，会改变输入基底。举一个二维反例，取投影 $W=\mathrm{diag}(2,1)$ 和逆时针 90 度旋转 $R$。对 $(1,0)$，先投影再转得到 $(0,2)$，先转再投影得到 $(0,1)$。**矩阵乘和位置旋转通常不能互换。** 即使把量化位宽调高，这个错误仍然存在。
+
+因此 [HF 主缓存逻辑](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L740-L764) 先让索引器使用 `latent`，再原地旋转和量化主记录。DeepInfer 也要把 `pre_rope_kv` 传给[索引写入路径](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/index_attn.py#L130-L159)，两条执行顺序可以不同，关键是索引分支读到的值 [A]。
+
+### 3.3 索引分数怎么得到
+
+设当前层的查询低秩中间量为 $q_t^r=\mathrm{RMSNorm}(W_a^Q x_t)$，维度 1,280。索引器把它展开成 32 个 128 维查询头，分别对末尾 64 维旋转，量化后记为 $q^I_{t,h}$。候选 $j$ 的分数为
+
+$$
+I_{t,j} = \sum_{h=1}^{32}
+\frac{(W^w x_t)_h}{\sqrt{32\times128}}
+\operatorname{ReLU}\!\left(\langle q^I_{t,h}, k^I_j\rangle\right).
+$$
+
+[Indexer.forward](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L551-L581) 先对各头的点积做 ReLU，再加权求和。若两头点积分别是 3、−2，权重均为 1，其余头权重取 0，得到 3。改成先求和后做 ReLU 会得到 1，Top-K 顺序可能因此改变。权重本身还可以为负。
+
+索引阶段需要的是**哪些位置入选**。参考实现先找分数靠前的位置，再把下标按位置排序。比较两个后端时，先按查询行核对入选集合，遇到并列分数再检查平局规则。两边同样选出 512 个位置，并不能说明选中的是同一批记录。
+
+### 3.4 两路 KV 共用哪一个分母
+
+主注意力对 64 个头各自计算查询 $q$，每头 512 维。设 $\mathcal R$ 是当前头能读的局部记录和选中全局记录拼接形成的列表，$m_j$ 是第 $j$ 条记录，$s$ 是这个头的可学习 sink 分数。忽略舍入误差，有
+
+$$
+u_j=\langle q,m_j\rangle/\sqrt{512},\qquad
+o=\frac{\sum_{j\in\mathcal R}\exp(u_j)m_j}{\exp(s)+\sum_{j\in\mathcal R}\exp(u_j)}.
+$$
+
+主记录同时用于打分和加权求和，sink 只增加分母。局部记录和全局记录可以来自同一个原始位置，但投影、压缩和精度都可能不同，不能根据原位置盲目去重。[HF 的 sparse_attn 核](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/kernel.py#L311-L389) [A]
+
+假设只读两条记录，指数权重为 1 和 3，要观察的值分量为 2 和 6，sink 分数为 0。结果为 $(2+18)/(1+3+1)=4$。忽略 sink 得 5。若两边分别归一化再取简单平均，这组例子会碰巧也得到 4。把第一条的值从 2 改到 7，正确结果为 5，简单平均则为 6.5。这是一个能把实现分开的第二组测试 [D]。
+
+最后对输出的旋转部分应用查询位置的逆变换，再做分组低秩投影。8 组各含 8 个头，组内 $8\times512=4096$ 维降为 1,024 维，拼成 8,192 维再投回 5,120 维。怎样分块而不改变这个分母，见[第 06 章](./06_FlashMLA源码.md)。
+
+## 4. 两次重放到底差在哪里
+
+### 4.1 在 128K 请求上标明区间
+
+回到[请求 A](./00B_全栈因果地图与单请求解剖标本.md)。如果只有全局历史命中，前 122,880 行的全局记录仍能读取，但下一行编码器需要的局部窗口丢失了。下表用左闭右开区间，结束编号本身不属于区间 [B][D]。
+
+| 现有信息或工作 | 位置区间 | 行数 |
+| --- | --- | ---: |
+| 可复用的全局历史 | `[0,122880)` | 122,880 |
+| 编码器补回的旧窗口 | `[122752,122880)` | 128 |
+| 这次新输入 | `[122880,131072)` | 8,192 |
+| 解码器实际保留的查询 | `[130932,131072)` | 140 |
+
+**编码器从旧前缀末端回看，解码器从新输入末端回看。** 切换[缺窗口场景](#lab:tracer@S5?scene=window&phase=prefill)时，编码器本轮处理 8,320 行，新增的全局历史仍然只有 8,192 个位置。若主机快照也命中，编码器省掉旧窗口的 128 行。若全局历史也不可用，则编码器从 0 开始。公开策略与开源存储边界见[部署问答](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L213-L247)和[第 12 章](./12_KVCache与存储系统.md)。
+
+### 4.2 只重放最后一段，数值会完全一样吗
+
+取窗口 2，忽略全局路径，让每层输出只取当前和前一位置的均值。若上一项不可见就只取当前。输入为 `[8,0,0]`。完整计算时，第一层输出 `[8,4,0]`，第二层末行是 2。只从位置 1 开始重放，第一层输出 `[0,0]`，第二层末行也变成 0。**虽然最后一个查询在两次都看到了满窗口，窗口内的表示已经不同。**
+
+这是放大边界效应的反例 [D]。真实模型有残差和全局路径，误差大小需要实测。[报告 §3.2.2](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/DeepSeek_V41_Tech_Report.pdf#page=20)讨论有界重放带来的近似与适应 [B]。验收时分开做两个实验。
+
+1. 先用相同边界、精度、历史和位置，对照 `mask` 与 `compact` 的保留行。发生偏差时依次核对行映射、局部可见起点与全局索引。
+2. 再把边界改成完整历史，用 `off` 作对照。比较同一组目标分数与任务结果，评估缩短可见历史本身的影响。参照 [19E 的固定轨迹办法](./19E_训推一致性与数值验收.md)。
+
+### 4.3 换到分块 Prefill 会怎样
+
+若 A 的后缀拆成两个 4,096 行的块，保留的 140 行全在第二块。第一块仍须建设全局历史。为给采样偏移一个合法地址，引擎还会给完全裁掉的块留一个占位行。因此**执行的物理行数、有效查询行数、全局新增记录数**要分别记录。第一块的占位行不应成为真实窗口历史。[第 11 章](./11_DeepInfer推理引擎.md)对照了这段 C++ 偏移处理。
+
+再换一个边界。若第一个块结束在奇数长度 5，编码器的二合一源层留下一行待配对的 `latent` 与 `score`。第二块的第一行要和它凑成一组。两个块分别取整会漏一条。设本块起点为 $p$、长度为 $n$，粗略忽略已命中条目的跳写，新完成的组数应为
+
+$$
+\Delta G=\left\lfloor\frac{p+n}{r}\right\rfloor-\left\lfloor\frac{p}{r}\right\rfloor.
+$$
+
+例如 $p=5,n=1,r=2$，结果是 1。对照 DeepInfer 的[跨块状态读取和池化](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/compress.py#L81-L161)。这里关注相邻块的连续前向。若改成跨请求复用，保存位置按 128 对齐，恰好也是二合一的完整组边界。
+
+## 5. 逐项算清 890 B 和它不包含的部分
+
+### 5.1 同一组位置有三种记录
+
+跟踪「青松」的最后一个查询。**先打分，再读取，同时看近处**，分别用到三种缓存。对照[缓存格式](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cache_common.py#L85-L125)、[写入布局](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/store_kv_cache.py#L29-L185)以及[空间分配](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/worker/cache_engine.py#L367-L429) [A]。下面图中的 SF 是共享的缩放因子。
 
 **① 先用 Indexer K 筛位置。** 每条索引包含 64 B 数据和 4 B 缩放因子，合计 **68 B**。注意看整页的分界线。一页有 P 条索引，先连续存完 P 条的数据，才开始存它们的缩放因子。下面的单条拆分只用来核算大小。
 
@@ -621,7 +274,7 @@ $$\underbrace{3 \times \frac{1}{2} \times (256 + 32 + 64 + 4)}_{\text{Encoder: }
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ (1) Global Indexer K Cache — FP4_INDEX_KV_FORMAT (ica_cache, block-wide)     │
 │     Tensor: [num_blocks, P, 1, 68] uint8,  P = block_size // ratio           │
-│     Align : token_interleaved=False → block_stride = ceil(P × 68 / 32) × 32 B│
+│     Align : token_interleaved=False → segment_size = ceil(P × 68 / 32) × 32 B│
 └──────────────────────────────────────────────────────────────────────────────┘
   整页 (Page) 分段布局 (利于连续向量化加载整页 E2M1 数据或整页 UE8M0 scale):
   0                              P×64                          P×68   block_stride
@@ -667,7 +320,7 @@ $$\underbrace{3 \times \frac{1}{2} \times (256 + 32 + 64 + 4)}_{\text{Encoder: }
   量化式: sf = clamp(max(absmax, E4M3_min_pos * 6) / 6, E4M3_max)  [e4m3fn]
 ```
 
-**③ 最近的提问还走局部窗口。** SWA 每个位置、每层需要 512 B 数据和 16 B 缩放因子，共 **528 B**。下图的 134 是部署文档里编码器短期缓存的槽位数，图 2 的 140 是解码器保留的查询数。前者计存储，后者计计算位置。
+**③ 最近的提问还走局部窗口。** SWA 每个位置、每层需要 512 B 数据和 16 B 缩放因子，共 **528 B**。局部窗口与上面两种全局记录分开放置，这里只画一条记录。
 
 ```layout:window
 ┌──────────────────────────────────────────────────────────────────────────────┐
@@ -682,23 +335,24 @@ $$\underbrace{3 \times \frac{1}{2} \times (256 + 32 + 64 + 4)}_{\text{Encoder: }
   │ [ch 0 .. 447] NoPE + [ch 448 .. 511] RoPE            │ per-32 ch (g=32)    │
   └──────────────────────────────────────────────────────┴─────────────────────┘
   |<------------ Byte [0..511] (512 B) ----------------->|<-- [512..527] 16B ->|
-
-  StateBlock 逻辑分区 (cache_engine.py#L168-L170):
-  ┌─────────────────────────┬──────────────────────────────────────────────────┐
-  │ stored region:          │ dropped region:                                  │
-  │ L00–L19 SWA (驻留 DRAM) │ L20–L39 Consumer SWA | ca_state / ica_state      │
-  └─────────────────────────┴──────────────────────────────────────────────────┘
-  ◄── 20×134×528 = 1,415,040 B/seq (~1.35 MiB) ──►  (仅内存短期复用，不写入 3FS)
 ```
 
-**④ 合起来看全局缓存。** 前两张图合计每条 **68 + 288 = 356 B**。每两个连续 token，编码器的三个源层各写一条，解码器的 L20 写两条，平均每个 token 占 **5 × 356 ÷ 2 = 890 B**。图 2 的 8,192 个输入位置共占约 **6.95 MiB** 全局缓存净载荷，局部窗口和对齐填充另计。`[D]`
+### 5.2 每个 token 平均 890 B，为什么不能按 890 寻址
+
+前两张图合计每条全局记录 $68+288=356$ B。长度为 $N$ 时，三个编码器源层各自写 $\lfloor N/2\rfloor$ 条，解码器 L20 写 $N$ 条。故已完成的全局记录净载荷为
+
+$$
+M(N)=356\left(3\left\lfloor N/2\right\rfloor+N\right)\ \mathrm{B}.
+$$
+
+七个位置刚好有 16 条，净载荷 5,696 B。第八个位置到来后增加四条，共 7,120 B。按偶数长度均摊为 $356\times(3/2+1)=890$ B。寄存待配对内容的状态还要另算。下图按两行分摊，横轴描述各项字节占比，不能当成单个 token 在显存里的连续结构 [D]。
 
 ```layout:tokens
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ (4) Global KV 全模型字节构成总图: 2.5 entry/tok × (288 + 68) = 890 B/tok     │
 │     (每 2 个连续 Token 精确整除: 5 entries × 356 B = 1,780 B / 2 tokens)     │
 └──────────────────────────────────────────────────────────────────────────────┘
-  每 2 个连续 Token 的物理条目预算 (Total = 1,780 B):
+  每 2 个连续 Token 的逻辑条目预算 (Total = 1,780 B):
   ┌──────────────────┬──────────────────┬──────────────────┬──────────────────┐
   │ L02 (Enc, m=2)   │ L08 (Enc, m=2)   │ L14 (Enc, m=2)   │ L20 (Dec, m=1)   │
   │ 1 entry = 356 B  │ 1 entry = 356 B  │ 1 entry = 356 B  │ 2 entries= 712 B │
@@ -718,77 +372,300 @@ $$\underbrace{3 \times \frac{1}{2} \times (256 + 32 + 64 + 4)}_{\text{Encoder: }
   (注: 主 KV 640 B + 80 B 中已包含尾部 64 维 RoPE 的 2.5×36 B = 90 B, 不另加)
 ```
 
----
+[设备页对齐](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/worker/cache_engine.py#L424-L429) 要求一整页的字节步长同时是 128 B 和主记录宽度的倍数。以每页 128 个位置计 [A][D]。
 
-## 8. 性能数据与瓶颈分析
+| 主记录与索引 | 净载荷 / 位置 | 页对齐倍数 | 对齐后页长 | 128K 页占用 |
+| --- | ---: | ---: | ---: | ---: |
+| FP4 主 288 B，索引 68 B | 890 B | 1,152 B | 114,048 B | 111.375 MiB |
+| 假设 FP8 主 528 B，索引 68 B | 1,490 B | 4,224 B | 194,304 B | 189.75 MiB |
 
-1. **Global KV Cache 容量压缩收益**：
-   - **890 bytes/token** ≈ `DeepSeek-V4-Flash` 的 **1/4**、`DeepSeek-V1` 的 **1/437** `[B]`（Abstract, p.1; Fig. 1(b), p.1）。
-   - 以 **1M（1,048,576）上下文**为例，单请求的 HBM Global KV 仅需 $1,048,576 \times 890\text{ B} \approx \mathbf{933.2\;\text{MB}}$（不足 1 GB！）`[D]`；叠加前 20 层 SWA 状态 `1.35 MiB/seq`，几乎完全消除了超长单请求的 HBM 容量墙。
-2. **持久化存储（3FS）收益**：
-   - SWA 不落盘（近乎砍半）× Global KV 压缩至 1/4 ≈ **Persistent KV 降至 V4-Flash 的 1/8** `[B]`（Sec. 3.2.1, p.19）。
-   - 生产集群配置约 **100 PiB SSD**（3FS，[V4.1-Flash 用 4+2 EC](./12B_3FS分布式存储系统.md)，Agent 约 **72h**、Chatbot 约 **7d**），每台存储机 20 × 30.73 TB SSD、至少 40 GB/s 读带宽 `[B]`（[`inference_deployment_qa.md#L101-L111,L187`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L101-L111)）。
-3. **Kernel 数量与发射开销**：
-   - 凭借 `FlashMLA`（仅 SM100/SM103 + `dav-3510`，提供 fused norm-rope-attn-rope-cast）、`DeepGEMM`（Mega-Gate/mHC/MoE、v41f 投影融合）与 `DeepSelect`（随机块序阈值筛选，TopK 期望线性扫描复杂度），占主干 **75%** 的 **CSA2 Reuse Mode** 层仅需 **Prefill 15 kernels / Decode 11 kernels** `[B]`（Sec. 3.2, p.18–19）。
-   - 开源 `FlashMLA` 缺少一处手写 SASS 优化，Decode kernel 慢约 **5%–10%**，端到端影响 ≤ **5%** `[C]`（[`inference_deployment_qa.md#L289-L291`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L289-L291)）。
-4. **残余瓶颈与取舍**：
-   - **L20 Full Indexer**：Hierarchical Sparse Indexer 使 `L24/28/32/36` 成为 $\mathcal{O}(1)$ 常数成本，但 `L20` 仍需线性扫描全部历史压缩位置（`m=1`），在超长上下文高并发 Decode 下成为 Attention 侧主要计算开销 `[B]`（Sec. 2.3.2, p.12）。
-   - **FP4 反量化带宽与非原生 Tensor Core**：Main KV 采用非 OCP 标准的 per-16 E4M3 FP4，Decode 时在核内反量化再做 Attention；其核心目的是压存储和 HBM/3FS 带宽而非直接加速 GEMM `[B]`（Sec. 2.4.4, p.14）。
-   - **Bounded Replay 的近似性**：SWA Bounded Replay 理论上使输出依赖 cache-hit 边界，并非数学严格等价，但官方通过 post-training replay-aware 适应将其精度影响控制在可忽略范围 `[B]`（Sec. 3.2.2, p.20）。
+第二行是只改变主记录的反事实估算，净载荷为 186.25 MiB。若再假设 40 层每个位置都独立写一条，净载荷会变成 $40\times596=23840$ B/位置，约为基线的 26.8 倍。这个上界同时改变了共享和压缩方式，不能单独归因于量化。[Lab 6](#lab:whatif) 可交叉复算。
 
----
+还可以把输入改成 129 个位置。净载荷增加了一条 L20 记录，但设备需要第二页。对长度恰好是页大小整数倍的 A，1,024 页的 111.375 MiB 与净载荷 111.25 MiB 相差 128 KiB。一个 1M 请求对应 890 MiB 净载荷和 891 MiB 对齐页。前缀共享前先分清两者。
 
-## 9. 关键结论与模块关系
+### 5.3 128、134、140、144 分别属于哪里
 
-1. **CED 解决 Prefill 算力墙**：通过将前 20 层设为 Encoder、后 20 层 Decoder 的 Global KV 仅从 $H_{L/2}$ 投影，并辅以 `DEEPINFER_YOCO_PREFILL_TRUNCATION_MODE=compact` + `KEEP_TOKENS=140`，将 Prefill 激活参数压至 **8B**、复杂度近似减半。
-2. **CSA2 解决 KV 容量与索引墙**：把条目压缩（FP4 `288 B` + MXFP4 `68 B` = `356 B/entry`）、序列压缩（Encoder `m=2` / Decoder `m=1`）与层间解耦复用（`4` KV 源、`8` Indexer 源、`30` Reuse 层）三轴相乘，精确达成 **890 bytes/token** Global KV。
-3. **Hierarchical Sparse Indexer 将深层索引降为常数成本**：`L20` 选出 `2048 × 8 = 16,384` 候选池（强制保留最末未满块），使 `L24/28/32/36` 的 Decode 搜索域与上下文长度解耦。
-4. **SWA Bounded Replay 解耦持久化存储与运行时窗口**：让 SWA KV（`528 B/token`，`1.35 MiB/seq`）彻底退出 3FS 持久化存储，驻留宿主机 DRAM 短期池，未命中时仅重放 128–140 tokens。
-5. **与上下游模块的关系**：
-   - 上游接收来自 **mHC**（Single-Pass mHC 4 路残差流）与 **Engram**（`L01, L14` 条件记忆注入）的隐藏状态（见 [./04_Engram与mHC.md](./04_Engram与mHC.md)）；
-   - 同层输出接入 **DeepSeekMoE**（384 路由 + 1 共享专家，MXFP4 权重）（见 [./03_MoE与专家路由.md](./03_MoE与专家路由.md)）；
-   - 底层依赖 **FlashMLA / DeepGEMM / DeepSelect / TileLang** 融合算子与 **3FS** 持久化 KV 集群（见 [./06_FlashMLA源码.md](./06_FlashMLA源码.md)、[./10_DeepSelect源码.md](./10_DeepSelect源码.md)、[./11_DeepInfer推理引擎.md](./11_DeepInfer推理引擎.md)、[./12_KVCache与存储系统.md](./12_KVCache与存储系统.md)）。
+四个数字接近，使用它们的代码却不同。例子启用截断和推测解码，业务回退量取 0，检查点最大草稿宽度为 5，无额外 Prefill 历史 [A][B][D]。
 
----
+| 数值 | 对象 | 取值方式 |
+| ---: | --- | --- |
+| 128 | 局部注意力窗口 | 当前行最多看最近 128 个位置，含自己 |
+| 134 | 生产问答描述的主机快照每层长度 | 给越过复制边界的情况多留 6 个位置 |
+| 140 | 本例 Prefill 的末尾查询保留量 | 可调参数，须覆盖局部窗口和业务回退上限 |
+| 144 | 开源配置下的每层推理环长度 | $128+(3\times5+1)$，按最大草稿宽度预留 |
 
-## 10. 线上排障、性能剖析与源码精读路线（Debug, Profiling & Reading Playbook）
+[部署问答的短期快照](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L215-L223)是 $20\times134\times528=1{,}415{,}040$ B，约 **1.35 MiB**。只存编码器窗口，保留在主机内存。名称里有 `disk` 也推不出实际介质。
 
-### 10.1 四类典型线上故障排查表
+[开源 StateBlock](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/worker/cache_engine.py#L185-L246) 的 `state_size_to_disk` 在上述条件下是 $20\times144\times528=1{,}520{,}640$ B，约 **1.45 MiB**。换成 `nextn=3` 仍按 [get_max_nextn](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_config_loader.py#L8-L16) 取得 5，经过[运行时回退计算](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L232-L235)预留 16。改变流程开关或业务回退量需重新求值。
 
-| 故障编号与症状 | 根因定位 | 快速验证手段 | 修复 / 规避措施 |
-| :--- | :--- | :--- | :--- |
-| **F1. 启用 YoCo 截断后启动报错** | 保留的查询不足以覆盖局部窗口和业务回退量 `[A]` | 对照 [model_runner.py](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/worker/model_runner.py#L111-L120)，检查窗口、`DEEPINFER_MAX_BACKTRACKING_TOKENS` 和 `DEEPINFER_YOCO_PREFILL_KEEP_TOKENS` | 设定 `KEEP_TOKENS >= 128 + 最大业务回退数`。图 2 的 140 最多允许回退 12 个位置。Decode 缓存容量另见 [environ.py](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L207-L235) |
-| **F2. 超长上下文中最新对话/工具结果“失忆”或复读** | `L20` 候选池（`block_size=8`, `topk_blocks=2048`）在**未满末块**（仅 1–7 个有效位置）未强制置 `+inf`，导致末块 max 分数不敌历史满块而被挤出候选池，使 `L24/28/32/36` Reindex 层看不到最新上下文 `[A]` | 核查 [`candidate_blocks.py#L119-L120`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/candidate_blocks.py#L119-L120) 中 `block_id == valid_blocks - 1` 是否置 `T.infinity`，并检查 `valid_blocks` 与 `compress_lens` 是否按 `m=1` 对齐 | 确保自研/魔改 kernel 保留末块 `+inf` 强制保护；核验 `restore_candidate_indices_inplace` 写回时 `block_id * block_size + compact_idx % block_size` 未越界 |
-| **F3. 量化精度崩溃（PPL 爆炸 / NaN / 全乱码）** | ① 混用 Main KV（`V41_FP4_FORMAT`: `g=16, E4M3, 288 B`, token-interleaved）与 Indexer K（`FP4_INDEX_KV_FORMAT`: `g=32, UE8M0, 68 B`, block-wide）；② 误在 `apply_rotary_emb` 之前/之后把 `Indexer K` 投影顺序写反（应在 **Pre-RoPE** 投影后再各自旋转）；③ `E4M3` 分支错用 `ue8m0_exp_scale` 或丢失 `absmax / 6.0` 下界 clamp `[A]` | 调用 `get_kv_cache_format(tensor, sf_format=...)` 校验 `shape[-1]`（`288`/`68`/`528`）；逐张量核对 `store_kv_cache.py#L152-L185` 的 `sf_local` 分布；用 HF 伪量化输出做逐层 cosine 对比 | 严格区分 `sf_format` 与 `token_interleaved`；在 `store_kv_cache_tl` 调用处显式传入 `layout` 而非依赖字节数猜测；非 SM100/SM103 或非 `dav-3510` 平台禁止误跑新版 `FlashMLA` 融合核 |
-| **F4. Decoder SWA 断言失败或与 HF 参考实现首 token 漂移** | `DeepInfer` 中 [`yoco.py#L39`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/yoco.py#L39) 的 `cfg.get("yoco_swa_share_hidden", True)` **默认开启**，要求 `L20–L39` 必须收到 `shared_hidden_bf16`；若权重来自按 HF `model.py:706`（每层自身 `x`）语义导出的 config 或误关/误开开关，会触发 `assert shared_hidden_bf16 is not None`（[`attn.py#L427`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L427)）或隐式语义漂移 `[A]` | 检查运行时 `cfg.get("yoco_swa_share_hidden")` 与 `yoco_shared_hidden_required()` 返回值；对照导出权重 `kv_swa_proj` 挂载点是否位于 `shared_hidden` | 对齐训练/导出 config 的 `yoco_swa_share_hidden` 字段与 checkpoint；逐层比对时优先将 `DEEPINFER_YOCO_PREFILL_TRUNCATION_MODE` 临时切至 `mask` 排除 `compact` 裁剪干扰 |
+当前请求从 Prefill 交给 Decode 还要携带消费者、草稿窗口和压缩状态。43 层窗口占 $43\times144\times528=3{,}269{,}376$ B。3 个二合一源层，每层保留 17 个位置的两份 512 维 FP32 数组，增加 $3\times17\times2\times512\times4=208{,}896$ B。合计 3,478,272 B，再按 1,056 B 对齐，`total_bytes_inference` 为 **3,478,464 B**，约 **3.32 MiB**。这只是活动状态槽，全局页另传。区间和边界测试见[第 12 章第 4 节](./12_KVCache与存储系统.md)。
 
-### 10.2 性能剖析（Profiling）观测清单
+### 5.4 量化后省掉了哪一层缩放
 
-1. **拆分 L20 vs L24–L36 Indexer 耗时**：在 Nsight Systems 中对比 `L20`（全范围 `m=1` 打分 + `candidate_block_max_tl` + `DeepSelect`）与 `L24/28/32/36`（仅 ≤16,384 候选位置打分）。长上下文（≥128K）高并发 Decode 下若 `L20` 占比飙升，说明已命中理论预期瓶颈，应核查 `DeepSelect` 是否已关闭 `sorted_index` 与 `return_value` `[A]`。
-2. **核验 Kernel 发射数**：抓取单层 **Reuse Mode**（占主干 75%）的 CUDA Graph / Nsight trace，确认是否收敛到 **Prefill 15 kernels / Decode 11 kernels** `[B]`；若 Decode 远多于 11 个，排查 `v41f_qkv_lora` / `v41f_wv_o_proj` 或 `FlashMLA` 融合路径是否意外回退（`fused_norm_rope_cast_kwargs is None`）。
-3. **验证显存与持久化字节数**：单请求 1M 上下文检查 `ca_cache + ica_cache` 分配总量是否接近 `933.2 MB`（`890 B/tok`），若翻倍或接近 `1.4 GB+`，排查是否错误将 `SWA`（`528 B/tok`）或 `V41_FORMAT`（FP8）用于 Global KV。
-4. **守卫与 Trace 开关**：排查前可打开 `DEEPINFER_TORCH_PROFILER_DIR` 与 `DEEPINFER_PROFILE_HTTP_ENABLE=1`；定位意外 CPU-GPU 同步时保持 `DEEPINFER_DISABLE_SYNC_GUARD=0`（默认）以利用 `forbid_cuda_sync` 守卫报错栈 `[A]`（[`environ.py#L217-L223`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L217-L223)）。
+[报告 §2.4.4](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/DeepSeek_V41_Tech_Report.pdf#page=14)讨论为何可以省去主记录的额外全局 scale [B]。RMSNorm 的权重若为 $\gamma$，则归一化后向量的二范数至多为 $\sqrt{512}\lVert\gamma\rVert_\infty$。RoPE 保持二范数。若最大权重绝对值约为 1，则单通道绝对值也受约 22.6 的上界约束。每 16 通道仍保留 E4M3 的局部缩放因子。E2M1 的 6 与 E4M3 的 448 相乘，幅值覆盖范围足够 [D]。
 
-### 10.3 三阶段源码精读路线
+覆盖最大值不能保证小量不被舍入。若组内一个通道特别大，别的通道可能被压到同一级。实际核验要区分量化前后的误差、稀疏选择是否翻转、最后答案是否变化。[HF 的伪量化](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/kernel.py#L128-L204) 可用于数值对照。其缓冲区会写回近似值，直接读取参考程序的 `element_size()` 无法验出上表中的物理页长。
 
-- **Stage 1 · 算法真值与张量语义（约 45 分钟）**：先读 `HF:config.json#L22-L156` 建立 43 层 `compress_ratios` 地图 → 再通读 `HF:inference/model.py` 的 `Compressor#L429-L485`、`Indexer#L488-L611` 与 `Attention#L614-L791`，重点在纸上画一遍「Pre-RoPE 分叉 → Main KV FP4(g16, E4M3) vs Indexer K MXFP4(g32, UE8M0) → 逆 RoPE → 8 组 `wo_a`」维度流。
-- **Stage 2 · DeepInfer 拓扑与 YoCo 边界（约 60 分钟）**：依次读 `v4_modules/cross_layer.py`（理解 `Full/Reindex/Reuse` 拓扑）→ `input_metadata/yoco.py` + `v4_modules/yoco.py`（理解 `compact` vs `mask` 与 `yoco_swa_share_hidden`）→ `models/deepseek.py#L218-L236` + `decoder_layer.py#L134-L153` → `v4_modules/attn.py#L731-L979`（追踪 `_store_yoco_full_kv` 如何用 `consumer_full_hidden` 写满全长 Global KV，主干却只算末尾 `≤140` token）。
-- **Stage 3 · 物理字节布局与高性能算子（约 60 分钟）**：从 `tilelang_ops/cache_common.py#L95-L229` 对齐本节 7.2 的 4 张内存盒图 → 精读 `tilelang_ops/cuda/{compress,store_kv_cache,candidate_blocks,swa_index}.py` → 最后跨章精读 [./06_FlashMLA源码.md](./06_FlashMLA源码.md)（SM100/SM103 & `dav-3510` 核内反量化双指针读取）与 [./10_DeepSelect源码.md](./10_DeepSelect源码.md)（随机块序阈值筛选实现）。
+## 6. 对照两份实现检查相同的不变量
 
----
+### 6.1 HF 每次调用共享了什么
 
-## 11. 参考文献与跨章索引
+[SharedAttentionRuntime](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L1169-L1183) 中的 `compress_kv` 和 `index_k` 指向记录，`topk_idxs` 和 `candidates` 保存对当前查询的选择。顺序执行各层时，生产者在消费者之前更新对应引用。它是这个参考程序进程内的单例，不能照搬成并发服务的跨请求缓存键。
 
-### 参考文献
+<details class="ch02-note">
+<summary>按执行顺序精读 _compress_kv 与稀疏注意力</summary>
 
-1. DeepSeek-AI. *DeepSeek-V4.1-Flash: Pushing the Limits of KV Cache Compression*. Technical Report, 2026（本仓 `sources/DeepSeek_V41_Tech_Report.txt`, Abstract p.1, Sec. 2.2 p.9, Sec. 2.3 p.9–12, Sec. 2.4.4 p.14, Sec. 3.1.2 p.17–18, Sec. 3.2 p.18–20, Sec. 4.2.1 p.21–22, Conclusion p.37）.
-2. `HF:DeepSeek-V4.1-Flash` (`314113f8a7dadb388215396ba5fbee2c610a04d6`): [`config.json`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/config.json), [`inference/model.py`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py), [`inference/kernel.py`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/kernel.py).
-3. `DeepInfer` (`cdd32f0ce5827ccdb817745d961d27c5353ec61e`): [`README.md`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/README.md), [`doc/inference_deployment_qa.md`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md), [`attention_backend.py`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/attention_backend.py), [`input_metadata/yoco.py`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/input_metadata/yoco.py), [`v4_modules/yoco.py`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/yoco.py), [`v4_modules/cross_layer.py`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/cross_layer.py), [`v4_modules/attn.py`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py), [`v4_modules/index_attn.py`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/index_attn.py), [`v4_modules/v41f_projections.py`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/v41f_projections.py), [`tilelang_ops/cache_common.py`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cache_common.py).
-4. `DeepSeek-V3` (`9b4e9788e4a3a731f7567338ed15d3ec549ce03b`): [`inference/model.py`](https://github.com/deepseek-ai/DeepSeek-V3/blob/9b4e9788e4a3a731f7567338ed15d3ec549ce03b/inference/model.py)（MLA 对照基线）。
-5. `DeepSeek-V3.2-Exp` (`87e509a2e5a100d221c97df52c6e8be7835f0057`): [`inference/model.py`](https://github.com/deepseek-ai/DeepSeek-V3.2-Exp/blob/87e509a2e5a100d221c97df52c6e8be7835f0057/inference/model.py)（DSA 对照基线）。
+节选自 [`hf_v41_flash/inference/model.py#L740-L791`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L740-L791) [A]，中文注释为本书导读。
 
-### 跨章索引
+```python
+    def _compress_kv(self, x, qr, start_pos, offset):
+        bsz, seqlen, _ = x.size()
+        ratio = self.compress_ratio
+        # 只有完整的压缩组才会对外可见，避免半成品进入 Attention 或 Indexer
+        compress_len = (start_pos + seqlen) // ratio
+        latent = None
+        if self.is_kv_source:
+            # 仅 L02/L08/L14/L20 会运行 Compressor，并发布 cache 句柄到全局单例 shared_attn
+            latent = self.compressor(x, start_pos)
+            shared_attn.compress_kv = self.compress_kv_cache
+        # 写入前的依赖。Indexer 需要的是 RoPE 之前的 latent（wk 之后再单独旋转），
+        # 因此必须在下方 apply_rotary_emb 和原地量化覆写 latent 之前调用
+        idxs = self._compress_topk_idxs(x, qr, latent, start_pos, offset, compress_len)
+        if latent is not None:
+            # 每个压缩条目代表其组的第一个 token 位置 j * ratio（Decode 时为刚凑满组的起始位置）
+            freqs = (
+                self.freqs_cis[: seqlen - seqlen % ratio : ratio]
+                if start_pos == 0
+                else self.freqs_cis[start_pos + 1 - ratio].unsqueeze(0)
+            )
+            apply_rotary_emb(latent[..., -self.rope_head_dim :], freqs)
+            # 核心量化区别：Main KV 用 group=16 + E4M3 scale（288 B/entry）。
+            # 而 Indexer K（见 Indexer.forward L546）用 group=32 + UE8M0 scale（68 B/entry）
+            fp4_act_quant(latent, 16, True, scale_dtype=torch.float8_e4m3fn)
+            self.compress_kv_cache[:bsz, start_pos // ratio : start_pos // ratio + latent.size(1)] = latent
+        # 先写后读，确保返回的切片包含本步刚提交的压缩条目
+        return shared_attn.compress_kv[:bsz, :compress_len], idxs
+```
 
-- 上一章：[./01_DeepSeek模型架构.md](./01_DeepSeek模型架构.md)（模型全景、552B/8B/16B 参数规模与跨代演进；全局导航见 [./00_总览与技术地图.md](./00_总览与技术地图.md)）
-- 下一章：[./03_MoE与专家路由.md](./03_MoE与专家路由.md)（384 路由 + 1 共享专家、MXFP4 权重与负载均衡）
-- 相关章节：[./04_Engram与mHC.md](./04_Engram与mHC.md)（Single-Pass mHC 残差混合与 `L01, L14` Engram 条件记忆）、[./05_DSpark推测解码.md](./05_DSpark推测解码.md)（尾部 3 层 `compress_ratio=0` 的 DSpark 草稿块）、[./06_FlashMLA源码.md](./06_FlashMLA源码.md)（SM100/SM103 + `dav-3510` 稀疏注意力内核）、[./10_DeepSelect源码.md](./10_DeepSelect源码.md)（随机块序阈值筛选 TopK）、[./11_DeepInfer推理引擎.md](./11_DeepInfer推理引擎.md)（EPD 分离与调度）、[./12_KVCache与存储系统.md](./12_KVCache与存储系统.md)（3FS 持久化 KV 与 DRAM SWA 短期池）
+再看 `Attention.forward` 如何合并两组下标并按头分组输出。
+
+```python
+        kv, topk_idxs = self._window_kv(x, freqs_cis, start_pos)  # SWA: MXFP8, 528 B/tok
+        if self.compress_ratio:
+            compress_kv, compress_idxs = self._compress_kv(x, qr, start_pos, kv.size(1))
+            # 将 SWA KV 与 Global KV 在同一张量上拼接，只需一次 sparse_attn 调用
+            kv = torch.cat([kv, compress_kv], dim=1)
+            topk_idxs = torch.cat([topk_idxs, compress_idxs], dim=-1)
+
+        o = sparse_attn(q, kv, self.attn_sink, topk_idxs, self.softmax_scale)
+        # 逆 RoPE：消除 query 位置旋转，使 Value 与 Key 共享同一份 Post-RoPE 缓存
+        apply_rotary_emb(o[..., -rd:], freqs_cis, True)
+
+        # wo_a 是 8 组块对角矩阵：每组仅投影自己的 8 个头 (8 * 512 = 4096 -> 1024)
+        o = o.view(bsz, seqlen, self.n_local_groups, -1)
+        act_quant(o, fp8_block_size, scale_fmt, scale_dtype, True)
+        wo_a = self.wo_a.weight.view(self.n_local_groups, self.o_lora_rank, -1)
+        o = torch.einsum("bsgd,grd->bsgr", o, wo_a)
+        x = self.wo_b(o.flatten(2))  # [b, s, 8*1024=8192] -> [b, s, 5120]
+        return x
+```
+
+</details>
+
+注意 `offset=kv.size(1)` 的含义。HF 在初次读入时把整个局部来源张量放在前面，新输入有 8,192 行，就从下标 8,192 开始接全局记录。每个查询只会选择其中至多 128 条局部记录。单步生成时，前部是 128 行的环，偏移变成 128。后端如果分别传两份缓存，就不能把这个拼接偏移直接加在设备页槽号上。
+
+### 6.2 索引器先算分再遮罩，还是只对候选算分
+
+七行例子中，完整两排分数都有助于理解漏选。HF 参考程序也先构造完整分数，再遮掉候选域以外的位置。这里的布尔掩码定义了最终结果的选择范围，但计算量还包含被遮掉的点积。[DeepInfer 解码路径](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/index_attn.py#L453-L511) 可以让内核直接使用候选块，再将紧凑下标还原成逻辑位置。核对算力时，必须说明到底走哪种实现。
+
+<details class="ch02-note">
+<summary>精读 Indexer.forward 的键投影、打分和候选选择</summary>
+
+节选自 [`hf_v41_flash/inference/model.py#L537-L611`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L537-L611) [A]，省略了跨 rank 规约与可见长度掩码，完整路径见原文件。
+
+```python
+        # 若本层拥有 Indexer K（即 L02/L08/L14/L20）且压缩组已凑满
+        if self.owns_k and latent is not None:
+            freqs = (
+                self.freqs_cis[: seqlen - seqlen % ratio : ratio]
+                if start_pos == 0
+                else self.freqs_cis[start_pos + 1 - ratio].unsqueeze(0)
+            )
+            k = self.k_norm(self.wk(latent))               # 512 -> 128，从 Pre-RoPE Main KV 投影
+            apply_rotary_emb(k[..., -rd:], freqs)          # 尾部 64 维施加 RoPE
+            fp4_act_quant(k, fp4_block_size, True)         # MXFP4: group=32, UE8M0 scale（不做 Hadamard 旋转）
+            self.k_cache[:bsz, start_pos // ratio : start_pos // ratio + k.size(1)] = k
+        if self.owns_k:
+            shared_attn.index_k = self.k_cache
+
+        q = self.wq_b(qr).unflatten(-1, (self.n_local_heads, self.index_head_dim))  # 1280 -> 32x128
+        apply_rotary_emb(q[..., -rd:], self.freqs_cis[start_pos:end_pos])
+        fp4_act_quant(q, fp4_block_size, True)             # 与 k 对称的 MXFP4 伪量化
+
+        index_k = shared_attn.index_k[:bsz, : end_pos // ratio]
+        # 缩放系数融合了 head 维 1/sqrt(128) 与头数缩放 1/sqrt(32)
+        weights = self.weights_proj(x) * (self.softmax_scale * self.n_heads**-0.5)
+        index_score = torch.einsum("bshd,btd->bsht", q, index_k)
+        # ReLU 加权求和，得到每个 query 对每个压缩位置的标量相关性分数
+        index_score = (index_score.relu_() * weights.unsqueeze(-1)).sum(dim=2)
+        ...
+        if self.is_candidate_source:                       # 仅 L20 触发
+            shared_attn.candidates = select_candidate_blocks(
+                index_score, compress_lens, self.candidate_topk_blocks, self.candidate_block_size
+            )
+        elif self.uses_candidates:                         # L24/L28/L32/L36 仅在候选池内选 Top-512
+            index_score = index_score.masked_fill(~shared_attn.candidates, -torch.inf)
+```
+
+在 `select_candidate_blocks` 中还要处理尾块和无效项。
+
+```python
+    scores = F.pad(logits, (0, -width % block_size), value=-torch.inf)
+    scores = scores.unflatten(-1, (-1, block_size)).amax(dim=-1)  # 块内取 max
+    num_blocks = scores.size(-1)
+    # 关键工程细节：把当前 query 所在的最末块（可能未填满 8 个位置）强制置 +inf，
+    # 避免最新 token 被历史满块挤出候选池
+    last = (compress_lens - 1) // block_size
+    scores = scores.masked_fill(torch.arange(num_blocks, device=logits.device) == last, torch.inf)
+    top = scores.topk(min(topk_blocks, num_blocks), dim=-1)
+    keep = torch.zeros_like(scores, dtype=torch.bool).scatter_(-1, top.indices, top.values > -torch.inf)
+    return keep.repeat_interleave(block_size, dim=-1)[..., :width]
+```
+
+</details>
+
+在第 1 节的缩小算例中，若两个块按 `[3,0]` 的顺序紧凑排列，块宽 2，池内下标 3 映射到原位置 $0\times2+1=1$。下标 1 虽然也落在保留块里，却会映射到超出当前历史的位置 7，必须屏蔽。真实实现见[候选下标还原](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/candidate_blocks.py#L182-L225)。从逻辑位置到物理槽还要再查页表，[第 10 章](./10_DeepSelect源码.md)从这里继续。
+
+### 6.3 DeepInfer 在 L20 怎样保留两份视图
+
+[主干配置映射](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/hugging_face/config.py#L150-L165) 找到压缩比第一次为 1 的层，即 L20。进入 `compact` 边界时，[模型初始化](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L119-L139) 还会检查 Engram 是否全在生产侧、草稿目标层是否处于同一侧。因为两边行数不同，跨界采集不能直接按列拼接。
+
+1. [`deepseek.py#L224-L226`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L224-L226) 将 `input_metadata` 切换为 `get_consumer_view()`（compact 布局，总行数由 `total_q` 降至 `total_q_c`），并把原始 full metadata 暂存进 `cross_layer_runtime.consumer_full_metadata`。
+2. [`decoder_layer.py#L137-L141`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/decoder_layer.py#L137-L141) 调用 `compact_yoco_boundary()`，返回裁剪后的 `compact_inputs` 和完整 `full_inputs`，并立即对 `full_inputs` 做一次 `attn_norm_forward` 存入 `cross_layer_runtime.consumer_full_hidden`。
+3. [`attn.py#L731-L782`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L731-L782) 的 `_store_yoco_full_kv()` 使用 `consumer_full_hidden` 与 `consumer_full_metadata` 把本次完整输入对应的 Main KV（FP4）与 Indexer K（MXFP4）写入 paged cache。
+4. 回到图 2，单次读入 8,192 个位置并设置 `KEEP_TOKENS=140` 时，`L20–L39` 的注意力和 MoE 只处理末尾 140 个查询，前 8,052 个位置的全局 KV 仍然可用。
+
+层内还有残差与跨层临时状态需要压紧。[compact_yoco_boundary](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/yoco.py#L112-L144) 开始就释放全行布局的合并索引，再对隐藏状态和残差使用相同映射，必要时也搬运 Top-K 和候选张量。候选长度与调度缓存随行布局失效。CP 大于 1 时还要先在本地选出贡献行，再收集并重新分配，见[CP 边界重排](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/yoco.py#L55-L95)。
+
+**解码器各层的局部 KV 是否也从 L20 共享？** 固定版 HF 适配器在 [_GPT_DEFAULTS](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/hugging_face/config.py#L21-L49) 将 `yoco_swa_share_hidden` 设为 `False`，并在[组装配置](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/hugging_face/config.py#L270-L315)时使用它。只读 [attn.py 的缺省回退](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L262-L265) 容易误判。加载别的配置要检查最终生效值以及 [SWA 投影分支](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L420-L435)，不能从共享全局 KV 推断局部 KV 也相同。
+
+### 6.4 执行到内核时，检查张量语义
+
+下表忽略设备分片和对齐。$T$ 表示本次发问的有效行数，$N$ 表示到当前查询为止的总历史长度。压缩比为 $r$ 时，每份完整的全局历史有 $\lfloor N/r\rfloor$ 条记录 [A]。
+
+| 对象 | 逻辑形状 | 需要核对的边界 |
+| --- | --- | --- |
+| 注意力输入 | `[T,5120]` | L20 另有完整输入 |
+| 查询低秩中间量 | `[T,1280]` | 先归一化，再分主查询和索引查询 |
+| 主查询 | `[T,64,512]` | 末尾 64 维旋转 |
+| 索引查询与头权 | `[T,32,128]`、`[T,32]` | 只在索引源运行 |
+| 全局主记录与索引键 | 每组 512 维和 128 维 | 同一完整组产生一对记录 |
+| 候选块 | 每行至多 2,048 个块编号 | 对应至多 16,384 个位置 |
+| 核心注意力使用的下标 | 每行至多 128 + 512 项 | 短行和无效项需遮罩 |
+| 输出投影 | `[T,8,4096] → [T,8,1024] → [T,5120]` | 先组内映射，再跨组合并 |
+
+对照 [Prefill 后端](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/attention_backend.py#L25-L70) 的聚集式 BF16 输入和 [Decode 后端](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/attention_backend.py#L73-L139) 的字节缓存。后者在 [V4Attention](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L699-L729) 中构造两组独立的缓存与索引参数，数学上仍使用第 3 节的同一分母。
+
+```python
+        if self.use_swa:
+            attn_kv_args = dict(
+                key_cache=kv_cache.swa_cache,                  # 528 B/tok MXFP8 state ring
+                indices_in_kvcache=kv_swa_index,               # [total_q, 128]
+                key_cache_extra=kv_cache.ca_cache,             # 288 B/entry FP4 paged cache
+                indices_in_kvcache_extra=kv_ca_index,          # [total_q, 512]
+                index_length_extra=dense_index_len,
+            )
+```
+
+在允许的解码路径上，还可以把 1,280 维查询压缩投影和 512 维局部 KV 投影并排计算，得到 1,792 列。后续主查询共 32,768 列，若同时生产 32 个 128 维索引头，合计 36,864 列。检查 [V4.1 专项投影的启用条件](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/v41f_projections.py#L35-L122)，几何形状吻合仍不够，批不变设置、权重精度、激活处理和 SM 数都影响选择。融合内核名称中的 `norm` 也不保证启用了每头 Q 归一化，核对 [use_qnorm](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/hugging_face/config.py#L40-L48) 和 [enable_q_norm](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L184-L195)。
+
+### 6.5 三类模型的直观差别
+
+| 版本 | 如何降低工作量 | 最容易跨版本用错的量 |
+| --- | --- | --- |
+| [V3 的 MLA](https://github.com/deepseek-ai/DeepSeek-V3/blob/9b4e9788e4a3a731f7567338ed15d3ec549ce03b/inference/model.py#L430-L495) | 把历史中的高维键值折成共享低秩表示 | 512 维内容和额外 64 维位置分量 |
+| [V3.2-Exp 的 DSA](https://github.com/deepseek-ai/DeepSeek-V3.2-Exp/blob/87e509a2e5a100d221c97df52c6e8be7835f0057/inference/model.py#L435-L487) | 先用索引器选择，再读取主记录 | 64 个索引头和 2,048 个位置 |
+| [V4.1-Flash 的 CSA2](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L614-L654) | 对记录做序列压缩，跨层共享记录与位置，使用两级选择 | 总维度 512 **已经包含**旋转分量。32 个索引头，选 512 个位置，2,048 指块数 |
+
+<details class="ch02-note">
+<summary>沿 V3 的矩阵吸收到 V3.2 的稀疏选择复算</summary>
+
+$$c_t^{KV} = \text{RMSNorm}(x_t W^{DKV}) \in \mathbb{R}^{512}, \qquad k_t^{R} = \text{RoPE}(x_t W^{KR}) \in \mathbb{R}^{64}$$
+解码时可把 `wkv_b` 吸收进查询与输出，下式省略额外位置缩放。
+$$\tilde{q}_{t,h}^{C} = q_{t,h}^{C} (W_{h}^{UK})^\top \in \mathbb{R}^{512}, \qquad s_{t,h,j} = \frac{\langle \tilde{q}_{t,h}^{C}, c_j^{KV} \rangle + \langle q_{t,h}^{R}, k_j^{R} \rangle}{\sqrt{d_k}}$$
+$$o_{t,h} = \left(\sum_j \alpha_{t,h,j} c_j^{KV}\right) (W_h^{UV})^\top \in \mathbb{R}^{128}$$
+
+V3.2-Exp 在主注意力前先用一个较小的打分器筛位置。
+
+$$q_{t,h}^{I} = \text{Quant}_{\text{FP8}}\!\big(\mathcal{H}(\text{RoPE}(q_t^{r} W^{IQ}_h))\big), \qquad k_{j}^{I} = \text{Quant}_{\text{FP8}}\!\big(\mathcal{H}(\text{RoPE}(\text{LN}(x_j W^{IK})))\big)$$
+$$I_{t,j} = \sum_{h=1}^{64} w_{t,h} \cdot \text{ReLU}\!\left(\langle q_{t,h}^{I}, k_j^{I} \rangle\right), \qquad \mathcal{S}_t = \text{TopK}(I_{t,:},\; k=2048)$$
+其中 $w_{t,h} = (x_t W^w)_h \cdot \frac{1}{\sqrt{64 \cdot 128}}$（注：V3.2-Exp 每层仍独立保存 `c_t^{KV}`, `k_t^R` 与 `k_j^I`，不省主 KV 存储）。
+
+回到 V4.1 时，还要考虑跨层、候选块和存储位宽的变化。等长预算和压缩率敏感性见[第 16 章](./16_技术演进与横向比较.md)。
+
+</details>
+
+## 7. 如何发现实现偏差
+
+### 7.1 先用三条断言做离线检查
+
+下方只使用 Python 标准语法。把第 1 节的分数代入，再单独改变一条选择规则，观察哪条断言最先失败 [D]。
+
+```python
+def top2(items, scores):
+    return sorted(sorted(items, key=lambda i: -scores[i])[:2])
+
+a = [8, 1, 4, 2, 7, 3, 0]
+b = [1, 6, 9, 3, 8, 2, 4]
+q = 6
+valid = list(range(q + 1))
+blocks = [valid[i:i+2] for i in range(0, q+1, 2)]
+scores = [max(a[i] for i in g) for g in blocks]
+scores[-1] = float("inf")
+pool = [j for k in top2(range(len(scores)), scores) for j in blocks[k]]
+assert (q + 1) // 2 == 3 and 7 not in pool
+assert top2(valid, a) == [0, 4] and top2(pool, b) == [1, 6]
+assert top2(valid, b) == [2, 4]
+```
+
+三个断言依次检查完整组与因果边界、分层选择结果、相对全域选择的漏选。再试一次去掉 `scores[-1]` 赋值。规则改变时，应该只有第二条断言失败。
+
+### 7.2 在实际系统上从第一处差异回溯
+
+| 症状 | 先改变一个条件 | 记录哪些中间量 |
+| --- | --- | --- |
+| 只在奇数位置或分块后异常 | 同一序列一次读完，再在奇数边界拆开 | 各查询可见组数、首位置、尾组 latent 和 score |
+| L20 结果相同，L24 首次分叉 | 固定同一候选集合，比较紧凑与原下标 | 最新块、补齐项、池内偏移、还原后的槽号 |
+| 打开 compact 后结果异常 | 对比相同边界的 mask，再同 off 对照 | 完整与保留行号、窗口起点、残差和后端可见长度 |
+| 128K 正常，到 1M 变慢 | 固定并发和目标行数，只加长历史 | 全域打分行宽、分块数、复用层实际读取项、关键路径 |
+
+针对最后一行，[index_attn.py](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/index_attn.py#L97-L119) 按分数行的物理宽度决定分块。候选分数每行若为 16,384 个 BF16，八行就需要 262,144 B。全域打分按运行时允许的最大 KV 长度计算行跨度，不能直接沿用这个下限。[附录 C](./附录C_DeepInfer配置与运行时行为.md) 可以检查这类约束。若最终 Top-512 的宽度始终不变，仍要分别测打分和选择。
+
+### 7.3 源码精读入口
+
+按「完整记录何时形成 → 某行能看几条 → 候选怎么还原 → 两路数据怎样共用分母」读。若正在对照一次线上错误，可从对应行进入。
+
+<details class="ch02-note">
+<summary>展开 HF、DeepInfer 与 TileLang 源码入口</summary>
+
+| 模块职责 | 仓库 / 文件路径 | 关键类 / 函数与永久链接（精确行号） |
+| :--- | :--- | :--- |
+| 模型完整配置 | `HF:DeepSeek-V4.1-Flash/config.json` | [`config.json#L22-L156`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/config.json#L22-L156) |
+| 门控压缩参考实现 | `HF:DeepSeek-V4.1-Flash/inference/model.py` | [`Compressor#L429-L485`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L429-L485) |
+| 分层索引器参考实现 | `HF:DeepSeek-V4.1-Flash/inference/model.py` | [`Indexer#L488-L581`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L488-L581)、[`select_candidate_blocks#L584-L611`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L584-L611) |
+| CSA2 Attention 参考实现 | `HF:DeepSeek-V4.1-Flash/inference/model.py` | [`Attention#L614-L791`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L614-L791)、[`SharedAttentionRuntime#L1169-L1183`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/model.py#L1169-L1183) |
+| FP4 / FP8 TileLang 量化核 | `HF:DeepSeek-V4.1-Flash/inference/kernel.py` | [`fp4_quant_kernel#L128-L181`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/kernel.py#L128-L181)、[`sparse_attn_kernel#L311-L389`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/inference/kernel.py#L311-L389) |
+| Attention 后端分发 | `DeepInfer/.../layers/attention_backend.py` | [`prefill_attn_varlen_sparse#L25-L70`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/attention_backend.py#L25-L70)、[`decode_mla_mqa_sparse#L73-L139`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/attention_backend.py#L73-L139) |
+| YoCo 截断元数据与视图 | `DeepInfer/.../input_metadata/yoco.py` | [`YocoMetadataMixin#L32-L196`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/input_metadata/yoco.py#L32-L196) |
+| YoCo 边界裁剪算子 | `DeepInfer/.../models/v4_modules/yoco.py` | [`compact_yoco_boundary#L112-L144`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/yoco.py#L112-L144) |
+| 跨层共享拓扑校验 | `DeepInfer/.../models/v4_modules/cross_layer.py` | [`SharedLayerTopology#L12-L217`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/cross_layer.py#L12-L217)、[`CrossLayerRuntime#L230-L279`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/cross_layer.py#L230-L279) |
+| V4Attention | `DeepInfer/.../models/v4_modules/attn.py` | [`_compute_kv_ca_index#L558-L622`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L558-L622)、[`_store_yoco_full_kv#L731-L782`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L731-L782)、[`forward#L813-L979`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L813-L979) |
+| V4.1-Flash 融合投影 | `DeepInfer/.../models/v4_modules/v41f_projections.py` | [`init_v41f_wv_o_proj#L35-L50`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/v41f_projections.py#L35-L50)、[`v41f_qkv_lora_decode#L125-L154`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/v41f_projections.py#L125-L154) |
+| 分层索引器实现 | `DeepInfer/.../models/v4_modules/index_attn.py` | [`_topk_candidate_block#L201-L223`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/index_attn.py#L201-L223)、[`_topk_decode#L453-L511`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/index_attn.py#L453-L511) |
+| KV Cache 物理格式定义 | `DeepInfer/.../tilelang_ops/cache_common.py` | [`V41_FORMAT / V41_FP4_FORMAT / FP4_INDEX_KV_FORMAT#L95-L125`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cache_common.py#L95-L125) |
+| TileLang 核心 CUDA 算子 | `DeepInfer/.../tilelang_ops/cuda/` | [`compress.py#L31-L208`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/compress.py#L31-L208)、[`candidate_blocks.py#L16-L225`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/candidate_blocks.py#L16-L225)、[`store_kv_cache.py#L29-L239`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/store_kv_cache.py#L29-L239)、[`swa_index.py#L8-L73`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/swa_index.py#L8-L73) |
+| YoCo 边界触发点 | `DeepInfer/.../models/{deepseek,decoder_layer}.py` | [`deepseek.py#L218-L236`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/deepseek.py#L218-L236)、[`decoder_layer.py#L134-L153`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/decoder_layer.py#L134-L153) |
+
+</details>
+
+回到「青松」。保留尾部 140 个查询并没有把开头的全局记录删掉。但它能否参与最后一行的计算，还受压缩粒度、候选块和位置选择影响。下一步，注意力已经汇入了选中位置的信息。轮到[第 03 章](./03_MoE与专家路由.md)决定应该把这行激活送到哪些专家。

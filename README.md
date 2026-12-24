@@ -17,6 +17,10 @@
 - **本地离线阅读门户**：运行 `./open_reader.sh` 或直接打开 [`docs/index.html`](./docs/index.html)（含 `Cmd/Ctrl+K` 全栈搜索、Mermaid 缩放灯箱、证据等级高亮过滤、以及 8 个交互式 AI Infra 工程实验室）。
 - **Markdown 直读入口**：从 [`textbook/00_总览与技术地图.md`](./textbook/00_总览与技术地图.md) 开始。
 
+## 如何从模型读到运行时
+
+在 [00B 三条时间线](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/#ch:00B_全栈因果地图与单请求解剖标本@model-7) 改动同一项工作，再跟随第一篇七章的手算和实验。旧版 00 至 05 章的小节坐标由 `sources/model_bookmarks.json` 转到新位置。书内保存的参数和页面链接不包含上传文件。Lab 3 导入的步时单独显示，不直接充当 Lab 6 的参考步时。
+
 ## 八个交互实验室
 
 在阅读器侧栏选择 01–08，或从下面的入口开始。实验参数通过 URL 片段在实验室之间传递，进度和保存记录只在本浏览器内保留。导出 JSON 可在另一浏览器恢复设置。链接与保存记录不包含上传的日志、轨迹和配置文本，接收者需要在本地重新选择原始文件。
@@ -37,23 +41,26 @@
 ```bash
 python3 -B scripts/build_site.py
 node scripts/check_lab_models.cjs
+node scripts/check_part1.cjs
 node scripts/check_labs.cjs
 ```
 
 算术回归用 Node 直接核对 256 个开关组合和 108 组流水线参数。若要和上游 DualPipeV 的实际循环及 Python 参考逐项对照，另运行 `node scripts/check_lab_models.cjs /path/to/repos`，需 Python 3.12 和指定提交的 DualPipe 仓库。浏览器测试依赖 Chrome 与 playwright-core，可在命令末尾提供阅读器网址。
 
-## 全书目录（总览与因果骨架 + 五篇 28 章 + 六份附录，共 36 篇）
+## 全书目录（总览与因果骨架 + 五篇 30 章 + 六份附录，共 38 篇）
 
 ### 总览与因果骨架
 - [00 总览与技术地图](./textbook/00_总览与技术地图.md)（图 1 整体架构图 · 五层算子依赖总图 · 参数速查 · 15 图总目）
-- [00B 全栈因果地图与单请求解剖标本](./textbook/00B_全栈因果地图与单请求解剖标本.md)（10 条全栈因果传导链 `C1–C10` · 128K 多模态 Agent 统一标本 `S1–S16` · 单步微秒瀑布账本 · 10 条 ADR 决策日志）
+- [00B 全栈因果地图与单请求解剖标本](./textbook/00B_全栈因果地图与单请求解剖标本.md)（10 条全栈因果传导链 `C1–C10` · 128K 多模态 Agent 统一标本 `S1–S16` · 三种 11.52 ms 的成因与对照实验）
 
-### 第一篇：模型架构篇（01–05）
+### 第一篇：模型架构篇（01–05B）
 - [01 DeepSeek-V4.1-Flash 模型架构](./textbook/01_DeepSeek模型架构.md)（552B 骨干 + 196B Engram · 40L CED · ViT · 8B/16B 激活）
 - [02 CED 与 Attention（CSA2）](./textbook/02_CED与Attention.md)（图 2 CED 数据流 · 图 4 CSA2 计算 · `890 B/tok` 字节拆解 · SWA Bounded Replay）
 - [03 MoE 与专家路由](./textbook/03_MoE与专家路由.md)（图 3 路由与通信 · 384 MXFP4 + 1 FP8 · `sqrtsoftplus` · EPLB/LPLB）
-- [04 Engram 与 mHC](./textbook/04_Engram与mHC.md)（图 8 Engram 查表 · 图 9 Single-Pass/Mega-mHC · 48 素数与 `183.11 GiB` 分层）
-- [05 DSpark 推测解码](./textbook/05_DSpark推测解码.md)（图 10 DSpark 执行 · `block_size=5` · Markov 头 · 置信度调度）
+- [04 Engram 条件记忆](./textbook/04_Engram与mHC.md)（图 8 · 从短语到表行、门控、分片和预取）
+- [04B mHC 与 Mega-mHC](./textbook/04B_mHC与Mega-mHC.md)（图 9 · 四路读写、Sinkhorn、移位与融合边界）
+- [05 DSpark 推测解码原理](./textbook/05_DSpark推测解码.md)（图 10 · 残差补采、Markov 条件概率与接受长度）
+- [05B DSpark 运行时与调度](./textbook/05B_DSpark运行时与调度.md)（两条请求的验证预算、回填、回退与确定性设置）
 
 ### 第二篇 · 底层算子库源码（06–10）
 
@@ -106,7 +113,7 @@ deepseek_all/
 ├── README.md                  # 本总入口
 ├── CHANGELOG.md               # v1.0 → v5.0 版本迭代记录
 ├── open_reader.sh             # 一键启动本地交互式阅读门户（指向 docs/）
-├── textbook/                  # 正文与导读：00、00B、01..19E（含各分章）和六份附录（共 36 篇）
+├── textbook/                  # 正文与导读：00、00B、01..19E（含各分章）和六份附录（共 38 篇）
 ├── docs/                      # GitHub Pages 在线 & 本地离线双用阅读门户（含 .nojekyll 与 404.html）
 ├── scripts/                   # 站点构建器与校验脚本（无 repos/ 时自动回退 deepinfer_environ.json）
 ├── reports/                   # 各版本自动化审计报告（audit_v1.0..v5.0.md）

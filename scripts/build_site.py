@@ -45,7 +45,9 @@ PART_DEFS = [
         "02_CED与Attention.md",
         "03_MoE与专家路由.md",
         "04_Engram与mHC.md",
+        "04B_mHC与Mega-mHC.md",
         "05_DSpark推测解码.md",
+        "05B_DSpark运行时与调度.md",
     ]),
     ("part2", "第二篇 · 底层算子库源码篇", [
         "06_FlashMLA源码.md",
@@ -90,7 +92,7 @@ PART_DEFS = [
 
 SYSTEM_LAYERS = [
     {"id": "L0", "short": "L0 全局/索引", "title": "全局地图、因果链与源码索引", "color": "#8b9ab0"},
-    {"id": "L1", "short": "L1 模型架构", "title": "模型算法与数学结构 (01–05)", "color": "#3b82f6"},
+    {"id": "L1", "short": "L1 模型架构", "title": "模型算法与数学结构 (01–05B)", "color": "#3b82f6"},
     {"id": "L2", "short": "L2 算子/编译", "title": "底层算子库与 TileLang (06–10)", "color": "#a855f7"},
     {"id": "L3", "short": "L3 引擎/存储", "title": "引擎、存储与协议 (11–12B、18–18C)", "color": "#06b6d4"},
     {"id": "L4", "short": "L4 硬件/分布式", "title": "GPU/NPU 微架构、通信与基准 (13–16)", "color": "#10b981"},
@@ -100,7 +102,7 @@ SYSTEM_LAYERS = [
 CHAPTER_SYSTEM_META = {
     "00_总览与技术地图": {
         "layerId": "L0",
-        "role": "全书参数账本、五层算子依赖图、版本纠偏与 15 图总目",
+        "role": "从一条请求认识五层分工，再选六条阅读路线",
         "upstream": [],
         "downstream": ["00B_全栈因果地图与单请求解剖标本", "01_DeepSeek模型架构", "17_源码索引与参考资料"],
         "causalChains": ["C1", "C2", "C3", "C6", "C7", "C8"],
@@ -109,7 +111,7 @@ CHAPTER_SYSTEM_META = {
     },
     "00B_全栈因果地图与单请求解剖标本": {
         "layerId": "L0",
-        "role": "10 条全栈因果传导链、128K 统一解剖标本、单步微秒瀑布账本与 10 条 ADR",
+        "role": "请求 A 的 16 个交接点、三条等长时间线和十组验证问题",
         "upstream": ["00_总览与技术地图"],
         "downstream": ["01_DeepSeek模型架构", "06_FlashMLA源码", "11_DeepInfer推理引擎", "15_性能分析与Benchmark"],
         "causalChains": ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10"],
@@ -120,7 +122,7 @@ CHAPTER_SYSTEM_META = {
         "layerId": "L1",
         "role": "551.88B 骨干 + 196.61B Engram + 40L CED + ViT + DSpark 全景",
         "upstream": ["00_总览与技术地图", "00B_全栈因果地图与单请求解剖标本"],
-        "downstream": ["02_CED与Attention", "03_MoE与专家路由", "04_Engram与mHC", "05_DSpark推测解码"],
+        "downstream": ["02_CED与Attention", "03_MoE与专家路由", "04_Engram与mHC", "04B_mHC与Mega-mHC", "05_DSpark推测解码", "05B_DSpark运行时与调度"],
         "causalChains": ["C1", "C3", "C7"],
         "traceSteps": ["S3", "S5", "S10"],
         "ripple": "混淆 40L CED 与 V3 Decoder-Only 会导致 KV、显存与 Prefill 算力全盘算错。",
@@ -136,30 +138,40 @@ CHAPTER_SYSTEM_META = {
     },
     "03_MoE与专家路由": {
         "layerId": "L1",
-        "role": "384 MXFP4 + 1 FP8、sqrtsoftplus/noaux_tc 与 EPLB/LPLB 三级均衡",
+        "role": "逻辑专家、路由权重、物理副本与每专家矩阵行数",
         "upstream": ["01_DeepSeek模型架构"],
         "downstream": ["07_DeepGEMM源码", "08_DeepEP源码", "14_分布式推理与通信"],
         "causalChains": ["C6"],
         "traceSteps": ["S14"],
-        "ripple": "取消无辅损偏置与 EPLB 将引发热点专家 Incast 与 EP64 尾延迟雪崩。",
+        "ripple": "先按全组查询行计算每专家负载，再检查热点和通信尾部。",
     },
     "04_Engram与mHC": {
-        "layerId": "L1",
-        "role": "L1/L14 196.61B Engram 48 素数查表与 Single-Pass/Mega-mHC (10d)",
+        "layerId": "L1", "role": "L1 与 L14 的条件记忆、48 个哈希区间、门控和预取",
         "upstream": ["01_DeepSeek模型架构"],
-        "downstream": ["07_DeepGEMM源码", "08_DeepEP源码", "09_TileLang与TileKernels"],
-        "causalChains": ["C3", "C5"],
-        "traceSteps": ["S4", "S15"],
-        "ripple": "按 ENP 分片核算本地表与缩放，先检查 L1/L14 的干预边界。",
+        "downstream": ["04B_mHC与Mega-mHC", "08_DeepEP源码", "19B_分布式训练基础设施"],
+        "causalChains": ["C3"], "traceSteps": ["S4", "S5"],
+        "ripple": "查表量、跨域流量和每卡驻留量要分别计算。"
+    },
+    "04B_mHC与Mega-mHC": {
+        "layerId": "L1", "role": "四路残差、Sinkhorn、移位系数和融合边界",
+        "upstream": ["01_DeepSeek模型架构", "04_Engram与mHC"],
+        "downstream": ["07_DeepGEMM源码", "09_TileLang与TileKernels", "19B_分布式训练基础设施"],
+        "causalChains": ["C5"], "traceSteps": ["S5", "S15"],
+        "ripple": "先检查干预点和系数来源，再核对实际融合分支及读写量。"
     },
     "05_DSpark推测解码": {
-        "layerId": "L1",
-        "role": "3L 纯 SWA 草稿头、Markov (rank=256) 与置信度动态变长验证",
-        "upstream": ["01_DeepSeek模型架构"],
-        "downstream": ["11_DeepInfer推理引擎", "15_性能分析与Benchmark"],
-        "causalChains": ["C7", "C9"],
-        "traceSteps": ["S10", "S11", "S16"],
-        "ripple": "关闭 DSpark 后每步只提交一个位置。实际吞吐还取决于缩短后的步时。",
+        "layerId": "L1", "role": "草稿网络、Markov 条件分布、拒绝采样和期望提交量",
+        "upstream": ["01_DeepSeek模型架构", "03_MoE与专家路由"],
+        "downstream": ["05B_DSpark运行时与调度", "15B_基准测试与复现"],
+        "causalChains": ["C7"], "traceSteps": ["S10", "S16"],
+        "ripple": "每位置条件接受率与整块平均接受比例使用不同分母。"
+    },
+    "05B_DSpark运行时与调度": {
+        "layerId": "L3", "role": "草稿池、变长预算、目标验证、回填与确定性回放",
+        "upstream": ["05_DSpark推测解码", "02_CED与Attention"],
+        "downstream": ["11_DeepInfer推理引擎", "15B_基准测试与复现", "19E_训推一致性与数值验收"],
+        "causalChains": ["C7", "C8", "C9"], "traceSteps": ["S9", "S10", "S11", "S16"],
+        "ripple": "用真实提交量与窗口时长复算速度。验证长度和停止条件要逐请求记录。"
     },
     "06_FlashMLA源码": {
         "layerId": "L2",
@@ -173,7 +185,7 @@ CHAPTER_SYSTEM_META = {
     "07_DeepGEMM源码": {
         "layerId": "L2",
         "role": "tcgen05 + UTCCP、FP8/FP4 1D1D、Mega-MoE/Mega-mHC 与 DeepJIT 编译运行时",
-        "upstream": ["03_MoE与专家路由", "04_Engram与mHC"],
+        "upstream": ["03_MoE与专家路由", "04B_mHC与Mega-mHC"],
         "downstream": ["11_DeepInfer推理引擎", "13_GPU硬件执行原理"],
         "causalChains": ["C5", "C6", "C8"],
         "traceSteps": ["S14", "S15"],
@@ -191,7 +203,7 @@ CHAPTER_SYSTEM_META = {
     "09_TileLang与TileKernels": {
         "layerId": "L2",
         "role": "TileLang DSL→TIR→CUDA/Ascend 编译管线与双后端融合小算子",
-        "upstream": ["02_CED与Attention", "03_MoE与专家路由", "04_Engram与mHC"],
+        "upstream": ["02_CED与Attention", "03_MoE与专家路由", "04B_mHC与Mega-mHC"],
         "downstream": ["11_DeepInfer推理引擎", "14_分布式推理与通信"],
         "causalChains": ["C5", "C8", "C10"],
         "traceSteps": ["S16", "S7", "S11"],
@@ -209,7 +221,7 @@ CHAPTER_SYSTEM_META = {
     "11_DeepInfer推理引擎": {
         "layerId": "L3",
         "role": "从排队到提交，追踪在途请求、页表和采样结果的归属",
-        "upstream": ["05_DSpark推测解码", "06_FlashMLA源码", "07_DeepGEMM源码", "09_TileLang与TileKernels"],
+        "upstream": ["05B_DSpark运行时与调度", "06_FlashMLA源码", "07_DeepGEMM源码", "09_TileLang与TileKernels"],
         "downstream": ["12_KVCache与存储系统", "14_分布式推理与通信"],
         "causalChains": ["C2", "C7", "C8", "C9"],
         "traceSteps": ["S1", "S6", "S9", "S16"],
@@ -473,7 +485,7 @@ CAUSAL_CHAINS = [
         "engineMechanism": "根据延迟结果、形状和干预条件确定每个子层能否融合",
         "kernelPtx": "默认移位模式满足条件时用 Mega-mHC。96 线程 pre_big_fuse 用于非移位分支。",
         "rippleFailure": "拆回非融合算子显著增加 HBM 往返与 Launch 开销，压缩 Decode 小批吞吐",
-        "chapters": ["04_Engram与mHC", "07_DeepGEMM源码", "09_TileLang与TileKernels"],
+        "chapters": ["04B_mHC与Mega-mHC", "07_DeepGEMM源码", "09_TileLang与TileKernels"],
     },
     {
         "id": "C6",
@@ -482,7 +494,7 @@ CAUSAL_CHAINS = [
         "modelMechanism": "384 MXFP4 路由专家 + 1 FP8 共享 + Top-6 sqrtsoftplus/noaux_tc",
         "engineMechanism": "Attention DP + MoE EP64，EPLB 按统计窗口调整专家放置",
         "kernelPtx": "同一 NVLink 域可选 Mega-MoE，跨域采用 DeepEP 和分组 GEMM。",
-        "rippleFailure": "退回 EP8 官方实测 B=64 降 -19.5%、B=8 降 -27.9%；无 EPLB 热点拖垮尾延迟",
+        "rippleFailure": "Wide-EP 图中每卡并发 64 时 EP8 较 EP64 低约 19.5%。两者冗余和全组工作量也不同。",
         "chapters": ["03_MoE与专家路由", "07_DeepGEMM源码", "08_DeepEP源码", "14_分布式推理与通信"],
     },
     {
@@ -490,10 +502,10 @@ CAUSAL_CHAINS = [
         "title": "Decode 带宽摊薄 → DSpark 变长校验",
         "topConstraint": "每步固定读 ~14 GB 权重，只产 1 token 导致带宽利用率极低",
         "modelMechanism": "DSpark 3L 纯 SWA 草稿头 (14.23B, 128/3) + Markov 头 (rank=256)",
-        "engineMechanism": "MTPInfoPool 与动态验证。固定验证图另假设每步产出 3.25 个 token",
+        "engineMechanism": "MTPInfoPool 与动态验证。固定宽度曲线另假设每步产出 3.25 个 token",
         "kernelPtx": "三段顺序共享 CUDA Graph + schedule_mtp_varlen GPU 排序 remap",
         "rippleFailure": "关闭 DSpark 后每步只提交一个位置。实际吞吐还取决于缩短后的步时",
-        "chapters": ["05_DSpark推测解码", "11_DeepInfer推理引擎", "18C_结构化输出与约束解码"],
+        "chapters": ["05_DSpark推测解码", "05B_DSpark运行时与调度", "11_DeepInfer推理引擎", "18C_结构化输出与约束解码"],
     },
     {
         "id": "C8",
@@ -513,7 +525,7 @@ CAUSAL_CHAINS = [
         "engineMechanism": "确定性采样需同时设置 BATCH_INVARIANT=1、ENABLE_MTP_VARLEN=0，并固定 seq_seed。",
         "kernelPtx": "按实际后端核对融合投影、归约、专家通信与采样路径。",
         "rippleFailure": "变长验证可能随批次改变轨迹。逐位置对齐时需锁定历史和验证预算。",
-        "chapters": ["05_DSpark推测解码", "11_DeepInfer推理引擎", "附录C_DeepInfer配置与运行时行为", "18_协议层多模态与约束解码全链路", "19D_异步后训练与多教师OPD", "19E_训推一致性与数值验收"],
+        "chapters": ["05_DSpark推测解码", "05B_DSpark运行时与调度", "11_DeepInfer推理引擎", "附录C_DeepInfer配置与运行时行为", "18_协议层多模态与约束解码全链路", "19D_异步后训练与多教师OPD", "19E_训推一致性与数值验收"],
     },
     {
         "id": "C10",
@@ -544,7 +556,7 @@ def build_request_traces(commits: dict) -> dict:
         {
             "id": "S1", "phase": "Prefill", "title": "请求准入与前缀哈希匹配",
             "layerId": "L3", "chapterId": "11_DeepInfer推理引擎", "tensorShape": "131,072 token IDs",
-            "dtype": "int32", "memoryIo": "元数据查表 (~KB)", "latencyShare": "<0.5% [D]",
+            "dtype": "int32", "memoryIo": "元数据查表 (~KB)", "latencyShare": "入口检查与路由",
             "hardwareUnit": "入口服务与引擎调度器", "sourceRepo": "DeepInfer",
             "sourcePath": "csrc/engine/scheduler.hpp#L715-L782",
             "sourceUrl": gh("DeepInfer", "csrc/engine/scheduler.hpp#L715-L782"),
@@ -554,7 +566,7 @@ def build_request_traces(commits: dict) -> dict:
         {
             "id": "S2", "phase": "Prefill", "title": "3FS 恢复全局 KV，经主机换入 GPU",
             "layerId": "L3", "chapterId": "12B_3FS分布式存储系统", "tensorShape": "960 页 · HBM 对齐后 104.41 MiB",
-            "dtype": "FP4 E2M1 + MXFP4", "memoryIo": "全局净载荷 104.30 MiB，主机窗口约 1.35 MiB [B]", "latencyShare": "~2% (可与计算重叠) [D]",
+            "dtype": "FP4 E2M1 + MXFP4", "memoryIo": "全局净载荷 104.30 MiB，主机窗口约 1.35 MiB [B]", "latencyShare": "比较每层就绪与消费时刻",
             "hardwareUnit": "RDMA NIC → HBM3e (GDR)", "sourceRepo": "3FS",
             "sourcePath": "src/client/kvcache/KvCacheRead.cc#L747-L820",
             "sourceUrl": gh("3FS", "src/client/kvcache/KvCacheRead.cc#L747-L820"),
@@ -564,7 +576,7 @@ def build_request_traces(commits: dict) -> dict:
         {
             "id": "S3", "phase": "Prefill", "title": "DeepSeek-ViT 原生多模态编码",
             "layerId": "L1", "chapterId": "01_DeepSeek模型架构", "tensorShape": "1,008 个视觉向量 · 1,024 个位置",
-            "dtype": "BF16", "memoryIo": "视觉权重 ~0.49B (~1.0 GB)", "latencyShare": "独立 E 池 / 小占比 [D]",
+            "dtype": "BF16", "memoryIo": "视觉权重 ~0.49B (~1.0 GB)", "latencyShare": "图像准备可与历史读取重叠",
             "hardwareUnit": "SM100 Tensor Core (ViT 32L)", "sourceRepo": "DeepInfer",
             "sourcePath": "deepinfer/model_executor/models/vision_encoder/vit.py#L33-L151",
             "sourceUrl": gh("DeepInfer", "deepinfer/model_executor/models/vision_encoder/vit.py#L33-L151"),
@@ -574,7 +586,7 @@ def build_request_traces(commits: dict) -> dict:
         {
             "id": "S4", "phase": "Prefill", "title": "L0 前 Engram 单边 RDMA 异步预取",
             "layerId": "L2", "chapterId": "08_DeepEP源码", "tensorShape": "8,192 × 48 素数哈希槽",
-            "dtype": "FP8 E4M3 + UE8M0 SF", "memoryIo": "主机 GET 256 B/行，设备缩放另取 8 B/行", "latencyShare": "与 L0 重叠隐藏 [D]",
+            "dtype": "FP8 E4M3 + UE8M0 SF", "memoryIo": "主机 GET 256 B/行，设备缩放另取 8 B/行", "latencyShare": "检查首次消费前的等待",
             "hardwareUnit": "NIC GIN GDAKI ← Host DRAM", "sourceRepo": "DeepEP",
             "sourcePath": "deep_ep/include/deep_ep/impls/engram/engram_fetch.cuh#L54-L255",
             "sourceUrl": gh("DeepEP", "deep_ep/include/deep_ep/impls/engram/engram_fetch.cuh#L54-L255"),
@@ -584,17 +596,17 @@ def build_request_traces(commits: dict) -> dict:
         {
             "id": "S5", "phase": "Prefill", "title": "Causal Encoder L0–L19 主干前向 (8B)",
             "layerId": "L1", "chapterId": "01_DeepSeek模型架构", "tensorShape": "[8,192, 4, 5,120]",
-            "dtype": "FP8 / MXFP4 MoE", "memoryIo": "EP4 路由权 67.24 GiB/GPU", "latencyShare": "~85%+ Prefill 主耗时 [D]",
+            "dtype": "FP8 / MXFP4 MoE", "memoryIo": "EP4 路由权 67.24 GiB/GPU", "latencyShare": "区分新增行与窗口重放",
             "hardwareUnit": "SM100 tcgen05 + NVLink/RDMA", "sourceRepo": "DeepInfer",
             "sourcePath": "deepinfer/model_executor/models/decoder_layer.py#L48-L239",
             "sourceUrl": gh("DeepInfer", "deepinfer/model_executor/models/decoder_layer.py#L48-L239"),
-            "microDetail": "L0–L1 纯 SWA，L2–L19 按 r=2 压缩（Full 源层 L2/8/14）。L1/L14 融合 Engram 查表且绕过 Mega-mHC，其余层走 Single-Pass mHC (10d) 与 MXFP4 MoE。",
+            "microDetail": "L0–L1 纯 SWA，L2、L8、L14 按 r=2 写压缩记录。L1/L14 有 Engram 干预，融合条件须逐个子层检查。",
             "macroRole": "仅用全模型一半激活参数 (~8B/tok) 完成新输入 8,192 tok 的全部因果表征构建，整段 TTFT 仍受排队、图像与移交影响。",
         },
         {
             "id": "S6", "phase": "Prefill", "title": "L20 Global KV 投影与 YoCo 截断",
             "layerId": "L1", "chapterId": "02_CED与Attention", "tensorShape": "8,192 → 仅保留末尾 140 tok",
-            "dtype": "BF16 → FP4 E2M1", "memoryIo": "产 L20 Global KV + 2048×8 候选池", "latencyShare": "~2% [D]",
+            "dtype": "BF16 → FP4 E2M1", "memoryIo": "产 L20 Global KV + 2048×8 候选池", "latencyShare": "全局投影和查询的行数不同",
             "hardwareUnit": "SM100 Tensor Core + TileLang", "sourceRepo": "DeepInfer",
             "sourcePath": "deepinfer/model_executor/models/v4_modules/yoco.py#L14-L144",
             "sourceUrl": gh("DeepInfer", "deepinfer/model_executor/models/v4_modules/yoco.py#L14-L144"),
@@ -604,7 +616,7 @@ def build_request_traces(commits: dict) -> dict:
         {
             "id": "S7", "phase": "Prefill", "title": "Decoder L20–L39 SWA Bounded Replay",
             "layerId": "L2", "chapterId": "09_TileLang与TileKernels", "tensorShape": "[140, 4, 5,120]",
-            "dtype": "FP8 / MXFP4", "memoryIo": "仅重放 140 tok (1.71%)", "latencyShare": "~5% [D]",
+            "dtype": "FP8 / MXFP4", "memoryIo": "仅重放 140 tok (1.71%)", "latencyShare": "记录保留查询的实际行数",
             "hardwareUnit": "SM100 + TileLang swa_index", "sourceRepo": "DeepInfer",
             "sourcePath": "deepinfer/model_executor/layers/tilelang_ops/cuda/swa_index.py#L8-L73",
             "sourceUrl": gh("DeepInfer", "deepinfer/model_executor/layers/tilelang_ops/cuda/swa_index.py#L8-L73"),
@@ -614,7 +626,7 @@ def build_request_traces(commits: dict) -> dict:
         {
             "id": "S8", "phase": "Prefill", "title": "首 token、缓存写回与 Decode 移交",
             "layerId": "L3", "chapterId": "12_KVCache与存储系统", "tensorShape": "1,024 页 · 净载荷 111.25 MiB",
-            "dtype": "FP4 E2M1 + MXFP4 + UE8M0", "memoryIo": "异步写回 3FS (SWA=0 B)", "latencyShare": "~1% (异步) [D]",
+            "dtype": "FP4 E2M1 + MXFP4 + UE8M0", "memoryIo": "异步写回 3FS (SWA=0 B)", "latencyShare": "区分首次交付与写回完成",
             "hardwareUnit": "设备状态切片与跨池传输", "sourceRepo": "DeepInfer",
             "sourcePath": "deepinfer/worker/cache_engine.py#L723-L764",
             "sourceUrl": gh("DeepInfer", "deepinfer/worker/cache_engine.py#L723-L764"),
@@ -627,7 +639,7 @@ def build_request_traces(commits: dict) -> dict:
         {
             "id": "S9", "phase": "Decode", "title": "ZOS 预留与跨步回填",
             "layerId": "L3", "chapterId": "11_DeepInfer推理引擎", "tensorShape": "B_d=64 元数据结构体",
-            "dtype": "C++ struct / int32", "memoryIo": "页号、长度与 remap", "latencyShare": "~2% (200 μs 尾同步) [D]",
+            "dtype": "C++ struct / int32", "memoryIo": "页号、长度与 remap", "latencyShare": "从预留到修正，检查后处理是否暴露",
             "hardwareUnit": "CPU Host + CUDA Graph", "sourceRepo": "DeepInfer",
             "sourcePath": "csrc/engine/zos.cpp#L1-L307",
             "sourceUrl": gh("DeepInfer", "csrc/engine/zos.cpp#L1-L307"),
@@ -637,17 +649,17 @@ def build_request_traces(commits: dict) -> dict:
         {
             "id": "S10", "phase": "Decode", "title": "读取上一轮的 DSpark 草稿",
             "layerId": "L1", "chapterId": "05_DSpark推测解码", "tensorShape": "B_d=64 · nextn=3 · 模型上限 5",
-            "dtype": "BF16 / MXFP4 (14.23B)", "memoryIo": "3L 草稿权 (0.95B 激活)", "latencyShare": "~12% (~1,400 μs) [D]",
-            "hardwareUnit": "SM100 (Draft CUDA Graph)", "sourceRepo": "DeepSpec",
-            "sourcePath": "deepspec/modeling/dspark/markov_head.py#L93-L284",
-            "sourceUrl": gh("DeepSpec", "deepspec/modeling/dspark/markov_head.py#L93-L284"),
+            "dtype": "BF16 / MXFP4 (14.23B)", "memoryIo": "已生成的草稿 ID 与分数", "latencyShare": "上一轮生成，本轮读出",
+            "hardwareUnit": "SM100 · 目标验证", "sourceRepo": "DeepInfer",
+            "sourcePath": "deepinfer/model_executor/layers/target_sampling.py#L493-L541",
+            "sourceUrl": gh("DeepInfer", "deepinfer/model_executor/layers/target_sampling.py#L493-L541"),
             "microDetail": "稳态下，本轮验证的候选由上一轮目标采样后生成。草稿模型使用 L37–L39 的特征、3 层 SWA、128 选 3 的 MoE 以及低秩 Markov 头。",
-            "macroRole": "教学分解按约 12% 耗时，绘图假定每步 3.25 个输出。实际收益看提交数和整步时长。",
+            "macroRole": "绘图假定每步 3.25 个输出。实际收益看提交数和整步时长。",
         },
         {
             "id": "S11", "phase": "Decode", "title": "变长 MTP 置信度排序与 remap",
-            "layerId": "L2", "chapterId": "05_DSpark推测解码", "tensorShape": "按本轮总 Q 预算分配验证长度",
-            "dtype": "fp32 prob / int32 idx", "memoryIo": "片上 GPU 驻留状态", "latencyShare": "~1–2% [D]",
+            "layerId": "L3", "chapterId": "05B_DSpark运行时与调度", "tensorShape": "按本轮总 Q 预算分配验证长度",
+            "dtype": "fp32 prob / int32 idx", "memoryIo": "片上 GPU 驻留状态", "latencyShare": "仅动态验证需要分配预算",
             "hardwareUnit": "SM100 (TileLang 核)", "sourceRepo": "DeepInfer",
             "sourcePath": "deepinfer/model_executor/layers/tilelang_ops/cuda/schedule_mtp_varlen.py#L15-L110",
             "sourceUrl": gh("DeepInfer", "deepinfer/model_executor/layers/tilelang_ops/cuda/schedule_mtp_varlen.py#L15-L110"),
@@ -658,7 +670,7 @@ def build_request_traces(commits: dict) -> dict:
             "id": "S12", "phase": "Decode", "title": "L24 从候选池选出 512 个位置",
             "layerId": "L2", "chapterId": "10_DeepSelect源码", "relatedChapter": "06_FlashMLA源码",
             "tensorShape": "每行 16,384 → Top-512",
-            "dtype": "FP4 索引 K · BF16 分数 · int32 下标", "memoryIo": "满行 BF16 分数 32 KiB", "latencyShare": "~10% (~1,150 μs) [D]",
+            "dtype": "FP4 索引 K · BF16 分数 · int32 下标", "memoryIo": "满行 BF16 分数 32 KiB", "latencyShare": "索引打分与选择分开计时",
             "hardwareUnit": "SM100 · v3 单 CTA / 行", "sourceRepo": "DeepSelect",
             "sourcePath": "csrc/cuda_kernels/v3/topk_select.cuh#L58-L81",
             "sourceUrl": gh("DeepSelect", "csrc/cuda_kernels/v3/topk_select.cuh#L58-L81"),
@@ -669,18 +681,18 @@ def build_request_traces(commits: dict) -> dict:
             "id": "S13", "phase": "Decode", "title": "L24 双缓存融合注意力",
             "layerId": "L2", "chapterId": "06_FlashMLA源码", "relatedChapter": "07_DeepGEMM源码",
             "tensorShape": "64 个头 · 128 窗口 + 512 历史",
-            "dtype": "FP8 窗口 + FP4 历史 → FP8 与 scale", "memoryIo": "满行 KV 逻辑量 210 KiB", "latencyShare": "~19% (~2,200 μs) [D]",
+            "dtype": "FP8 窗口 + FP4 历史 → FP8 与 scale", "memoryIo": "满行 KV 逻辑量 210 KiB", "latencyShare": "以两路 KV 就绪为起点",
             "hardwareUnit": "SM100 · 融合 Decode", "sourceRepo": "FlashMLA",
             "sourcePath": "csrc/api/fused_norm_rope_attn_rope_cast_fwd.cpp#L618-L630",
             "sourceUrl": gh("FlashMLA", "csrc/api/fused_norm_rope_attn_rope_cast_fwd.cpp#L618-L630"),
             "microDetail": "64 头稀疏层走融合 Decode。128 × 528 B 的窗口和 512 × 288 B 的压缩记录共同归一化。融合核不做 Split-KV。普通 CUDA 解码即使关闭 batch invariant，也要预留宽度之和超过 640 才启用分片。",
-            "macroRole": "输出交给分组 Wv 投影。210 KiB 只计算 L24 一个查询的有效 KV，不代表 HBM 实测量。耗时比例按主干全部注意力估算。",
+            "macroRole": "输出交给分组 Wv 投影。210 KiB 只计算 L24 一个查询的有效 KV，不代表 HBM 实测量。请分开记录注意力与索引选择耗时。",
         },
         {
             "id": "S14", "phase": "Decode", "title": "跨域 EP64 的专家分发与合并",
             "layerId": "L2", "chapterId": "07_DeepGEMM源码", "relatedChapter": "08_DeepEP源码",
             "tensorShape": "384 个路由专家选 6 个，另有 1 个共享专家",
-            "dtype": "FP8 激活 · MXFP4 路由权重", "memoryIo": "FP8 Dispatch 每份 5,376 B", "latencyShare": "~42% (~4,840 μs) [D]",
+            "dtype": "FP8 激活 · MXFP4 路由权重", "memoryIo": "FP8 Dispatch 每份 5,376 B", "latencyShare": "分开记录到齐前等待与到齐后尾部",
             "hardwareUnit": "SM100 · 节点内 NVLink / 节点间 RDMA", "sourceRepo": "DeepInfer",
             "sourcePath": "deepinfer/model_executor/models/v4_modules/mlp.py#L577-L616",
             "sourceUrl": gh("DeepInfer", "deepinfer/model_executor/models/v4_modules/mlp.py#L577-L616"),
@@ -689,8 +701,8 @@ def build_request_traces(commits: dict) -> dict:
         },
         {
             "id": "S15", "phase": "Decode", "title": "子层间的移位 mHC",
-            "layerId": "L2", "chapterId": "07_DeepGEMM源码", "tensorShape": "[查询行数, 4, 5,120]",
-            "dtype": "BF16 / FP8", "memoryIo": "融合子层边界的理论下界 10d", "latencyShare": "~10% (~1,150 μs) [D]",
+            "layerId": "L2", "chapterId": "04B_mHC与Mega-mHC", "relatedChapter": "07_DeepGEMM源码", "tensorShape": "[查询行数, 4, 5,120]",
+            "dtype": "BF16 / FP8", "memoryIo": "融合子层边界的理论下界 10d", "latencyShare": "检查融合路径和额外读写",
             "hardwareUnit": "满足条件时用 SM100 6-WG CTA", "sourceRepo": "DeepInfer",
             "sourcePath": "deepinfer/model_executor/models/v4_modules/hc.py#L185-L219",
             "sourceUrl": gh("DeepInfer", "deepinfer/model_executor/models/v4_modules/hc.py#L185-L219"),
@@ -701,7 +713,7 @@ def build_request_traces(commits: dict) -> dict:
             "id": "S16", "phase": "Decode", "title": "目标并行校验、拒绝采样与异步回填",
             "layerId": "L3", "chapterId": "11_DeepInfer推理引擎", "relatedChapter": "09_TileLang与TileKernels",
             "tensorShape": "LM Head vocab=129,280",
-            "dtype": "fp32 logits → int32 tokens", "memoryIo": "平均产出约 208 tok/GPU-step", "latencyShare": "~5% (~580 μs 含 S11) [D]",
+            "dtype": "fp32 logits → int32 tokens", "memoryIo": "平均产出约 208 tok/GPU-step", "latencyShare": "从采样开始到结果可见",
             "hardwareUnit": "SM100 (Verify/Sample Graph)", "sourceRepo": "DeepInfer",
             "sourcePath": "deepinfer/model_executor/layers/target_sampling.py#L470-L608",
             "sourceUrl": gh("DeepInfer", "deepinfer/model_executor/layers/target_sampling.py#L470-L608"),
@@ -801,7 +813,7 @@ PTX_AND_KERNEL_TOKENS = [
 ]
 
 HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$", re.MULTILINE)
-EVIDENCE_RE = re.compile(r"\[([ABCDU])\]")
+
 GITHUB_RE = re.compile(r"https://(?:github\.com|huggingface\.co)/[^\s\)\]>\"']+")
 ENV_RE = re.compile(r"\b(DEEPINFER_[A-Z0-9_]+|NCCL_GIN_[A-Z0-9_]+|DG_[A-Z0-9_]+|EP_[A-Z0-9_]+|TL_[A-Z0-9_]+)\b")
 
@@ -825,6 +837,14 @@ APPENDIX_LABELS = {
 
 
 def short_label(filename: str) -> str:
+    if filename.startswith("04_"):
+        return "04 Engram 条件记忆"
+    if filename.startswith("05_"):
+        return "05 DSpark 推测解码原理"
+    if filename.startswith("04B_"):
+        return "04B mHC 与 Mega-mHC"
+    if filename.startswith("05B_"):
+        return "05B DSpark 运行时与调度"
     if filename.startswith("18_"):
         return "18 API 协议与 Prompt 编译"
     if filename.startswith("19_"):
@@ -1009,6 +1029,9 @@ def main() -> int:
         ENVIRON_SNAPSHOT.write_text(json.dumps(declarations, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     layers = build_layer_architecture(cfg)
 
+    missing = [name for _,_,group in PART_DEFS for name in group if not (TEXTBOOK / name).is_file()]
+    if missing:
+        raise FileNotFoundError(f"Missing chapters: {missing}")
     sync_tables(TEXTBOOK, PART_DEFS, commits, short_label, env_vars)
     chapters = []
     search_index = []
@@ -1031,9 +1054,6 @@ def main() -> int:
                 htext = hm.group(2).strip()
                 if lvl >= 2:
                     headings.append({"level": lvl, "text": htext})
-            ev = {k: 0 for k in "ABCDU"}
-            for e in EVIDENCE_RE.findall(md):
-                ev[e] += 1
             n_mermaid = len(re.findall(r"```mermaid\b", md))
             n_links = len(GITHUB_RE.findall(md))
             n_lines = len(md.splitlines())
@@ -1058,7 +1078,6 @@ def main() -> int:
                 "kb": round(n_bytes / 1024, 1),
                 "mermaidCount": n_mermaid,
                 "linkCount": n_links,
-                "evidence": ev,
                 "headings": headings[:160],
                 "envs": found_envs,
                 "symbols": found_ptx,
@@ -1167,6 +1186,14 @@ def main() -> int:
         "parts": parts_out,
         "chapters": chapters,
         "searchIndex": search_index,
+        "modelBookmarks": json.loads((SOURCES / "model_bookmarks.json").read_text(encoding="utf-8")),
+        "evidenceRules": {
+            "A": ["源码", "固定版本的源码、配置或测试直接可查"],
+            "B": ["官方说明", "官方技术报告、部署问答、README 或官方文档"],
+            "C": ["第三方", "第三方独立分析、复测或社区材料"],
+            "D": ["推导", "基于明示前提的计算、教学假设或建议"],
+            "U": ["待核实", "公开材料未提供，或本次尚无法验证"],
+        },
         "commits": commits,
         "pareto": POINTS,
         "labInputs": {name: (ROOT / f"scripts/examples/{name}.jsonl").read_text(encoding="utf-8")
@@ -1197,6 +1224,7 @@ def main() -> int:
     if SITE_DIR.exists():
         (SITE_DIR / "data").mkdir(parents=True, exist_ok=True)
         for rel in ("index.html", "app.css", "app.js", "arch_diagrams.js", "figure_guides.js", "performance.js", "training.js", "handbook.js", "handbook.css", "widgets.js", "layer-lab.css", "layer-lab.js", "labs.css",
+                    "part1.css", "part1.js", "part1-mhc.js", "part1-dspark.js", "part1-ced.js",
                     "lab-model.js", "labs.js", "lab-budget.js", "lab-benchmark.js", "lab-ptx.js", "lab-tracer.js", "lab-pipeline.js", "lab-parity.js"):
             src = DOCS_DIR / rel
             if src.exists():

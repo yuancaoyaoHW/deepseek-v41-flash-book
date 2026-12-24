@@ -676,7 +676,7 @@ flowchart TB
 - 第 1 章：[DeepSeek 模型架构](./01_DeepSeek模型架构.md) — 整网拓扑与 V4.1-Flash 核心超参。
 - 第 2 章：[CED 与 Attention](./02_CED与Attention.md) — DSA / CSA2 Lightning Indexer 与候选块粗细两级筛选语义。
 - 第 3 章：[MoE 与专家路由](./03_MoE与专家路由.md) — `Mega-Gate` 与 `Mega-MoE` 路由数学与 EPLB 负载均衡。
-- 第 4 章：[Engram 与 mHC](./04_Engram与mHC.md) — `Mega-mHC` Sinkhorn-Knopp 双随机约束与残差混合原理。
-- 第 5 章：[DSpark 推测解码](./05_DSpark推测解码.md) — `dflash.py` 草稿采样对 `DeepSelect` 与 `fused_sample` 的调用。
+- [第 04B 章 mHC](./04B_mHC与Mega-mHC.md) — `Mega-mHC` Sinkhorn-Knopp 双随机约束与残差混合原理。
+- [第 05B 章 DSpark 运行时](./05B_DSpark运行时与调度.md) — `dflash.py` 草稿采样对 `DeepSelect` 与 `fused_sample` 的调用。
 
 - [第 11 章 DeepInfer](./11_DeepInfer推理引擎.md) 接着看执行器如何安排这些调用。

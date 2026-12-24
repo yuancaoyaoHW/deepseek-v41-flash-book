@@ -8,7 +8,7 @@
     hit:["前缀与窗口命中",1,"先区分逻辑命中、有效读取和设备就绪。"],
     cold:["冷启动",1,"没有可用前缀，从输入开始计算。"],
     window:["只缺 SWA 快照",2,"全局记录仍可复用，补算历史尾部的局部窗口。"],
-    shard:["3FS 分片超时",2,"假设一片超时、一片版本落后，等待另外四个同版片。"],
+    shard:["3FS 分片超时",2,"假设一片超时、一片版本落后，等待足够的同版片。"],
     reject:["草稿部分接受",9,"验证通过的草稿与目标输出按实际数量提交。"],
     slow:["跨域专家慢卡",14,"区分最后到达的 rank 与在通信中等待最久的 rank。"],
     cancel:["图像请求取消",1,"在 worker 回报之前取消，不让迟到的句柄重新入队。"],
@@ -36,8 +36,8 @@
   function sceneModel(s) {
     const active=s.scene, r=budget(s), resume=active==="resume",cancel=active==="cancel";
     const pre=s.trace<=8, first=pre?1:9, end=cancel?3:pre?8:16;
-    const B=active==="cold"?0:Math.floor(s.ctx*s.hit/100/128)*128;
-    const lost=active==="window"?Math.min(128,B):0, q=s.ctx-B+lost, tail=s.ced?Math.min(s.keep,q):q;
+    const B=128*r.hitPages;
+    const {replay:lost,work:q,decoder:tail}=r;
     const arr=[];
     for(let step=first;step<=end;step++){
       const base=source[step-1], rec=resume?recovery[step-9]:null;
@@ -68,7 +68,7 @@
           meaning="逻辑取数 264 B/行。通信量另受位置和重复行影响，不能直接乘 48 当作网卡负载。";
         }
         if(step===5){detail=`编码器推进 ${num(q)} 个位置，其中 ${lost} 个用于恢复窗口。L2、L8、L14 写入压缩记录。`;meaning="首层与插入 Engram 的边界必须分别判断融合条件。";}
-        if(step===6){detail=`L20 投影新增段的 KV。解码器本轮处理 ${num(tail)} 个查询，候选池上限为 2,048 × 8。`;meaning="压缩查询不等于缩短全部历史。";}
+        if(step===6){detail=`有 ${num(r.fresh)} 个新增位置，旧前缀重放不增加全局历史。解码器本轮处理 ${num(tail)} 个查询，候选池上限为 2,048 × 8。`;meaning="压缩查询不等于缩短全部历史。";}
         if(step===7){if(!tail)skip=true;detail=s.ced?`解码器末尾 ${num(tail)} 行重新建立局部状态。保留长度下限为 ${128+s.rollback}。`:"关闭截断，解码器对新增行执行完整查询。";}
         if(step===8){
           detail=`主机短期快照与完整活动状态分开理解。当前开源布局推算每槽 ${num(r.slotBytes)} B，整条全局记录净载荷 ${bytes(r.net)}。`;
@@ -184,8 +184,8 @@
         <div class="lx-actions"><button id="tr-go-ch">${esc(resume?"19D 异步后训练":cancel?"18B 多模态推理":data.chapters.find(ch=>ch.id===base.chapterId).label)} →</button>
         ${!resume&&base.relatedChapter?`<button id="tr-go-related">${esc(data.chapters.find(ch=>ch.id===base.relatedChapter)?.label)} →</button>`:""}
         ${resume?hop("parity","检查第 4 个目标"):hop("kvcalc","核算本场景")}${chapter("00B","样本 A")}</div>
-        <details><summary>原书参考工况与时间口径</summary><p>${resume?"A4 是教学样本，按位置对照状态和版本，不使用设备耗时。":esc(data.requestTraces[pre?"prefill_128k":"decode_ep64"].subtitle)}</p>
-        ${resume?"":`<p>原书阶段估算 · ${esc(base.latencyShare)}。S16 已含 S11，S10 的草稿数据来自上轮。阶段时间可能重叠，不可将各项直接相加。</p>`}</details>`;
+        <details><summary>参考工况与计时边界</summary><p>${resume?"A4 是教学样本，按位置对照状态和版本，不使用设备耗时。":esc(data.requestTraces[pre?"prefill_128k":"decode_ep64"].subtitle)}</p>
+        ${resume?"":`<p>观察边界 · ${esc(base.latencyShare)}。S10 的草稿数据来自上轮。各段可能重叠，编号不表示独占时长。</p>`}</details>`;
       $("#tr-go-ch").onclick=()=>ctx.chapterGo(resume?"19D_异步后训练与多教师OPD":cancel?"18B_多模态推理与视觉服务":base.chapterId);
       if($("#tr-go-related"))$("#tr-go-related").onclick=()=>ctx.chapterGo(base.relatedChapter);
       if($("#tr-accepted"))$("#tr-accepted").onchange=e=>{stop();ctx.commit({accepted:+e.target.value});draw();};

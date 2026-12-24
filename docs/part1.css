@@ -1,0 +1,24 @@
+[data-widget="engram-mhc"] .w-mat :is(th,td){padding-inline:clamp(2px,.8cqw,8px)}
+.first-demo .first-bars{margin:14px 0;display:grid;gap:8px}
+.first-demo .first-bars>div{display:grid;grid-template-columns:5.3em 1fr 5.4em;align-items:center;font-size:13px;gap:8px}
+.first-demo .first-bars span{position:relative;height:12px;background:var(--bg-code);border-radius:3px}
+.first-demo .first-bars i{display:block;height:100%;border-radius:3px}
+.first-demo .first-bars em{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--text)}
+.first-demo .first-bars strong{text-align:right;font-variant-numeric:tabular-nums}
+.first-demo small{color:var(--text-muted);display:block;line-height:1.7}
+.first-demo :is(.w-ctrl,.w-chk){min-width:0;flex-wrap:wrap}
+.first-demo input[type=range]{min-width:84px}
+.markdown-body[data-part=part1] details>summary,.markdown-body[data-part=overview] details>summary{cursor:pointer;color:var(--guide-blue);font-weight:600}
+.markdown-body[data-part=part1] details,.markdown-body[data-part=overview] details{margin:12px 0;padding:10px 14px;border:1px solid var(--border);border-radius:8px}
+
+.markdown-body:is([data-part=part1],[data-part=overview]) .w-ctrl select{
+  min-height:34px;max-width:100%;border:1px solid var(--border);border-radius:6px;
+  padding:5px 8px;background:var(--bg-code);color:var(--text);font:inherit;cursor:pointer;
+}
+@media(max-width:520px){
+  .markdown-body:is([data-part=part1],[data-part=overview]) .w-ctrl:has(select){
+    justify-content:space-between;flex:1 1 100%;flex-wrap:wrap;
+  }
+  .first-demo .w-ctrl select{min-width:45%}
+  .first-demo .w-kpi-row{grid-template-columns:1fr}
+}

@@ -25,7 +25,7 @@ window.LabModel = (() => {
     planFloor:200, planIO:256, planRate:51200, planUtil:80, planBatch:0, planCeiling:0, extra:0,
     ptx:"dp4a", ptMode:"env", nib:13, stride:32, selector:12816, tile:128, tma:0, thread:37, factor:2, cluster:2,
     pp:4, micro:10, mb:0, rank:0, link:2, ckpt:false, overlap:true, act:16, tick:0,
-    atol:0.005, token:3, age:1, fault:"baseline", measure:0, compareMs:0, readBW:8
+    atol:0.005, token:3, age:1, fault:"baseline", observedMs:0, measure:0, compareMs:0, readBW:8
   };
   const choices={hw:Object.keys(devices),precision:["fp8","bf16"],dp:sizes,cp:[1,2,4,8],ep:sizes,enp:sizes,
     domain:sizes,ec:["4+2","10+2"],stateCopies:[1,2],cardsPerNode:[1,2,4,8,16],
@@ -43,7 +43,7 @@ window.LabModel = (() => {
     planFloor:[0,10000],planIO:[.001,1000000],planRate:[1,1000000000],planUtil:[1,100],extra:[0,24],
     nib:[0,15],stride:[0,128],selector:[0,65535],tma:[0,5],thread:[0,511],factor:[-8,8],
     micro:[4,32],mb:[0,31],rank:[0,7],link:[0,12],act:[1,512],tick:[0,99999],
-    atol:[0,1000],token:[0,9999999],age:[0,10000],measure:[0,100000],compareMs:[0,100000],readBW:[.01,1000]};
+    atol:[0,1000],token:[0,9999999],age:[0,10000],observedMs:[0,100000],measure:[0,100000],compareMs:[0,100000],readBW:[.01,1000]};
   const whole=new Set("ctx shortCtx b keep rollback nextn redundant nodes ttl layer trace accepted nib stride selector tma thread micro mb rank link tick token age".split(" "));
   const valid=(k,v)=>{
     if (!Object.hasOwn(defaults,k)) return false;
@@ -55,6 +55,7 @@ window.LabModel = (() => {
     const s={...defaults};
     for(const [k,v] of Object.entries(input)) if(valid(k,v))s[k]=v;
     if(s.hw==="ascend")s.host=false;
+    if(s.scene==="cold")s.hit=0;
     if(!s.nextn)s.variable=false;
     s.accepted=Math.min(s.accepted,s.nextn);
     s.micro=Math.max(2*s.pp,s.micro);
@@ -64,6 +65,19 @@ window.LabModel = (() => {
   }
   // A DP replica serves b independent sequences. CP partitions work; this conservative
   // budget does not assume CP partitions resident pages. Common full pages count once per replica.
+  function prefixWork(s){
+    const full=s.scene==="cold"?0:Math.floor(s.ctx*s.hit/100/128);
+    const fresh=s.ctx-128*full;
+    const replay=s.scene==="window"&&full?128:0;
+    return {hitPages:full,fresh,replay,work:fresh+replay};
+  }
+  function historicalKV(index){
+    return [
+      ["V1 · BF16",389120],["V3 · BF16",70272],["V3.2 · 估算",47336],
+      ["V4-Pro",30/4*(528+index)+31/128*528],
+      ["V4-Flash",21/4*(528+index)+20/128*528]
+    ];
+  }
   function budget(s,b=s.b) {
     const errors=[], notes=[], group=s.dp*s.cp, world=Math.max(group,s.enp);
     if(group%s.ep || world%group || world%s.enp) errors.push("并行组不满足整除关系，检查 DP × CP、EP 与 ENP。");
@@ -115,19 +129,18 @@ window.LabModel = (() => {
     const hostWindow=s.swa?1415040:0;
     const hostUse=hostTable+hostRanks*(s.mm*GiB+busiest*hostWindow);
     const ec=s.ec==="4+2"?1.5:1.2, swaDisk=s.swa?0:40*528*s.ctx;
-    const persisted=net+swaDisk, hitPages=Math.floor(s.ctx*s.hit/100/128);
-    const shortHit=Math.floor(shortLength*s.hit/100/128), mix=shortCount/requests;
+    const persisted=net+swaDisk, {hitPages,fresh,replay,work}=prefixWork(s);
+    const shortHit=s.scene==="cold"?0:Math.floor(shortLength*s.hit/100/128), mix=shortCount/requests;
     const write=(1-mix)*((pageCount-hitPages)*128*bpt+swaDisk)+mix*((shortPages-shortHit)*128*bpt+(s.swa?0:40*528*shortLength));
     const read=((1-mix)*hitPages+mix*shortHit)*128*bpt;
     const logical=write*s.rate*s.ttl*3600*s.density/100, storage=logical*ec, available=s.nodes*614.6e12*s.water/100;
     const storageNodes=Math.ceil(storage/(614.6e12*s.water/100));
     const readNodes=Math.ceil(read*s.rate/(s.storageRate*1e9));
     const space=total/(s.hbm*GiB), limits=[["设备显存",space],["节点主机",hostUse/(s.hostBudget*GiB)],["SSD 水位",storage/available],["读带宽",read*s.rate/(s.nodes*s.storageRate*1e9)]];
-    const work=s.ctx-128*hitPages;
     return {errors,notes,world,ranks,requests,busiest,least,record,slots,bpt,pageAlignment,page,pageCount,allocated:pageCount*page,net,sharedPages,unique,groupNet,shortCount,shortLength,
       ring,slotBytes,physical,weight,scale,deviceTable,hostRanks,hostTable,hostWindow,hostUse,parts,fixed,total,
       average,leastBytes,usedPages:pages(busiest),peakSeq:lo,ec,persisted,logical,storage,available,storageNodes,readNodes,
-      read,write,limits,work,decoder:s.ced?Math.min(work,s.keep):work,queries:b*(1+s.nextn),
+      read,write,limits,hitPages,fresh,replay,work,decoder:s.ced?Math.min(work,s.keep):work,queries:b*(1+s.nextn),
       tau:1+s.nextn*s.acceptance/100};
   }
 
@@ -148,5 +161,5 @@ window.LabModel = (() => {
   const pct=(a,p)=>percentile(a,p)===null?"—":num(percentile(a,p));
   const ensure=(ok,message)=>{if(!ok)throw Error(message);};
   const esc=s=>String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
-  return {data,cfg,MiB,GiB,align,sum,num,bytes,sizes,devices,defaults,choices,ranges,whole,valid,normalize,budget,point,ratio,percentile,pct,ensure,esc};
+  return {data,cfg,MiB,GiB,align,sum,num,bytes,sizes,devices,defaults,choices,ranges,whole,valid,normalize,budget,prefixWork,historicalKV,point,ratio,percentile,pct,ensure,esc};
 })();

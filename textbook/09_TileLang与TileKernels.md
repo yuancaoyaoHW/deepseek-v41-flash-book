@@ -334,7 +334,7 @@ def warp_reduce_sum(x: T.Ref):
 | 未命中融合，`hc_shifted=True` | 复用传来的混合结果，算出供下一子层使用的系数 |
 | 未命中融合，`hc_shifted=False` | [非移位分支](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/hc.py#L317-L351)才会调用 `mhc_pre_big_fuse` |
 
-因此，下面详细推演的是**非移位实现**。它在同一个子层中计算并使用自己的 pre 系数。模型默认的移位机制见[第 04 章](./04_Engram与mHC.md)。
+因此，下面详细推演的是**非移位实现**。它在同一个子层中计算并使用自己的 pre 系数。模型默认的移位机制见[第 04B 章](./04B_mHC与Mega-mHC.md)。
 
 ### 6.2 先算公共部分再分工
 
@@ -787,7 +787,7 @@ flowchart TB
 - [第 01 章：DeepSeek 模型架构](./01_DeepSeek模型架构.md) — 全局模块与量化/mHC/Engram 架构全景
 - [第 02 章：CED 与 Attention](./02_CED与Attention.md) — 与 `swa_index`、`candidate_blocks` 及 FlashMLA 的衔接
 - [第 03 章：MoE 与专家路由](./03_MoE与专家路由.md) — `moe_topk_gate_forward_cuda` 所服务的路由与冗余专家机制
-- [第 04 章：Engram 与 mHC](./04_Engram与mHC.md) — `engram_hash`、`engram_gate` 与 Single-Pass mHC / Mega-mHC 对比
-- [第 05 章：DSpark 投机解码](./05_DSpark推测解码.md) — `fused_sample` 与 ZOS 元数据算子的上层消费者
+- [04 Engram](./04_Engram与mHC.md) 与 [04B mHC](./04B_mHC与Mega-mHC.md) — `engram_hash`、`engram_gate` 与 Single-Pass mHC / Mega-mHC 对比
+- [第 05B 章 DSpark 运行时](./05B_DSpark运行时与调度.md) — `fused_sample` 与 ZOS 元数据算子的上层消费者
 
 - [第 07 章 DeepGEMM](./07_DeepGEMM源码.md) · [第 08 章 DeepEP](./08_DeepEP源码.md) · [第 11 章 DeepInfer](./11_DeepInfer推理引擎.md)
