@@ -123,13 +123,22 @@ async function finder(page, ids) {
   const panel = key => ui.locator(`[data-panel="${key}"]`).click();
   const reset = () => ui.locator("[data-reset]").click();
   const count = async n => assert.match(await ui.locator(".pf-caption").innerText(),new RegExp("找到 "+n+" "));
+  const onScreen = async target => {
+    const rect = await target.boundingBox();
+    const pane = await page.locator("#main-pane").boundingBox();
+    assert.equal(await page.evaluate(()=>window.scrollY),0,"reader toolbar moved");
+    assert.ok(rect.y>=pane.y-1 && rect.y<pane.y+pane.height, "target outside reading pane");
+  };
   const locate = async selector => {
     await result.locator(".ref-locate").click();
-    assert.ok(await page.locator(selector+" tbody tr:focus").isVisible(),selector);
+    const row = page.locator(selector+" tbody tr:focus");
+    await row.waitFor();
+    await onScreen(row);
   };
   const option = (key,value) => ui.locator(`select[data-ref="${key}"]`).selectOption(value);
   await count(481);
   await ui.locator("[data-after]").click();
+  await onScreen(ui.locator(".pf-caption"));
   assert.match(await ui.locator(".dw-footer span").innerText(),/^2 /);
   await ui.locator("[data-before]").click();
   await search.fill("L25");
@@ -177,6 +186,7 @@ async function finder(page, ids) {
   await search.fill("1589ebaa");
   assert.match(await result.innerText(),/1214/);
   await result.locator(".ref-locate").click();
+  await onScreen(search);
   assert.match(await ui.locator("[data-ref=repo]").inputValue(),/1214/);
   assert.ok(await result.isVisible());
   console.log("17 · combined filters, formula rendering, versions, table focus and chapter return OK");

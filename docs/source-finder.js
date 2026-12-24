@@ -106,13 +106,20 @@ window.createSourceFinder = function (helpers) {
     const examples={files:["L25","attn.py","benchmark.py","replay","KVCache"],terms:["mHC","DSpark","3FS","RoPE"],
       numbers:["18,003","890","Wide-EP","950DT"],versions:["DeepInfer","1214","比较引擎","FlashMLA"]};
 
+    // scrollIntoView also scrolls the outer viewport on phones, hiding the reader toolbar.
+    const pane=article.closest("#main-pane");
+    function revealInPane(el,center=false){
+      const rect=el.getBoundingClientRect();
+      const inset=center?Math.max(12,(pane.clientHeight-rect.height)/2):12;
+      pane.scrollBy({top:rect.top-pane.getBoundingClientRect().top-inset,behavior:"instant"});
+    }
     function focusRow(row){
       const folder=row.closest("details");
       if(folder)folder.open=true;
       const reveal=()=>{
         row.tabIndex=-1;
         row.focus({preventScroll:true});
-        row.scrollIntoView({block:"center",behavior:"instant"});
+        revealInPane(row,true);
       };
       reveal();
       requestAnimationFrame(()=>{if(row.isConnected&&document.activeElement===row)reveal();});
@@ -187,7 +194,7 @@ window.createSourceFinder = function (helpers) {
             ${list.length?'<button type="button" class="ref-locate">反查本版文件</button>':""}`;
           if(list.length)item.querySelector("button").onclick=()=>{
             state.files={...initial(),repo:entry.repo};
-            select("files");input.focus();
+            select("files");input.focus({preventScroll:true});revealInPane($(".ref-tabs"));
           };
         }else{
           const [name,value,explain,detail]=entry.display;
@@ -229,7 +236,7 @@ window.createSourceFinder = function (helpers) {
     $("[data-reset]").onclick=()=>{state[tab]=initial();select(tab);input.focus({preventScroll:true});};
     for(const [key,by] of [["before",-1],["after",1]])$("[data-"+key+"]").onclick=()=>{
       state[tab].page+=by;render();
-      $(".pf-caption").scrollIntoView({block:"start",behavior:"instant"});
+      revealInPane($(".pf-caption"));
     };
     select(tab);
   }
