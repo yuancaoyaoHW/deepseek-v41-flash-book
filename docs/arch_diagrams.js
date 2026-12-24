@@ -117,10 +117,10 @@
     const canvas = host.querySelector(".arch-canvas");
     const takeaway = host.querySelector(".arch-takeaway");
 
-    let stacked = false;
+    let layout = "wide";
     const draw = () => {
       const tab = def.tabs.find((t) => t.id === activeTab) || def.tabs[0];
-      canvas.innerHTML = tab.render(id, stacked);
+      canvas.innerHTML = tab.render(id, layout === "stacked", layout === "split");
       takeaway.innerHTML = tab.takeaway;
       host.querySelectorAll("[data-arch-tab]").forEach((btn) => {
         const active = btn.dataset.archTab === activeTab;
@@ -137,12 +137,13 @@
     });
     if (def.guided) {
       host.closest(".mermaid-card")?.classList.add("chapter-guide");
-      stacked = canvas.clientWidth < 670;
+      const layoutFor = def.layout || (width => width < 630 ? "stacked" : "wide");
+      layout = layoutFor(canvas.clientWidth);
       if (typeof ResizeObserver !== "undefined") {
         new ResizeObserver(([entry]) => {
           const width = entry.contentRect.width;
-          if (!width || (width < 670) === stacked) return;
-          stacked = width < 670;
+          if (!width || layoutFor(width) === layout) return;
+          layout = layoutFor(width);
           draw();
         }).observe(canvas);
       }
@@ -151,41 +152,64 @@
   }
 
   // =========================================================================
-  // Chapter 02 pairs each explanation with its own drawing. The two layouts
-  // use the same SVG content so zooming and exporting include the captions.
-  function guideFigure(id, stacked, label, rows) {
-    const w = stacked ? 380 : 800, step = stacked ? 197 : 118;
+  // Keep labels and illustrations in a single, self-contained SVG for export.
+  const at = (x, y, content) => `<g transform="translate(${x} ${y})">${content}</g>`;
+  function guideOpen(id, w, h, label, rows, stacked) {
     const description = rows.map(([title, first, second]) => title + "。" + first + second).join(" ");
-    let s = svgOpen(id, w, step * rows.length + 16, label + " " + description, stacked ? "guide-stacked" : "");
-    const y0 = stacked ? 28 : 39;
-    for (let i = 0; i < rows.length; i++) {
-      const [heading, first, second, drawing] = rows[i];
-      const y = 8 + step * i;
-      if (i) s += line(18, y, w - 18, y, { stroke: "var(--border)", sw: 1 });
-      s += `<g transform="translate(0 ${y})">`;
-      s += `<circle cx="28" cy="${y0 - 6}" r="12" fill="var(--accent-bg)"/>`;
-      s += txt(28, y0 - 1, i + 1, { size: 15, weight: 700, anchor: "middle", fill: "var(--accent)" });
-      s += txt(51, y0, heading, { size: 17, weight: 700 });
-      const x = stacked ? 18 : 51;
-      s += txt(x, y0 + 27, first, { size: 15, fill: "var(--text-muted)" });
-      s += txt(x, y0 + 50, second, { size: 15, fill: "var(--text-muted)" });
-      s += `<g transform="translate(${stacked ? "15 95" : "426 15"})">${drawing}</g></g>`;
-    }
+    return `<svg class="arch-svg${stacked ? " guide-stacked" : ""}" xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(label + " " + description)}">
+      ${defsBlock(id)}<rect width="${w}" height="${h}" fill="var(--bg-panel)"/>`;
+  }
+
+  function guideNotes(i, [heading, first, second]) {
+    const muted = { size: 15, fill: "var(--text-muted)" };
+    return txt(0, 17, String(i + 1).padStart(2, "0"), {
+      size: 14, weight: 600, mono: true, fill: "var(--guide-blue)",
+    }) + txt(28, 17, esc(heading), { size: 17, weight: 650, fill: "var(--guide-ink)" }) +
+      txt(0, 44, esc(first), muted) + txt(0, 66, esc(second), muted);
+  }
+
+  const rule = (x, y, x2, y2) => line(x, y, x2, y2, { stroke: "var(--border-soft)", sw: 1 });
+
+  const blue = "var(--guide-blue)", teal = "var(--guide-teal)", amber = "var(--guide-amber)";
+  const sky = "var(--guide-blue-bg)", mint = "var(--guide-teal-bg)", sand = "var(--guide-amber-bg)";
+  const ink = "var(--guide-ink)", wire = "var(--guide-wire)", paper = "var(--bg-panel)";
+  const labelAt = (x, y, value, fill = ink, size = 14, weight = 550) =>
+    txt(x, y, esc(value), { size, weight, anchor: "middle", fill });
+  const rect = (x, y, w, h, fill, stroke = "none", rx = 3) =>
+    box(x, y, w, h, { fill, stroke, rx, sw: 1.4 });
+  const dot = (x, y, r, fill) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${fill}"/>`;
+  const repeat = (n, draw) => Array.from({length:n}, (_, i) => draw(i)).join("");
+  const stroke = (d, color = wire, sw = 1.6, dash = "") => path(d, { stroke: color, sw, dash });
+  function arrow(x1, x2, y, color = wire, dash = "") {
+    const back = x2 > x1 ? -6 : 6;
+    return stroke(`M${x1} ${y}H${x2}`, color, 1.6, dash) +
+      stroke(`M${x2 + back} ${y - 5}l${-back} 5l${back} 5`, color);
+  }
+
+  // The detailed diagrams need a full 350 × 88 plot beside each explanation.
+  function guideFigure(id, stacked, label, rows) {
+    const w = stacked ? 360 : 770, step = stacked ? 188 : 114;
+    let s = guideOpen(id, w, step * rows.length, label, rows, stacked);
+    rows.forEach((row, i) => {
+      const y = step * i;
+      if (i) s += rule(0, y, w, y);
+      s += at(5, y + (stacked ? 12 : 21), guideNotes(i, row));
+      s += at(stacked ? 5 : 413, y + (stacked ? 91 : 13), row[3]);
+    });
     return s + "</svg>";
   }
 
-  // Each illustration occupies a 350 × 88 area. Blue marks stored context,
-  // green the current query or its selected entries, amber the local window.
   const guideText = (x, y, label, color = "text", anchor = "middle", size = 14) =>
-    txt(x, y, label, { size, weight: 600, anchor, fill: `var(--${color})` });
+    txt(x, y, label, { size, weight: color === "text-muted" ? 450 : 550, anchor, fill: `var(--${color})` });
   function guideNode(x, y, w, label, color = "b") {
-    const ink = color ? "ev-" + color : "text";
+    const tone = { b: "guide-blue", a: "guide-teal", d: "guide-amber", c: "ev-c" }[color];
     return box(x, y, w, 32, {
-      fill: color ? `var(--${ink}-bg)` : "var(--bg-panel)",
-      stroke: color ? `var(--${ink})` : "var(--border)", rx: 6, sw: 1,
-    }) + guideText(x + w / 2, y + 21, label, ink);
+      fill: tone ? `var(--${tone}-bg)` : "var(--bg-code)",
+      stroke: "none", rx: 4,
+    }) + guideText(x + w / 2, y + 21, label, tone || "guide-ink");
   }
-  const guideArrow = (id, d) => path(d, { stroke: "var(--text-muted)", sw: 1.7, arrow: id + "-arr-n" });
+  const guideArrow = (id, d) => path(d, { stroke: "var(--text-muted)", sw: 1.3, arrow: id + "-arr-n" });
   const guideCount = n => n.toLocaleString("en-US");
 
   function renderCh02Ced(id, mode, stacked) {
@@ -222,13 +246,13 @@
         ["编码器补旧前缀的末尾",
           "如果旧前缀的局部缓存已过期，就重放它的",
           "最后 128 个位置。旧的全局 KV 保持不变。",
-          guideText(98, 19, "旧前缀", "ev-b") + guideText(278, 19, "新输入", "text-muted") +
+          guideText(98, 19, "旧前缀", "guide-blue") + guideText(278, 19, "新输入", "text-muted") +
           guideNode(0, 32, 83, "复用", "b") + guideNode(87, 32, 109, "重放 128", "d") +
           guideNode(205, 32, 145, "编码 8,192", "a")],
         ["解码器保留整段输入的末尾",
           "新输入已经超过 140 个位置，解码器保留",
           "的查询都在新输入里，用来准备本轮回答。",
-          guideText(98, 19, "旧前缀", "text-muted") + guideText(278, 19, "新输入", "ev-a") +
+          guideText(98, 19, "旧前缀", "text-muted") + guideText(278, 19, "新输入", "guide-teal") +
           guideNode(0, 32, 196, "无需重算", "") +
           guideNode(205, 32, 53, "…", "") + guideNode(262, 32, 88, "留 140", "a")],
       ]);
@@ -240,20 +264,20 @@
       ["编码器先读完整段记录",
         "前 20 层把每个位置的内容编码成向量。",
         "开头的代号和结尾的问题都经过这一步。",
-        guideText(0, 18, "「项目代号是青松」", "ev-b", "start") +
-        guideText(175, 18, "…", "text-muted") + guideText(350, 18, "「代号是什么？」", "ev-a", "end") +
+        guideText(0, 18, "「项目代号是青松」", "guide-blue", "start") +
+        guideText(175, 18, "…", "text-muted") + guideText(350, 18, "「代号是什么？」", "guide-teal", "end") +
         arrow("M 63 24 V 43") + arrow("M 292 24 V 43") +
         guideNode(0, 46, 350, "L0–L19   ·   全部 8,192 个位置")],
       ["到了 L20，保存和查询分开",
         "L20 将所有位置的信息写入全局缓存（KV）。",
         "只有末尾 140 个位置继续发起查询（Q）。",
-        guideText(0, 15, "可供查询的 KV", "ev-b", "start") +
-        guideText(350, 15, "全部 8,192 个位置", "ev-b", "end") +
-        box(0, 23, 350, 12, { fill: "var(--ev-b)", stroke: "none", rx: 2 }) +
+        guideText(0, 15, "可供查询的 KV", "guide-blue", "start") +
+        guideText(350, 15, "全部 8,192 个位置", "guide-blue", "end") +
+        box(0, 23, 350, 12, { fill: "var(--guide-blue)", stroke: "none", rx: 2 }) +
         guideText(0, 61, "前 8,052 个位置不再发起查询", "text-muted", "start") +
-        guideText(350, 61, "末尾 140 个 Q", "ev-a", "end") +
+        guideText(350, 61, "末尾 140 个 Q", "guide-teal", "end") +
         box(0, 69, 350 - tail, 12, { fill: "var(--border)", stroke: "none", rx: 2 }) +
-        box(350 - tail, 69, tail, 12, { fill: "var(--ev-a)", stroke: "none", rx: 1 })],
+        box(350 - tail, 69, tail, 12, { fill: "var(--guide-teal)", stroke: "none", rx: 1 })],
       ["结尾的查询仍能用到开头",
         "解码器各层（L20–L39）共享 L20 写入的 KV。",
         "输出层用最后一个位置预测回答的开头。",
@@ -288,7 +312,7 @@
         guideNode(0, 5, 161, `${guideCount(blocks)} 块 × 8`) +
         arrow("M 164 21 H 185") + guideNode(188, 5, 162, "L24 重选 512 项", "a") +
         arrow("M 269 39 V 52") + guideNode(188, 55, 162, "L25–L27 沿用", "") +
-        guideText(81, 75, "共享 L20 的 KV", "ev-b")],
+        guideText(81, 75, "共享 L20 的 KV", "guide-blue")],
       ["注意力还会读取近处的信息",
         "全局分支有机会选中开头的「青松」。",
         "局部分支直接读到结尾的问题。",
@@ -481,8 +505,8 @@
           "一层计算时间，L14 之前有十四层。",
           guideNode(0, 0, 72, "L0", "") + guideNode(78, 0, 60, "L1", "a") +
           guideNode(144, 0, 139, "L2 – L13", "") + guideNode(289, 0, 61, "L14", "a") +
-          guideText(0, 54, "取 L1", "ev-b", "start") + arrow("M 49 49 H 108 V 35") +
-          guideText(0, 81, "取 L14", "ev-b", "start") + arrow("M 54 76 H 319 V 35")],
+          guideText(0, 54, "取 L1", "guide-blue", "start") + arrow("M 49 49 H 108 V 35") +
+          guideText(0, 81, "取 L14", "guide-blue", "start") + arrow("M 54 76 H 319 V 35")],
       ]);
     }
     if (mode === "img") {
@@ -494,12 +518,12 @@
           "读到「乙」后遇到图像，回看停止。",
           "更早的「甲」不会跨过图像参与这个短语。",
           strip(["甲", "图像", "乙", "丙"], 5) +
-          arrow("M 311 49 V 66 H 181") + guideText(133, 72, "停止", "ev-d")],
+          arrow("M 311 49 V 66 H 181") + guideText(133, 72, "停止", "guide-amber")],
         ["保留右侧文字，左侧补齐",
           "二元组仍是「乙 丙」。三元组补一个 PAD，",
           "四元组补两个。序列开头也用相同补法。",
           strip(["PAD", "PAD", "乙", "丙"], 5) +
-          guideText(86, 70, "补齐的两个位置", "text-muted") + guideText(264, 70, "保留的文本", "ev-b")],
+          guideText(86, 70, "补齐的两个位置", "text-muted") + guideText(264, 70, "保留的文本", "guide-blue")],
         ["如果当前位置就是图像",
           "图像掩码把 4 个门值全部置零。",
           "当前这一步对 4 条残差流的增量都是零。",
@@ -513,7 +537,7 @@
       const y = n * 30;
       return guideText(175, y + 19, label, "text", "end") + arrow(`M 184 ${y + 14} h 24`) +
         Array.from({ length: 8 }, (_, i) => box(217 + 17 * i, y + 5, 13, 18, {
-          fill: "var(--ev-b-bg)", stroke: "var(--ev-b)", rx: 2, sw: 1,
+          fill: "var(--guide-blue-bg)", stroke: "var(--guide-blue)", rx: 2, sw: 1,
         })).join("");
     }).join("");
     return guideFigure(id, stacked, "读到苹果时，局部词组选择行号，隐藏状态控制注入量。", [
@@ -889,8 +913,9 @@
   // Follow the same request through the control, data and resource lifetimes.
   function renderCh11(id, mode, stacked) {
     const pair = (from, to, label, color = "a") =>
-      guideNode(0, 27, 130, from) + guideArrow(id, "M 134 43 H 216") +
-      guideText(175, 29, label, "text-muted", "middle", 13) + guideNode(220, 27, 130, to, color);
+      labelAt(65, 53, from, blue, 15) + arrow(131, 219, 48) +
+      labelAt(175, 35, label, "var(--text-muted)", 14, 450) +
+      labelAt(285, 53, to, color === "d" ? amber : teal, 15);
     const views = {
       plan: [
         ["接入请求 A", "入口创建带 ID 的序列。", "引擎把新请求送入等待队列。", pair("LLM", "LLMEngine", "提交")],
@@ -1086,121 +1111,341 @@
     return guideFigure(id,stacked,"同一套基准的负载、计时和换算", views[mode]);
   }
 
-  // Each tab follows one path. Diagrams use the same narrow and wide captions as ch. 2.
+  // Independent scenes can sit beside their captions at intermediate widths.
+  // A plot with a shared axis stays intact at every size.
   function trainingGuide(title, views) {
-    return {title, guided:true, tabs:views.map(([label, takeaway, rows], index) => ({
-      id: "view" + index, label, takeaway,
-      render(id, stacked) {
-        const draw = ([heading, line1, line2, nodes, caption]) => {
-          const gap = nodes.length === 2 ? 46 : 24;
-          const w = (348 - gap * (nodes.length - 1)) / nodes.length;
-          let drawing = "";
-          nodes.forEach((node,i) => {
-            const x = i * (w + gap);
-            if (i) drawing += guideArrow(id, "M " + (x-gap+2) + " 24 H " + (x-4));
-            drawing += guideNode(x,8,w,node,i===0?"b":i===nodes.length-1?"a":"");
+    return {
+      title, guided: true,
+      layout: width => width < 530 ? "stacked" : width < 760 ? "split" : "wide",
+      tabs: views.map(([label, takeaway, rows, chart], index) => ({
+        id: "view" + index, label, takeaway,
+        render(id, stacked, split) {
+          const plot = chart?.(stacked || split);
+          const caption = title + " · " + label;
+          if (split) {
+            const step = plot ? 96 : 116, height = rows.length * step;
+            let s = guideOpen(id, 610, height, caption, rows);
+            if (plot) s += at(0, (height - plot.height) / 2, plot.drawing) + rule(305, 10, 305, height - 10);
+            rows.forEach((row, i) => {
+              const y = step * i;
+              if (i) s += rule(plot ? 324 : 0, y, 610, y);
+              if (!plot) s += at(10, y + 5, row[3]);
+              s += at(324, y + (step - 70) / 2, guideNotes(i, row));
+            });
+            return s + "</svg>";
+          }
+
+          const illustration = plot ? 0 : 108;
+          const step = illustration + 96, top = plot?.height || 0;
+          const w = stacked ? 300 : 900, h = top + step * (stacked ? rows.length : 1);
+          let s = guideOpen(id, w, h, caption, rows, stacked);
+          if (plot) s += plot.drawing;
+          rows.forEach((row, i) => {
+            const x = stacked ? 10 : i * 300 + 10, y = top + (stacked ? step * i : 0);
+            if (i && stacked) s += rule(0, y, w, y);
+            if (i && !stacked) s += rule(x - 10, top + 14, x - 10, h - 17);
+            if (!plot) s += at(x, y + 5, row[3]);
+            s += at(x + 3, y + illustration + 10, guideNotes(i, row));
           });
-          return [heading,line1,line2,drawing+guideText(174,69,caption,"text-muted")];
-        };
-        return guideFigure(id,stacked,title+" · "+label,rows.map(draw));
+          return s + "</svg>";
+        }
+      }))
+    };
+  }
+
+  // Image memory. Reuse the same pixels and highlighted slots across processes.
+  function pixels(x, y, sliced) {
+    const landscape = rect(0, 0, 62, 46, sky) + dot(46, 12, 5, "#efad49") +
+      path("M2 36L22 13L42 36Z", { fill: blue, stroke: "none" }) +
+      path("M2 42L14 29L24 38L39 20L60 42V45H2Z", { fill: teal, stroke: "none" });
+    const grid = stroke("M21 0V46M41 0V46M0 15H62M0 31H62", paper, 3);
+    const layers = rect(10, -10, 62, 46, mint, teal, 4) + rect(5, -5, 62, 46, sky, blue, 4);
+    return at(x, y, (sliced ? "" : layers) + landscape +
+      (sliced ? grid : rect(0, 0, 62, 46, "none", blue, 4)));
+  }
+  function memory(x, y, view) {
+    return at(x, y, rect(0, 0, 88, 48, paper, view ? wire : blue, 5) +
+      repeat(8, i => rect(6 + 20 * (i % 4), 6 + Math.floor(i / 4) * 20, 16, 16,
+        i === 1 || i === 2 ? teal : sky, "none", 2)) +
+      (view ? stroke("M23 3H65V25H23Z", teal, 1.5, "3 3") : ""));
+  }
+  function chip(x, y, name, color, fill) {
+    return at(x, y, repeat(5, i => {
+      const p = 7 + i * 8;
+      return stroke(`M${p} -5V51 M-5 ${p}H51`, color, 2);
+    }) + rect(0, 0, 46, 46, fill, color, 6) + labelAt(23, 28, name, color, 15, 650));
+  }
+  function imageSteps() {
+    return [
+      pixels(21, 25, false) + arrow(106, 163, 46) + labelAt(134, 35, "copy_", blue) +
+        memory(177, 20, false) + labelAt(57, 94, "RGB 张量") + labelAt(221, 94, "主机共享池"),
+      at(11, 26, path("M0 0H31L47 17L31 34H0Z", { fill: sky, stroke: blue, sw: 1.5 }) +
+        dot(33, 17, 3.5, blue) + stroke("M8 12H21M8 21H17", blue, 2)) +
+        arrow(67, 86, 43, wire, "3 4") + memory(95, 19, true) + arrow(192, 214, 43) +
+        chip(227, 20, "GPU", teal, mint) + labelAt(33, 94, "句柄") +
+        labelAt(139, 94, "主机视图") + labelAt(250, 94, "H2D"),
+      pixels(9, 20, true) + arrow(82, 104, 43) + chip(117, 20, "ViT", blue, sky) +
+        arrow(176, 198, 43) + repeat(6, i => rect(208 + i * 11, 25, 8, 36, i > 0 && i < 5 ? teal : wire, "none", 2)) +
+        labelAt(40, 94, "patch") + labelAt(140, 94, "编码与投影") + labelAt(240, 94, "主干输入")
+    ];
+  }
+  const [copyPixels, mapPixels, encodePixels] = imageSteps();
+
+  function releaseStep(stage) {
+    const names = ["worker 释放", "释放并跳过", "等事件再归还"];
+    const action = ["部分句柄", "迟到结果", "异步读取"];
+    const check = stroke("M214 43l7 7 15 -17", teal, 3);
+    const cross = stroke("M47 35l16 16M47 51l16 -16", amber, 3);
+    const late = stroke("M43 35H59Q68 35 68 44T59 53H44M50 47L44 53L50 59", amber, 2.4);
+    const clock = stroke("M55 30V43L65 48", amber, 2.5);
+    return dot(55, 43, 24, sand) + [cross, late, clock][stage] +
+      arrow(92, 188, 43, wire, stage === 2 ? "4 5" : "") +
+      (stage === 2 ? labelAt(140, 30, "读取完成", teal) : "") +
+      dot(225, 43, 24, mint) + check + labelAt(55, 94, action[stage]) + labelAt(225, 94, names[stage]);
+  }
+
+  // The pipeline, trajectory and score plots have a shared axis. Do not break
+  // these into three separate charts when the text flows into a single column.
+  function pipelineChart(narrow, backward) {
+    const x = i => narrow ? 27 + 74 * i : 165 + 183 * i;
+    let s = "";
+    for (let i = 0; i < 4; i++) {
+      const cx = x(i);
+      s += labelAt(cx, 26, "R" + i) + rule(cx, 37, cx, 147);
+      for (const phase of [0, 1]) {
+        const y = 60 + phase * 64, color = phase ? teal : blue;
+        s += dot(cx, y, 19, phase ? mint : sky) + labelAt(cx, y + 5, "S" + (phase ? 7 - i : i), color, 15, 650);
+        if (i < 3) {
+          const a = cx + 23, b = x(i + 1) - 23;
+          s += backward === Boolean(phase) ? arrow(a, b, y, color) : arrow(b, a, y, color);
+        }
       }
-    }))};
+    }
+    const cy = backward ? 82 : 102;
+    s += stroke(`M${x(3)} 82V102M${x(3)-5} ${cy + (backward ? 6 : -6)}L${x(3)} ${cy}l5 ${backward ? 6 : -6}`, amber, 2);
+    s += narrow ? labelAt(211, 97, "本地折返", amber, 13) :
+      labelAt(787, 97, "本地折返", amber) + labelAt(65, 65, "phase 0", blue) + labelAt(65, 129, "phase 1", teal);
+    return { height: 156, drawing: s };
+  }
+
+  function parityChart(narrow) {
+    const x = i => narrow ? 34 + i * 77 : 45 + i * 270;
+    const scores = [-0.80, -0.79, -0.74, -0.60];
+    const y = score => 138 - (score + .80) * 480;
+    let s = "";
+    scores.forEach((score, i) => {
+      const cx = x(i), cy = y(score);
+      const c = i === 3 ? teal : blue;
+      if (i) {
+        const prev = scores[i - 1];
+        s += stroke(`M${x(i-1)} ${y(prev)}L${cx} ${cy}`, c, 2.6) +
+          labelAt((x(i-1) + cx)/2, (y(prev) + cy)/2 - (narrow ? 32 : 16),
+            "+" + (score - prev).toFixed(2), c, narrow ? 13 : 15);
+      }
+    });
+    scores.forEach((score, i) => {
+      const cx = x(i), cy = y(score), c = i === 3 ? teal : blue;
+      const name = ["R", "M", "F", "C"][i];
+      s += dot(cx, cy, 8, paper) + dot(cx, cy, 5, c) +
+        labelAt(cx, cy + (i === 3 ? -16 : 26), name + "  −" + (-score).toFixed(2), ink, narrow ? 14 : 16, 650);
+    });
+    return { height: 184, drawing: s };
+  }
+
+  function asyncChart(narrow) {
+    const left = narrow ? 51 : 153, right = narrow ? 249 : 747, mid = (left + right) / 2;
+    const cell = narrow ? 28 : 55, gap = narrow ? 8 : 18;
+    let s = labelAt(left, 30, "v40", blue, 16, 650) + labelAt(right, 30, "v41", teal, 16, 650);
+    for (let i = 0; i < 6; i++) {
+      const x = (i < 3 ? left : right) + (i % 3 - 1) * cell;
+      s += rect(x - cell / 2 + 2, 45, cell - 4, 36, i < 3 ? sky : mint) +
+        labelAt(x, 69, i + 1, i < 3 ? blue : teal, 16);
+    }
+    const a = left + cell * 1.5 + gap, b = right - cell * 1.5 - gap;
+    s += stroke(`M${a} 50v26 M${a + 6} 50v26`, amber, 3) + arrow(a + 14, b, 63, wire, "4 5") +
+      labelAt(mid, 30, "模型更新", amber) + labelAt(mid, 112, "A4 暂停，保留 KV 和路由", ink);
+    return { height: 132, drawing: s };
+  }
+
+  function transition(from, to, via, note = "") {
+    const y = note ? 55 : 64;
+    return labelAt(47, y + 5, from, blue, 15) + labelAt(233, y + 5, to, teal, 15) +
+      arrow(94, 186, y) + labelAt(140, y - 16, via, ink) +
+      (note ? labelAt(140, 94, note, "var(--text-muted)", 14, 450) : "");
+  }
+
+  function merge(inputs, result, note) {
+    const dy = inputs.length === 3 ? 24 : 36;
+    const start = 43 - dy * (inputs.length - 1) / 2;
+    return inputs.map((name, i) => {
+      const y = start + i * dy;
+      return labelAt(61, y + 5, name, blue) + stroke(`M117 ${y}C141 ${y} 138 43 158 43`);
+    }).join("") + arrow(158, 183, 43) + labelAt(231, 48, result, teal, 15, 650) +
+      labelAt(140, 98, note, "var(--text-muted)", 14, 450);
+  }
+
+  function tokenHistory() {
+    return repeat(6, i => rect(23 + i * 40, 40, 34, 30, i < 3 ? sky : mint) +
+      labelAt(40 + i * 40, 61, i + 1, i < 3 ? blue : teal)) +
+      labelAt(80, 27, "v40", blue) + labelAt(200, 27, "v41", teal) +
+      labelAt(140, 96, "按原路由重放", ink);
+  }
+
+  function maskExample(filter) {
+    if (filter) {
+      return labelAt(52, 29, "token 7", blue) + arrow(93, 171, 24) + labelAt(221, 29, "保留分数", teal) +
+        labelAt(52, 65, "token 8", amber) + arrow(93, 171, 60) + labelAt(221, 65, "−∞", amber, 20) +
+        labelAt(140, 97, "过滤 logits 后再采样");
+    }
+    return ["开", "开", "关", "关"].map((flag, i) => {
+      const x = 26 + 58 * i;
+      return labelAt(x + 27, 28, "行 " + i, ink) + rect(x, 39, 54, 30, i < 2 ? mint : "var(--bg-code)") +
+        labelAt(x + 27, 60, flag, i < 2 ? teal : "var(--text-muted)");
+    }).join("") + labelAt(140, 97, "试走 7 后遇到非法的 8");
+  }
+
+  function optimizerPlot(kind) {
+    function matrix(x, axis) {
+      return repeat(16, i => {
+        const row = Math.floor(i / 4), col = i % 4;
+        return rect(x + 14 * col, 17 + 14 * row, 11, 11,
+          (axis === "row" ? row : col) === 1 ? (axis === "row" ? blue : teal) : sky, "none", 1);
+      });
+    }
+    if (kind === "balance") {
+      return matrix(24, "row") + arrow(93, 183, 44) + matrix(202, "col") +
+        labelAt(138, 31, "交替") + labelAt(51, 96, "按行缩放", blue) + labelAt(229, 96, "按列缩放", teal);
+    }
+    if (kind === "moment") return merge(["一阶矩", "二阶矩"], "逐元素调整", "AdamW");
+    return stroke("M26 68L40 17M26 68L73 31", blue, 2.6) + arrow(93, 183, 44) +
+      stroke("M202 16V68H254M202 56H214V68", teal, 2.6) +
+      labelAt(138, 31, "Muon") + labelAt(51, 96, "梯度与动量", blue) + labelAt(228, 96, "近似正交化", teal);
+  }
+
+  function agentLoop() {
+    return labelAt(46, 59, "模型", blue, 17) + labelAt(234, 59, "沙箱", teal, 17) +
+      arrow(80, 200, 40, blue) + arrow(200, 80, 68, teal) +
+      labelAt(140, 28, "工具调用") + labelAt(140, 94, "返回观测");
+  }
+
+  function invocation() {
+    return labelAt(140, 23, "ToolCalls", blue, 16, 650) +
+      stroke("M90 18H42Q22 18 22 38V68Q22 88 42 88H88", wire) + arrow(88, 102, 88) +
+      labelAt(140, 60, "一次调用", ink, 14) + labelAt(140, 93, "invoke", teal, 16, 650) +
+      stroke("M178 88H238Q258 88 258 68V38Q258 18 238 18H200", wire) + arrow(200, 190, 18);
   }
 
   const trainingFigures = {
+    "train-image": trainingGuide("跟随一块图像内存", [
+      ["正常处理", "跨进程可以只传句柄。进入共享池与送上设备仍有数据搬运。", [
+        ["主机准备像素", "解码并缩放，保留真实宽高。", "把非空张量复制到共享池。", copyPixels],
+        ["在引擎进程重建视图", "队列携带句柄、形状和类型。", "重建后可调度，读完才能归还池块。", mapPixels],
+        ["把视觉特征放进输入", "设备补齐、归一化，切成 patch。", "特征按位置合入，跨度含换行和边界。", encodePixels],
+      ]],
+      ["取消与回收", "释放工作的归属取决于取消发生在哪一步。提交 H2D 后，设备可能还在读取主机内存。", [
+        ["映射中途失败", "worker 可能只申请了部分块。", "先释放已申请部分，再上报失败。", releaseStep(0)],
+        ["返回时请求已经取消", "引擎取回结果后找不到在途 ID。", "直接归还句柄，跳过这条请求。", releaseStep(1)],
+        ["异步读取已发出", "移交句柄，暂缓释放。", "等最后一次读取完成，再归还池块。", releaseStep(2)],
+      ]],
+    ]),
+    "train-pipeline": trainingGuide("微批 m0 在四个 rank 间往返", [
+      ["前向", "路径经过 8 个逻辑阶段，包括 6 次跨 rank 交接和 1 次本地折返。", [
+        ["从 R0 进入", "每个 rank 上都有两段模块。", "激活沿 phase 0 从 R0 传到 R3。"],
+        ["在 R3 折返", "S3 的输出留在本进程，交给 S4。", "本地保留用于反传的边界。"],
+        ["在 R0 得到损失", "沿 phase 1 返回，用 m0 的标签算损失。", "随后从 S7 启动反向。"],
+      ], narrow => pipelineChart(narrow, false)],
+      ["反向", "反向沿原路交还输入梯度。部分权重梯度可推迟到队列空档计算。", [
+        ["从损失往回传", "从 phase 1 开始，逆着前向传递。", "优先算出上游等待的输入梯度。"],
+        ["把梯度接回本地前半段", "S4 的输入梯度送进 S3 的队列。", "反向显式接回前向断开的计算图。"],
+        ["把尾部工作做完", "S0 和 S7 是两份不同的模块。", "返回 S0 后，更新前仍要等齐梯度。"],
+      ], narrow => pipelineChart(narrow, true)],
+    ]),
+    "train-parity": trainingGuide("位置 4 的分数怎样从 −0.80 变成 −0.60", [
+      ["四份记录", "固定目标 55、计分口径和路由。沿这条路径，三次变化相加得到 +0.20 nat。", [
+        ["只换执行端", "用原权重和当时的混合缓存重放。", "先检查同状态差异。"],
+        ["再重建历史", "参考实现仍用 v41。", "前缀也全部改用 v41 重新计算。"],
+        ["最后换权重", "切到 v42 并以该版重新计算前缀。", "保留相同目标和专家路径。"],
+      ], parityChart],
+    ]),
+    "train-async": trainingGuide("长回答 A4 跨过一次模型更新", [
+      ["生成与训练", "同一组设备分时工作。暂停的 A4 不参加这一次更新。", [
+        ["仍在采样", "A4 已提交三个动作位置。", "其他组收集到了足够的训练样本。"],
+        ["先训练其他样本", "就绪样本交给 trainer，更新到 v41。", "保留 A4 的环境和生成进度。"],
+        ["续写而后合并", "复用在途状态，拼接两段历史路由。", "完成后可回收独占续写缓冲。"],
+      ], asyncChart],
+      ["状态回收", "训练档案与恢复生成需要的状态，最后一次消费发生在不同的时刻。", [
+        ["已完成的工具操作", "worker 记录调用 ID 和已交付的结果。", "恢复时不能重复执行一次。", transition("工具结果", "观测游标", "记下进度")],
+        ["仍在用的缓存", "中断时保留，生成结束释放独占部分。", "共享页还需确认其他读者。", transition("在途 KV", "释放", "最后读取")],
+        ["重放仍要读的记录", "把两段选择按原位置拼起来。", "交付训练后再决定档案保留时间。", tokenHistory()],
+      ]],
+    ]),
     "train-protocol": trainingGuide("同一个工具请求，三种客户端", [
-      ["请求进入","协议决定字段怎么写。模型实际读到什么，还要检查转换选项和编码结果。",[
-        ["把工具放进会话","保留图片和测试套件的字段定义。","工具是否必选要单独记下。",["三种协议","统一会话"],"客户端声明 run_tests"],
-        ["按模型版本渲染","V4.1 的思考档位写在系统提示里。","图片位置还要按尺寸单独计算。",["high","75","系统段"],"先渲染，再由 tokenizer 编码"],
-        ["把请求交给后端","应用传递实际采样值和输出约束。","示例服务可以只返回模拟结果。",["推理选项","应用回调","后端"],"检查后端实际收到的字段"],
+      ["请求进入", "协议决定字段怎么写。模型实际读到什么，还要检查转换选项和编码结果。", [
+        ["把工具放进会话", "保留图片和测试套件的字段定义。", "工具是否必选要单独记下。",
+          merge(["Chat", "Responses", "Messages"], "统一会话", "客户端声明 run_tests")],
+        ["按模型版本渲染", "V4.1 的思考档位写在系统提示里。", "图片位置还要按尺寸单独计算。",
+          transition("high", "75", "写入系统段", "先渲染，再由 tokenizer 编码")],
+        ["把请求交给后端", "应用传递实际采样值和输出约束。", "示例服务可以只返回模拟结果。",
+          transition("推理选项", "后端", "应用回调", "检查后端实际收到的字段")],
       ]],
-      ["事件返回","应用收到完整并通过校验的动作后，才可以运行工具。",[
-        ["保留后端的输出边界","普通文本和特殊 token 要分开。","一段输出可能跨好几次网络读取。",["后端增量","流式解析"],"字符串和 token 流的信息量不同"],
-        ["按调用编号拼回参数","保留 JSON 类型和增量顺序。","参数片段不一定是完整的 JSON。",["suite","limit","完整参数"],"monthly 是字符串，2 是整数"],
-        ["客户端协议各自收尾","把解析动作变成协议增量。","传输层再负责写出 SSE。",["解析动作","协议事件","SSE"],"结果带着调用 ID 进入下一轮"],
-      ]],
-    ]),
-    "train-dsml": trainingGuide("结束一次调用，还是结束整个工具块",[
-      ["工具流","关闭 invoke 还可以有下一次调用。关闭 calls 后进入 Finished。",[
-        ["先确认从哪里继续","首段可能仍在思考，也可能已有正文。","启用工具解析时均可进入工具块。",["思考或正文","ToolCalls"],"续写还可以直接从工具块开始"],
-        ["组装本次调用","工具名确定后依次识别参数。","字符串属性决定怎样恢复 JSON。",["调用名","参数名","参数值"],"关闭单个 invoke 后回到 ToolCalls"],
-        ["整个块结束","最后的关闭标记结束本次输出。","新观测由应用带回后续请求。",["ToolCalls","Finished"],"尾随文本不会自动变成正文"],
-      ]],
-    ]),
-    "train-image": trainingGuide("跟随一块图像内存",[
-      ["正常处理","跨进程可以只传句柄。进入共享池与送上设备仍有数据搬运。",[
-        ["主机准备像素","解码并缩放，保留真实宽高。","把非空张量复制到共享池。",["RGB 张量","主机共享池"],"copy_ 写入数据"],
-        ["在引擎进程重建视图","队列携带句柄、形状和类型。","引擎恢复视图后请求可以进入调度。",["句柄","主机视图","H2D"],"读完后才能归还池块"],
-        ["把视觉特征放进输入","设备补齐并归一化，切成 patch。","编码和投影后按位置合入语言模型。",["patch","ViT","主干输入"],"图像跨度还包含换行和边界"],
-      ]],
-      ["取消与回收","释放工作的归属取决于取消发生在哪一步。",[
-        ["映射中途失败","worker 可能只申请了部分块。","先释放已申请部分，再上报失败。",["部分句柄","worker 释放"],"避免失败路径泄漏"],
-        ["返回时请求已经取消","引擎取回结果后找不到在途 ID。","直接归还迟到的句柄。",["迟到结果","释放并跳过"],"不让取消的请求重新入队"],
-        ["异步读取已发出","完成最后一次主机读取前先挂起。","等待完成事件，再把块放回池中。",["移交句柄","等事件","归还"],"提交 H2D 不等于完成"],
+      ["事件返回", "应用收到完整并通过校验的动作后，才可以运行工具。", [
+        ["保留后端的输出边界", "普通文本和特殊 token 要分开。", "一段输出可能跨好几次网络读取。",
+          merge(["普通文本", "特殊 token"], "流式解析", "字符串和 token 流的信息量不同")],
+        ["按调用编号拼回参数", "保留 JSON 类型和增量顺序。", "参数片段不一定是完整的 JSON。",
+          merge(['suite "monthly"', "limit  2"], "完整参数", "monthly 是字符串，2 是整数")],
+        ["客户端协议各自收尾", "把解析动作变成协议增量。", "传输层再负责写出 SSE。",
+          transition("解析动作", "SSE", "协议事件", "结果带着调用 ID 进入下一轮")],
       ]],
     ]),
-    "train-grammar": trainingGuide("谁决定下一个 token 合法",[
-      ["约束解码","同一语法可以服务多条请求，每条请求分别维护进度。",[
-        ["编译与创建","将语法和词表交给编译器。","恢复请求要重放已确认的 token。",["语法","编译产物","matcher"],"当前状态属于一条请求"],
-        ["主机填下一行掩码","根据前缀标出当前允许的词。","设备会跳过未开启的行。",["历史","合法位图","行开关"],"每 32 个候选占一个字"],
-        ["设备先过滤再采样","禁用的词写成负无穷。","采样验证后才知道实际提交的历史。",["logits","屏蔽","采样"],"草稿只在试走期间推进"],
+    "train-dsml": trainingGuide("结束一次调用，还是结束整个工具块", [
+      ["工具流", "关闭 invoke 还可以有下一次调用。关闭 calls 后进入 Finished。", [
+        ["先确认从哪里继续", "首段可能仍在思考，也可能已有正文。", "启用工具解析时均可进入工具块。",
+          merge(["思考", "正文"], "ToolCalls", "续写还可以直接从工具块开始")],
+        ["组装本次调用", "工具名确定后依次识别参数名和值。", "字符串属性决定怎样恢复 JSON。", invocation()],
+        ["整个块结束", "最后的关闭标记结束本次输出。", "新观测由应用带回后续请求。",
+          transition("ToolCalls", "Finished", "关闭 calls", "尾随文本不会自动变成正文")],
       ]],
     ]),
-    "train-optim": trainingGuide("不同参数如何更新",[
-      ["三种分工","同一个 Engram 模块中，嵌入表与投影矩阵走不同的更新路径。",[
-        ["线性变换","主干和投影使用 Muon。","Q、K 按头分别处理。",["梯度与动量","近似正交化"],"避免一个头主导整体统计"],
-        ["嵌入与预测头","先掩掉接近零的行。","按行列交替平衡，最后按行。",["动量","行列缩放","更新"],"跨步只保存一份动量"],
-        ["归一化、偏置和尺度","用 AdamW 的一阶与二阶矩。","按参数角色确定是否衰减。",["两个矩","逐元素调整"],"偏置和尺度不做权重衰减"],
+    "train-grammar": trainingGuide("谁决定下一个 token 合法", [
+      ["约束解码", "同一语法可以服务多条请求，每条请求分别维护进度。试走结束后，要回到已确认的历史。", [
+        ["编译与创建", "将语法和词表交给编译器。", "恢复请求要重放已确认的 token。",
+          transition("语法", "matcher", "编译产物", "当前状态属于一条请求")],
+        ["主机按前缀填合法位图", "每 32 个候选占一个字。", "设备跳过未启用的行。", maskExample(false)],
+        ["设备先过滤再采样", "禁用的词写成负无穷。", "采样验证后才知道实际提交的历史。", maskExample(true)],
       ]],
     ]),
-    "train-pipeline": trainingGuide("微批 m0 在四个 rank 间往返",[
-      ["前向","路径经过 8 个逻辑阶段，包括 6 次跨 rank 交接和 1 次本地折返。",[
-        ["从 R0 进入","每个 rank 上都有两段模块。","先过各自的 phase 0。",["R0 · S0","R1 · S1","R2 · S2"],"激活向编号更大的 rank 走"],
-        ["在 R3 折返","S3 的输出留在本进程。","S4 拿到输入后继续前向。",["R3 · S3","R3 · S4"],"本地保留用于反传的边界"],
-        ["在 R0 得到损失","经过各自的 phase 1 回到起点。","R0 用 m0 的标签计算损失。",["R2 · S5","R1 · S6","R0 · S7"],"下一步从 S7 启动反向"],
-      ]],
-      ["反向","反向沿原路交还输入梯度。部分权重梯度可推迟到队列空档计算。",[
-        ["从损失往回传","优先算出上游等待的输入梯度。","对应的反向都从 phase 1 开始。",["R0 · S7","R1 · S6","R2 · S5"],"每次交接沿前向的反方向"],
-        ["把梯度接回本地前半段","S4 的输入梯度送进 S3 的队列。","无需重新走网络。",["R3 · S4","R3 · S3"],"前向断开计算图，反向显式连接"],
-        ["把尾部工作做完","m0 返回 S0 后还可能有延后任务。","更新权重前要等梯度全部就绪。",["R2 · S2","R1 · S1","R0 · S0"],"S0 和 S7 是两份不同的模块"],
+    "train-optim": trainingGuide("不同参数如何更新", [
+      ["三种分工", "同一个 Engram 模块中，嵌入表与投影矩阵走不同的更新路径。", [
+        ["线性变换", "主干和投影使用 Muon。", "Q、K 按头处理，避免单头主导统计。", optimizerPlot("muon")],
+        ["嵌入与预测头", "掩掉接近零的行，最后按行平衡。", "跨步只保存一份动量。", optimizerPlot("balance")],
+        ["归一化、偏置和尺度", "按参数角色决定是否衰减。", "偏置和尺度不做权重衰减。", optimizerPlot("moment")],
       ]],
     ]),
-    "train-sharing": trainingGuide("CSA2 的两种共享关系",[
-      ["一条微批","按每段五层做放置练习。共享数据的来源可以早于紧邻的上游层。",[
-        ["先有可共享的值","L20 计算全局 KV 和索引器的键。","当前这份状态属于 m0。",["S4 · L20","共享 KV"],"后续层仍要计算各自的查询"],
-        ["选择可以变化","L24 在已有信息上重新打分。","L25 直接沿用选出的位置。",["L24 重选","S5 · L25 读取"],"S4 到 S5 的载荷含值与位置信息"],
-        ["反向汇合","相同行可能被多次读取。","对共享值的梯度需要累加。",["下游贡献","源端累加"],"最后一次消费结束才能释放"],
+    "train-sharing": trainingGuide("CSA2 的两种共享关系", [
+      ["一条微批", "按每段五层做放置练习。共享数据的来源可以早于紧邻的上游层。", [
+        ["先有可共享的值", "L20 计算全局 KV 和索引器的键。", "当前这份状态属于 m0。",
+          transition("S4 · L20", "共享 KV", "计算", "后续层仍要计算各自的查询")],
+        ["选择可以变化", "L24 在已有信息上重新打分。", "L25 直接沿用选出的位置。",
+          merge(["L20 的值", "L24 的位置"], "L25 读取", "从 S4 送往 S5")],
+        ["反向汇合", "相同行可能被多次读取。", "对共享值的梯度需要累加。",
+          merge(["L24 的贡献", "L25 的贡献"], "源端累加", "最后一次消费结束才能释放")],
       ]],
-      ["一份权重","可执行副本有多个，逻辑参数仍由一个 owner 维护。",[
-        ["同步本轮版本","共享索引器在参与阶段放置副本。","执行前先保证版本一致。",["owner","shadow"],"按共享关系放置，不要求每层都有"],
-        ["收集两处梯度","两条分支对同一损失有贡献。","本例已使用相同分母。",["2 + 3","合计 5"],"不能再按分支数平均"],
-        ["单次更新","由 owner 更新并保存逻辑参数。","下一轮再传播新版本。",["梯度汇合","更新","同步"],"检查权重，也要检查动量"],
-      ]],
-    ]),
-    "train-agent": trainingGuide("一条回答可以包含多次工具调用",[
-      ["执行一轮","一轮模型输出结束后，工具可能才刚开始工作。",[
-        ["worker 建立任务","确定代码起点、环境版本和题目。","每次独立尝试都有自己的 ID。",["题面与环境","尝试 A4"],"相同起点允许比较多条回答"],
-        ["动作与观测交替","模型选择要运行的工具。","沙箱返回结果，worker 继续安排。",["模型动作","沙箱","观测"],"测试输出留在输入历史中"],
-        ["验证最后状态","同时验证修复点与原有功能。","有效奖励回到原题和原 effort。",["独立测试","任务分","组内优势"],"平台故障需要单独调查"],
-      ]],
-    ]),
-    "train-async": trainingGuide("长回答 A4 跨过一次模型更新",[
-      ["生成与训练","同一组设备分时工作。暂停的 A4 不参加这一次更新。",[
-        ["仍在采样","A4 已提交三个动作位置。","其他组收集到了足够的训练样本。",["v40 · 1–3","边界暂停"],"保存 KV 和本段专家路由"],
-        ["先训练其他样本","已经就绪的样本交给 trainer。","A4 的环境和生成进度仍保留。",["就绪样本","更新","v41"],"设备时间与样本寿命不一致"],
-        ["续写而后合并","新权重下直接沿用在途状态。","训练重放仍沿各段的历史路由。",["v41 · 4–6","拼接 1–6"],"完成后可回收独占续写缓冲"],
-      ]],
-      ["状态回收","训练档案与恢复生成需要的状态，最后一次消费发生在不同的时刻。",[
-        ["已完成的工具操作","记录调用标识及已交付的结果。","恢复时不能重复执行一次。",["工具结果","观测游标"],"由 worker 协调环境进度"],
-        ["仍在用的缓存","中断时保留原有进度。","生成结束才可回收独占部分。",["在途 KV","最后读取","释放"],"共享页还需确认其他读者"],
-        ["重放仍要读的记录","把两段选择按原位置拼起来。","交付训练后再决定档案保留时间。",["v40 与 v41 路由","训练重放"],"不能用最后版本覆盖前半段"],
+      ["一份权重", "可执行副本有多个，逻辑参数仍由一个 owner 维护。", [
+        ["同步本轮版本", "共享索引器在参与阶段放置副本。", "执行前先保证版本一致。",
+          transition("owner", "shadow", "同步", "按共享关系放置，无需每层都放")],
+        ["收集两处梯度", "两条分支对同一损失有贡献。", "本例已使用相同分母。",
+          merge(["梯度 2", "梯度 3"], "合计 5", "不能再按分支数平均")],
+        ["单次更新", "由 owner 更新并保存逻辑参数。", "下一轮再传播新版本。",
+          transition("梯度汇合", "同步", "更新", "检查权重，也要检查动量")],
       ]],
     ]),
-    "train-parity": trainingGuide("位置 4 的分数怎样从 −0.80 变成 −0.60",[
-      ["四份记录","同一目标 55，同一计分口径和路由。差值按这条替换路径相加。",[
-        ["只换执行端","用原权重和当时的混合缓存重放。","先检查同状态差异。",["R  −0.80","M  −0.79"],"相差 +0.01 nat"],
-        ["再重建历史","参考实现仍用 v41。","前缀也全部改用 v41 重新计算。",["M  −0.79","F  −0.74"],"相差 +0.05 nat"],
-        ["最后换权重","切到 v42 并以该版重新计算前缀。","保留相同目标和专家路径。",["F  −0.74","C  −0.60"],"相差 +0.14 nat"],
+    "train-agent": trainingGuide("一条回答可以包含多次工具调用", [
+      ["执行一轮", "一轮模型输出结束后，工具可能才刚开始工作。", [
+        ["worker 建立任务", "确定代码起点、环境版本和题目。", "每次独立尝试都有自己的 ID。",
+          merge(["题面", "环境"], "尝试 A4", "相同起点允许比较多条回答")],
+        ["动作与观测交替", "worker 安排工具执行与下一次调用。", "测试输出留在输入历史中。", agentLoop()],
+        ["验证最后状态", "同时验证修复点与原有功能。", "有效奖励回到原题和原 effort。",
+          transition("独立测试", "组内优势", "任务分", "平台故障需要单独调查")],
       ]],
     ]),
   };
