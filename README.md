@@ -14,7 +14,7 @@
 ## 快速阅读入口
 
 - **GitHub Pages 在线电子书（推荐）**：[https://yuancaoyaohw.github.io/deepseek-v41-flash-book/](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/)
-- **本地离线阅读门户**：运行 `./open_reader.sh` 或直接打开 [`docs/index.html`](./docs/index.html)（含 `Cmd/Ctrl+K` 全栈搜索、Mermaid 缩放灯箱、证据等级高亮过滤、以及 4 大交互式 AI Infra 工程实验室）。
+- **本地离线阅读门户**：运行 `./open_reader.sh` 或直接打开 [`docs/index.html`](./docs/index.html)（含 `Cmd/Ctrl+K` 全栈搜索、Mermaid 缩放灯箱、证据等级高亮过滤、以及 6 个交互式 AI Infra 工程实验室）。
 - **Markdown 直读入口**：从 [`textbook/00_总览与技术地图.md`](./textbook/00_总览与技术地图.md) 开始。
 
 ## 全书目录（总览与因果骨架 + 五篇 20 章 + 实战附录，共 22 篇 / 21 仓锁仓）
@@ -30,12 +30,15 @@
 - [04 Engram 与 mHC](./textbook/04_Engram与mHC.md)（图 8 Engram 查表 · 图 9 Single-Pass/Mega-mHC · 48 素数与 `183.11 GiB` 分层）
 - [05 DSpark 推测解码](./textbook/05_DSpark推测解码.md)（图 10 DSpark 执行 · `block_size=5` · Markov 头 · 置信度调度）
 
-### 第二篇：底层算子库源码解剖篇（06–10）
-- [06 FlashMLA 源码](./textbook/06_FlashMLA源码.md)（双缓存与 Online Softmax · 图 5 Blackwell 执行流程 · Ascend 950 的 Cube 与 Vector 分工 · FP8/FP4 反量化）
-- [07 DeepGEMM 源码](./textbook/07_DeepGEMM源码.md)（图 6 Tensor Core 计算 · `tcgen05`+UTCCP · Mega-MoE · DeepJIT · Ascend）
-- [08 DeepEP 源码](./textbook/08_DeepEP源码.md)（图 7 EP 通信 · V2.6 NCCL GIN `GDAKI` · Hybrid Dispatch · `engram_fetch`）
-- [09 TileLang 与 TileKernels](./textbook/09_TileLang与TileKernels.md)（DSL→TIR→CUDA/PTX 编译管线 · 4 大算子逐行导读 · 对比矩阵）
-- [10 DeepSelect 源码](./textbook/10_DeepSelect源码.md)（随机块序阈值筛选 + SMEM Radix-Select · `v3_cluster` · 五层算子依赖图）
+### 第二篇 · 底层算子库源码（06–10）
+
+顺读可以从注意力输出追到专家计算。想追踪一次稀疏查询，可按 **10 → 06 → 07 → 08** 读，对照 Lab 5 的 S12–S14。第 09 章单独讲编译器如何处理一次搬运。
+
+- [06 FlashMLA](./textbook/06_FlashMLA源码.md) · 两份缓存怎样共用一个分母？比较 Blackwell 与 Ascend 950 的执行流程。
+- [07 DeepGEMM](./textbook/07_DeepGEMM源码.md) · 为什么先求和再缩放会算错？跟踪一个点积、两份 scale 和专家间的数据依赖。
+- [08 DeepEP](./textbook/08_DeepEP源码.md) · 6 位专家分布在 5 张卡上，跨机需要发送几份数据？
+- [09 TileLang 与 TileKernels](./textbook/09_TileLang与TileKernels.md) · 从采样核的 `T.copy` 看输入宽度、数据搬运与编译选项。
+- [10 DeepSelect](./textbook/10_DeepSelect源码.md) · 手算 Top-3，从候选下标 13 追到 FlashMLA 的物理槽 197。
 
 ### 第三篇：推理引擎、存储、硬件与分布式系统篇（11–14）
 - [11 DeepInfer 推理引擎](./textbook/11_DeepInfer推理引擎.md)（图 11 引擎架构 · 图 15 端到端时序 · ZOS · 三段共享 Graph · 19 步调用链）
@@ -68,3 +71,7 @@ deepseek_all/
 ├── reports/                   # 各版本自动化审计报告（audit_v1.0..v5.0.md）
 └── sources/                   # commits.json、deepinfer_environ.json、hf_v41_flash/config.json 与审计脚本
 ```
+
+## 第二篇的本地检查
+
+更新正文后运行 `python3 scripts/build_site.py`。已安装 Chrome 和可供 Node 解析的 `playwright-core` 时，运行 `node scripts/check_part2.cjs` 检查离线页面、五章图表、交互算例与 Lab 5 跳转。也可以传入已启动的本地站点 URL。源码引用的检查另用 `python3 sources/audit_textbook.py --version v5.0 --out reports/audit_v5.0.md`，需要匹配版本的上游源码副本。

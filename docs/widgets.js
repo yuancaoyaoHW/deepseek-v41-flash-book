@@ -679,6 +679,65 @@
   };
 
   // =========================================================================
+  // Part II. All worked examples are local, deterministic and independent of the theme.
+  function exampleStats(rows) {
+    return rows.map(([label, value]) => `<div class="w-kpi"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join("");
+  }
+
+  function exampleTabs(body) {
+    const tabs = body.querySelectorAll(".w-tab");
+    for (const btn of tabs) {
+      btn.setAttribute("aria-pressed", String(btn.classList.contains("active")));
+      btn.addEventListener("click", () => {
+        for (const tab of tabs) {
+          tab.classList.toggle("active", tab === btn);
+          tab.setAttribute("aria-pressed", String(tab === btn));
+        }
+        body.querySelectorAll(".w-pane").forEach(pane =>
+          pane.classList.toggle("hidden", pane.dataset.pane !== btn.dataset.tab));
+      });
+    }
+  }
+
+  REGISTRY["flashmla-softmax"] = {
+    badge: "第 06 章 · 手算",
+    title: "两份缓存怎样分配权重",
+    subtitle: "1 个查询头",
+    mount(root) {
+      root.innerHTML = cardShell(this.badge, this.title, this.subtitle);
+      const body = root.querySelector(".w-body");
+      body.innerHTML = `
+        <div class="w-ctrl-inline">
+          <label class="w-ctrl flex1">历史分数的指数值<input type="range" id="w6-mass" min="1" max="9" value="3"><output for="w6-mass"></output></label>
+          <label class="w-chk"><input type="checkbox" id="w6-sink">加入 sink（分数 0）</label>
+        </div>
+        <div class="ex-mass" aria-hidden="true"></div>
+        <div class="w-kpi-row" aria-live="polite"></div>
+        <div class="w-readout"></div>
+      `;
+      const draw = () => {
+        const h = Number(body.querySelector("#w6-mass").value);
+        const sink = Number(body.querySelector("#w6-sink").checked);
+        const sum = 1 + h + sink;
+        const out = (2 + 6 * h) / sum;
+        body.querySelector("output").value = h;
+        const pieces = [["窗口", 1], ["历史", h], ["sink", sink]];
+        body.querySelector(".ex-mass").innerHTML = pieces.filter(([,n]) => n).map(([label,n]) =>
+          `<span style="flex:${n}">${label} ${n}/${sum}</span>`).join("");
+        body.querySelector(".w-kpi-row").innerHTML = exampleStats([
+          ["分子", `2 + 6 × ${h} = ${2+6*h}`], ["分母", `1 + ${h}${sink ? " + 1" : ""} = ${sum}`],
+          ["输出", Number(out.toFixed(4))], ["返回的 LSE", `ln ${1+h}`]]);
+        body.querySelector(".w-readout").textContent = sink
+          ? "sink 给分母加 1，分子不变。返回的 LSE 只统计两份缓存。"
+          : h === 1 ? "两份权重恰好相等，此时直接平均也能得到 4。"
+            : "直接平均始终是 4。调整历史记录的分数，共同归一化的结果会跟着变化。";
+      };
+      body.addEventListener("input", draw);
+      draw();
+    },
+  };
+
+
   // 5. Ch 06: FlashMLA FP4 Byte Slice + SW128 XOR Bank Conflict Visualizer
   // =========================================================================
   REGISTRY["flashmla-layout"] = {
@@ -694,7 +753,7 @@
       body.innerHTML = `
         <div class="w-tabs">
           <button type="button" class="w-tab active" data-tab="sw">SW128 Bank Conflict 对比</button>
-          <button type="button" class="w-tab" data-tab="byte">V41_FP4 288B 物理布局</button>
+          <button type="button" class="w-tab" data-tab="byte">FP4 与 FP8 的字节布局</button>
         </div>
         <div class="w-pane" data-pane="sw">
           <div class="w-ctrl-inline">
@@ -705,7 +764,7 @@
             <span class="w-muted" id="w6-stat"></span>
           </div>
           <div id="w6-grid" class="w-bank-wrap"></div>
-          <div class="w-readout">同一列（Warp 并发访问 8 行 × 16B 列向量）若落入相同 <code>bank_id = ((col ^ rowMask) * 4) % 32</code> 会串行化停顿；<b>SW128</b> 零开销 XOR 置换把冲突降到 <b>1-way（无冲突）</b>。</div>
+          <div class="w-readout">同一列（示意 8 行 × 16B 列向量）若落入相同 <code>bank_id = ((col ^ rowMask) * 4) % 32</code> 会串行化停顿；<b>SW128</b> 零开销 XOR 置换把冲突降到 <b>1-way（无冲突）</b>。</div>
         </div>
         <div class="w-pane hidden" data-pane="byte">
           <div id="w6-bytes" class="w-byte-strip"></div>
@@ -713,12 +772,7 @@
         </div>
       `;
 
-      body.querySelectorAll(".w-tab").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          body.querySelectorAll(".w-tab").forEach((b) => b.classList.toggle("active", b === btn));
-          body.querySelectorAll(".w-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== btn.dataset.tab));
-        });
-      });
+      exampleTabs(body);
 
       const drawSw = () => {
         const rows = 8, cols = 8;
@@ -736,7 +790,7 @@
         const col0Banks = cells.filter((x) => x.c === 0).map((x) => x.bank);
         const uniq = new Set(col0Banks).size;
         const way = Math.ceil(8 / uniq);
-        body.querySelector("#w6-stat").innerHTML = `竖读 col=0 命中 <b>${uniq}/8</b> 个不同 Bank → <b style="color:${way === 1 ? "var(--ok)" : "var(--danger)"}">${way}-way ${way === 1 ? "零冲突 ✓" : "Bank 冲突!"}</b>`;
+        body.querySelector("#w6-stat").innerHTML = `竖读 col=0 命中 <b>${uniq}/8</b> 个不同起始 Bank → <b style="color:${way === 1 ? "var(--ok)" : "var(--danger)"}">${way}-way ${way === 1 ? "零冲突 ✓" : "Bank 冲突!"}</b>`;
         let html = `<div class="w-bank-grid">`;
         cells.forEach((x) => {
           const isCol0 = x.c === 0;
@@ -761,13 +815,13 @@
               <span>${esc(s.name)}</span>
             </button>
           `).join("") + `</div></div>`;
-        const fp8Bar = `<div class="w-byte-row"><span class="w-byte-row-lbl w-mono">V41 FP8<br/><b>576 B</b></span><div class="w-byte-strip flex1">
+        const fp8Bar = `<div class="w-byte-row"><span class="w-byte-row-lbl w-mono">FP8 片上<br/><b>576 B</b></span><div class="w-byte-strip flex1">
           <div class="w-byte-seg static" style="flex:512;border-color:var(--ev-b)"><b>512 B</b><span>512×FP8 E4M3 (含 RoPE)</span></div>
           <div class="w-byte-seg static" style="flex:48;border-color:var(--ev-d)"><b>16 B</b><span>UE8M0</span></div>
           <div class="w-byte-seg static pad" style="flex:64;border-color:var(--danger)"><b>+48 B</b><span>Bank 填充</span></div>
         </div></div>`;
         body.querySelector("#w6-bytes").innerHTML = `${fp4Bar}${fp8Bar}
-          <div class="w-byte-cmp"><code>V41_FP4</code> 零 padding（<b>288 B</b>，<code>288 mod 64 = 32 B</code> 连续 4 行避开 Bank 冲突）；<code>V41 FP8</code>（528 B）须补 <b>48 B</b> 至 <b>576 B</b>（<code>4×576=2,304 % 128 = 0</code>）。</div>`;
+          <div class="w-byte-cmp"><code>V41_FP4</code> 零 padding（<b>288 B</b>，<code>288 mod 64 = 32 B</code> 连续 4 行避开 Bank 冲突）；<code>V41 FP8</code> 在显存中每行 528 B。普通 head64 只在 SMEM 补 <b>48 B</b> 至 <b>576 B</b>（<code>4×576=2,304 % 128 = 0</code>）。</div>`;
         body.querySelectorAll("[data-bi]").forEach((b) => b.addEventListener("click", () => { selByte = Number(b.dataset.bi); drawBytes(); }));
         const s = SEGS[selByte];
         body.querySelector("#w6-binfo").innerHTML = `<b>${esc(s.name)}</b> · 偏移 <code>[${s.off}]</code> · 占用 <code>${s.bytes} / 288 B</code> (${((s.bytes / 288) * 100).toFixed(1)}%) — ${esc(s.desc)}`;
@@ -784,8 +838,8 @@
   // 6. Ch 07: DeepGEMM UTCCP 4x32 SF Transpose + SMEM Ring Buffer Pipeline
   // =========================================================================
   REGISTRY["deepgemm-utccp"] = {
-    badge: "交互微模型 · 第 07 章",
-    title: "UTCCP 4×32 缩放因子转置 & 持久化 SMEM Ring 流水线",
+    badge: "第 07 章 · 流水",
+    title: "同一个槽位何时可以再用",
     subtitle: "SM100 tcgen05",
     mount(root) {
       root.innerHTML = cardShell(this.badge, this.title, this.subtitle);
@@ -793,12 +847,12 @@
       let transposed = false;
       body.innerHTML = `
         <div class="w-tabs">
-          <button type="button" class="w-tab active" data-tab="ring">SMEM Ring Buffer 流水线</button>
+          <button type="button" class="w-tab active" data-tab="ring">搬运与计算</button>
           <button type="button" class="w-tab" data-tab="utccp">UTCCP 4×32 转置示意</button>
         </div>
         <div class="w-pane" data-pane="ring">
           <div class="w-ctrl-grid">
-            <label class="w-ctrl"><span>Ring 槽数 (Stages)</span><input id="w7-st" type="range" min="2" max="6" value="4"/><strong id="w7-stv" class="w-mono">4</strong></label>
+            <label class="w-ctrl"><span>Ring 槽数 (Stages)</span><input id="w7-st" type="range" min="1" max="6" value="2"/><strong id="w7-stv" class="w-mono">2</strong></label>
             <label class="w-ctrl"><span>TMA 搬运 / MMA 耗时比</span><input id="w7-rat" type="range" min="0.4" max="1.6" step="0.1" value="0.8"/><strong id="w7-ratv" class="w-mono">0.8×</strong></label>
           </div>
           <div id="w7-tl"></div>
@@ -806,19 +860,14 @@
         </div>
         <div class="w-pane hidden" data-pane="utccp">
           <div class="w-ctrl-inline">
-            <button type="button" class="w-mini-btn active" id="w7-raw">原始 Row-Major UE8M0</button>
-            <button type="button" class="w-mini-btn" id="w7-tr">执行 UTCCP 128 行内转置</button>
+            <button type="button" class="w-mini-btn active" id="w7-raw">连续行号</button>
+            <button type="button" class="w-mini-btn" id="w7-tr">4 × 32 转置后</button>
           </div>
           <div id="w7-mat" class="w-mat-wrap"></div>
-          <div class="w-readout"><code>tcgen05</code> 要求 4 个 <code>k=32</code> 组按列主序紧排喂给 TMEM；预转置把运行时开销搬到加载期，核内零 <code>STS/LDS</code> 抖动。</div>
+          <div class="w-readout">固定一个 K 打包字，格内数字是原始行号。这里仅显示前四个 16 B 分组。转置后第一组依次取 0、32、64、96 行，第二组从第 1 行开始。普通 GEMM 在片上重排，Mega-MoE 权重在加载阶段预排。</div>
         </div>
       `;
-      body.querySelectorAll(".w-tab").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          body.querySelectorAll(".w-tab").forEach((b) => b.classList.toggle("active", b === btn));
-          body.querySelectorAll(".w-pane").forEach((p) => p.classList.toggle("hidden", p.dataset.pane !== btn.dataset.tab));
-        });
-      });
+      exampleTabs(body);
 
       const drawRing = () => {
         const stages = Number(body.querySelector("#w7-st").value);
@@ -839,35 +888,39 @@
         }
         const total = mmaEnds[kTiles - 1];
         const bubble = total - kTiles * mmaT;
-        const scale = 560 / Math.max(total, 1);
-        const drawBar = (s, e, y, col, txt) => `<rect x="${70 + s * scale}" y="${y}" width="${Math.max(4, (e - s) * scale - 2)}" height="20" rx="4" fill="${col}"/><text x="${70 + ((s + e) / 2) * scale}" y="${y + 14}" text-anchor="middle" class="w-svg-lbl" style="fill:var(--bg)">${txt}</text>`;
-        let bars = "";
-        for (let i = 0; i < kTiles; i++) {
-          bars += drawBar(tmaStarts[i], tmaEnds[i], 14, "var(--ev-b)", `S${i % stages}`);
-          bars += drawBar(mmaStarts[i], mmaEnds[i], 44, "var(--ev-a)", `K${i}`);
-        }
+        const track = (starts, ends, label) => {
+          const blocks = starts.map((start, i) => {
+            const left = 100 * start / total;
+            const width = 100 * (ends[i] - start) / total;
+            return `<span style="left:${left}%;width:${width}%" title="${i} 号块 · 槽 ${i%stages}">${label(i)}</span>`;
+          });
+          return blocks.join("");
+        };
         body.querySelector("#w7-tl").innerHTML = `
-          <svg viewBox="0 0 650 78" class="w-svg">
-            <text x="6" y="28" class="w-svg-lbl">TMA Producer</text>
-            <text x="6" y="58" class="w-svg-lbl">tcgen05 MMA</text>
-            ${bars}
-          </svg>
-        `;
-        body.querySelector("#w7-note").innerHTML = `总时间 <code>${total.toFixed(2)}</code> 周期 · MMA 气泡 <code>${bubble.toFixed(2)}</code>（利用率 <b style="color:${bubble < 1.2 ? "var(--ok)" : "var(--ev-d)"}">${(((kTiles * mmaT) / total) * 100).toFixed(1)}%</b>）${ratio > 1 ? " · 当前 TMA 搬运瓶颈，增加 Stages 也无法消除等待。" : " · 计算瓶颈，TMA 延迟被完全掩盖！"}`;
+          <div class="ex-timeline">
+            <b>搬运</b><div>${track(tmaStarts,tmaEnds,i=>"S"+(i%stages))}</div>
+            <b>计算</b><div>${track(mmaStarts,mmaEnds,i=>"K"+i)}</div>
+          </div>
+          <div class="w-muted">S 为缓冲槽号，K 为数据块号，计算行的橙色空隙表示等待。每块计算耗时记为 1。</div>`;
+        const reason = stages === 1 ? "只有一个槽，搬运必须等计算释放它。"
+          : ratio > 1 ? "搬运较慢，即使交替使用多个槽，计算仍需等待。"
+          : "首块到达后，后续搬运可以与计算重叠。";
+        body.querySelector("#w7-note").textContent =
+          `总耗时 ${total.toFixed(1)}，计算等待 ${bubble.toFixed(1)}，计算占比 ${(100*kTiles*mmaT/total).toFixed(1)}%。${reason} 仅模拟串行搬运和串行计算，不代表设备实测。`;
       };
 
       const drawUtccp = () => {
-        const labels = [];
-        for (let r = 0; r < 4; r++) labels.push([0, 1, 2, 3].map((c) => `r${r * 32}·k${c}`));
-        let html = `<table class="w-mat"><thead><tr><th>${transposed ? "TMEM 视角" : "HBM 原始"}</th><th>c0</th><th>c1</th><th>c2</th><th>c3</th></tr></thead><tbody>`;
-        for (let r = 0; r < 4; r++) {
-          html += `<tr><th>行 ${r}</th>` + [0, 1, 2, 3].map((c) => {
-            const val = transposed ? labels[c][r] : labels[r][c];
-            return `<td class="w-mono" style="background:${r === c ? "var(--accent-bg)" : transposed ? "var(--ev-a-bg)" : "var(--bg-code)"}">${val}</td>`;
-          }).join("") + `</tr>`;
-        }
-        html += `</tbody></table>`;
-        body.querySelector("#w7-mat").innerHTML = html;
+        const rows = Array.from({length:4}, (_,r) => {
+          const cells = Array.from({length:4}, (_,c) => {
+            const sourceRow = transposed ? r + c * 32 : r * 4 + c;
+            return `<td class="w-mono">${sourceRow}</td>`;
+          });
+          return `<tr><th>第 ${r} 组</th>${cells.join("")}</tr>`;
+        });
+        body.querySelector("#w7-mat").innerHTML =
+          `<table class="w-mat"><thead><tr><th>原行号</th><th>+0 B</th><th>+4 B</th><th>+8 B</th><th>+12 B</th></tr></thead><tbody>${rows.join("")}</tbody></table>`;
+        body.querySelector("#w7-raw").setAttribute("aria-pressed", String(!transposed));
+        body.querySelector("#w7-tr").setAttribute("aria-pressed", String(transposed));
       };
 
       ["#w7-st", "#w7-rat"].forEach((s) => body.querySelector(s).addEventListener("input", drawRing));
@@ -879,123 +932,254 @@
   };
 
   // =========================================================================
-  // 7. Ch 08: DeepEP V2.6 TokenLayout (5,376 B) Wire Packet & Comm Estimator
-  // =========================================================================
   REGISTRY["deepep-wire"] = {
-    badge: "交互微模型 · 第 08 章",
-    title: "DeepEP V2.6 TokenLayout 线协议字节解剖 & EP 流量计算",
-    subtitle: "NCCL GIN (GDAKI)",
+    badge: "第 08 章 · 路由",
+    title: "同一个 token 要跨机发几份",
+    subtitle: "384 位专家 · Top-6",
     mount(root) {
       root.innerHTML = cardShell(this.badge, this.title, this.subtitle);
       const body = root.querySelector(".w-body");
-      let mode = "disp";
+      const dispatchBytes = 5120 + 160 + 96;
+      const combineBytes = 10240 + 64;
+      body.innerHTML = `
+        <div class="w-tabs">
+          <button type="button" class="w-tab active" data-tab="route">跟一个 token</button>
+          <button type="button" class="w-tab" data-tab="mean">均匀路由与报文</button>
+        </div>
+        <div class="w-pane ex-panel" data-pane="route">
+          <div class="w-ctrl-inline">
+            <label class="w-chk"><input type="radio" name="w8-path" value="direct" checked>Direct 直连</label>
+            <label class="w-chk"><input type="radio" name="w8-path" value="hybrid">Hybrid 中转</label>
+            <span class="w-muted">8 机 × 8 卡 · A0 发出</span>
+          </div>
+          <div id="w8-map" class="ex-route"></div>
+          <div id="w8-route-stats" class="w-kpi-row" aria-live="polite"></div>
+          <div class="w-readout" id="w8-route-note"></div>
+        </div>
+        <div class="w-pane ex-panel hidden" data-pane="mean">
+          <div class="w-ctrl-inline">
+            <label class="w-ctrl">机器 × 每机卡数
+              <select id="w8-ep">${[[1,4],[1,8],[2,8],[4,8],[4,16],[8,8]].map(([nodes,cards]) =>
+                `<option value="${nodes}x${cards}" ${nodes===8?"selected":""}>${nodes} × ${cards} · EP${nodes*cards}</option>`).join("")}</select>
+            </label>
+            <label class="w-ctrl flex1">每卡 token<input id="w8-nt" type="range" min="16" max="256" step="16" value="64"><output for="w8-nt"></output></label>
+          </div>
+          <div id="w8-kpi" class="w-kpi-row" aria-live="polite"></div>
+          <div class="w-readout" id="w8-traffic"></div>
+          <div class="w-ctrl-inline">
+            <label class="w-ctrl">查看单份布局
+              <select id="w8-packet"><option value="disp">FP8 Dispatch</option><option value="comb">BF16 Combine</option></select>
+            </label>
+            <strong id="w8-total"></strong>
+          </div>
+          <div id="w8-pkt" class="w-byte-strip"></div>
+          <div class="w-muted">布局按字段标注大小，不按比例绘制。5,408 B 包含共享内存中的屏障及填充。Combine 的槽位大小不能直接换算成回程流量。</div>
+        </div>`;
+      exampleTabs(body);
+      // Physical destinations in the chapter. Group by card first, then by machine.
+      const destinations = ["A1", "A3", "B2", "B6", "B6", "C4"];
+      const cards = [...new Set(destinations)];
+      const remote = cards.filter(c => c[0] !== "A");
+      const machines = [...new Set(remote.map(c => c[0]))];
+      const drawRoute = () => {
+        const hybrid = body.querySelector('[name=w8-path]:checked').value === "hybrid";
+        const count = hybrid ? machines.length : remote.length;
+        body.querySelector("#w8-map").innerHTML = ["A", ...machines].map(machine => {
+          const targets = cards.filter(c => c[0] === machine);
+          const hops = machine === "A" ? "本机" : hybrid ? "经 " + machine + "0 中转 · 1 份" : `跨机直连 · ${targets.length} 份`;
+          return `<div><b>机器 ${machine}</b><span>${hops}</span><strong>${targets.map(c => c === "B6" ? "B6 × 2 位专家" : c).join("、")}</strong></div>`;
+        }).join("");
+        body.querySelector("#w8-route-stats").innerHTML = exampleStats([
+          ["专家行数", destinations.length], ["命中卡数", cards.length], ["跨机报文", count + " 份"],
+          ["跨机有效载荷", (count*dispatchBytes).toLocaleString("en-US") + " B"]]);
+        body.querySelector("#w8-route-note").textContent = hybrid
+          ? "B0 收到一份激活，再发给 B2、B6。与直连相比，跨机少发一份，B6 仍展开成两行。"
+          : "A1 和 A3 不经过网卡。B2、B6 和 C4 各接收一份跨机报文，B6 让专家 84 和 85 共用这份输入。";
+      };
+      const expectedHits = groups => {
+        // Probability of missing one group in six draws without replacement.
+        let miss = 1;
+        for (let i = 0; i < 6; i++) miss *= Math.max(0, 384 - 384 / groups - i) / (384 - i);
+        return groups * (1 - miss);
+      };
+      const drawMean = () => {
+        const [nodes, perNode] = body.querySelector("#w8-ep").value.split("x").map(Number);
+        const tokens = Number(body.querySelector("#w8-nt").value);
+        const ranks = nodes * perNode;
+        const cardHits = expectedHits(ranks), nodeHits = expectedHits(nodes);
+        const remoteMiB = n => (tokens * n * (1 - 1 / nodes) * dispatchBytes / 2 ** 20).toFixed(3) + " MiB";
+        body.querySelector('[for="w8-nt"]').value = tokens;
+        body.querySelector("#w8-kpi").innerHTML = exampleStats([
+          ["期望命中卡数", cardHits.toFixed(3)], ["期望命中机器数", nodeHits.toFixed(3)],
+          ["直连跨机量", remoteMiB(cardHits)], ["中转跨机量", remoteMiB(nodeHits)]]);
+        body.querySelector("#w8-traffic").textContent =
+          (nodes === 1 ? "单机没有跨机传输。" : `按机器中转，预计跨机载荷减少 ${(100*(1-nodeHits/cardHits)).toFixed(2)}%。`) +
+          "按每卡每层 FP8 Dispatch 估算，去掉本机命中，不含通知和协议开销。";
+        const dispatch = body.querySelector("#w8-packet").value === "disp";
+        const parts = dispatch ? [["FP8 激活",5120],["40 份 scale 包",160],["元数据及填充",96]] : [["BF16 激活",10240],["元数据及填充",64]];
+        const bytes = dispatch ? dispatchBytes : combineBytes;
+        body.querySelector("#w8-total").textContent = bytes.toLocaleString("en-US") + " B / 份";
+        body.querySelector("#w8-pkt").innerHTML = parts.map(([name,size],i) =>
+          `<div class="w-byte-seg static" style="flex:${Math.max(size,bytes*0.14)};border-color:var(--ev-${"bdc"[i]})"><b>${size.toLocaleString("en-US")} B</b><span>${name}</span></div>`).join("");
+      };
+      body.querySelector('[data-pane="route"]').addEventListener("change", drawRoute);
+      body.querySelector('[data-pane="mean"]').addEventListener("input", drawMean);
+      drawRoute();
+      drawMean();
+    },
+  };
+
+  REGISTRY["tilelang-sample"] = {
+    badge: "第 09 章 · 采样",
+    title: "一行分数经过哪些缓冲区",
+    subtitle: "CUDA · FP32",
+    mount(root) {
+      root.innerHTML = cardShell(this.badge, this.title, this.subtitle);
+      const body = root.querySelector(".w-body");
       body.innerHTML = `
         <div class="w-ctrl-inline">
-          <div class="w-chip-group">
-            <button type="button" class="w-mini-btn active" id="w8-disp">FP8 Dispatch (5,376 B)</button>
-            <button type="button" class="w-mini-btn" id="w8-comb">BF16 Combine (10,304 B)</button>
-          </div>
-          <label class="w-ctrl"><span>EP 卡数</span><input id="w8-ep" type="range" min="4" max="64" step="4" value="64"/><strong id="w8-epv" class="w-mono">64</strong></label>
-          <label class="w-ctrl"><span>每卡 Token</span><input id="w8-nt" type="range" min="16" max="256" step="16" value="64"/><strong id="w8-ntv" class="w-mono">64</strong></label>
+          <label class="w-ctrl">输入列数
+            <select id="w9-cols">${[512,1024,1032,4096,8192,8200,129280].map(n =>
+              `<option value="${n}" ${n===129280?"selected":""}>${n.toLocaleString("en-US")}</option>`).join("")}</select>
+          </label>
+          <span class="w-muted">只统计 fused_sample 内部，不包括上游 Top-K。</span>
         </div>
-        <div id="w8-pkt" class="w-byte-strip"></div>
-        <div class="w-kpi-row" id="w8-kpi"></div>
-      `;
+        <div id="w9-stats" class="w-kpi-row" aria-live="polite"></div>
+        <div class="ex-path" id="w9-path"></div>
+        <div id="w9-chunks" class="ex-chunks" aria-hidden="true"></div>
+        <div class="w-readout" id="w9-note"></div>`;
       const draw = () => {
-        const ep = Number(body.querySelector("#w8-ep").value);
-        const nt = Number(body.querySelector("#w8-nt").value);
-        body.querySelector("#w8-epv").textContent = String(ep);
-        body.querySelector("#w8-ntv").textContent = String(nt);
-        const isD = mode === "disp";
-        const segs = isD
-          ? [
-              { n: "FP8 Hidden", b: 5120, c: "var(--ev-b)" },
-              { n: "UE8M0 SF (40×4)", b: 160, c: "var(--ev-d)" },
-              { n: "Meta (76→96B)", b: 96, c: "var(--ev-c)" },
-            ]
-          : [
-              { n: "BF16 Hidden", b: 10240, c: "var(--ev-a)" },
-              { n: "Meta (48→64B)", b: 64, c: "var(--ev-c)" },
-            ];
-        const totalB = isD ? 5376 : 10304;
-        const metaPct = isD ? (96 / totalB) * 100 : (64 / totalB) * 100;
-        // Expected unique cards hit (uniform top-6 over 384 experts)
-        const perCardExp = 384 / ep;
-        const comb = (n, k) => {
-          if (k > n) return 0;
-          let r = 1;
-          for (let i = 1; i <= k; i++) r = (r * (n - i + 1)) / i;
-          return r;
-        };
-        const pMiss = comb(384 - perCardExp, 6) / comb(384, 6);
-        const eHit = ep * (1 - pMiss);
-        const txMB = (nt * eHit * totalB) / 1024 / 1024;
-        body.querySelector("#w8-pkt").innerHTML = segs.map((s) => `
-          <div class="w-byte-seg" style="flex:${Math.max(s.b, totalB * 0.08)};border-color:${s.c}">
-            <b>${s.b.toLocaleString()} B</b><span>${s.n}</span>
-          </div>
-        `).join("");
-        body.querySelector("#w8-kpi").innerHTML = `
-          <div class="w-kpi"><span>align₆₄ 单报文总长</span><strong class="w-mono">${totalB.toLocaleString()} B</strong></div>
-          <div class="w-kpi"><span>Metadata 协议开销</span><strong class="w-mono">${metaPct.toFixed(2)}%</strong></div>
-          <div class="w-kpi"><span>Top-6 期望命中卡数</span><strong class="w-mono">${eHit.toFixed(2)} / ${ep} 卡</strong></div>
-          <div class="w-kpi"><span>单卡单层发送流量</span><strong class="w-mono">${txMB.toFixed(2)} MiB</strong></div>
-        `;
+        const width = Number(body.querySelector("#w9-cols").value);
+        const tile = Math.min(8192, 2 ** Math.ceil(Math.log2(width)));
+        const chunks = Math.ceil(width/tile);
+        const tail = width - (chunks-1)*tile;
+        const single = width <= 1024;
+        body.querySelector("#w9-stats").innerHTML = exampleStats([
+          ["内核启动", single ? "1 次" : "2 次"], ["LSE 块容量", tile], ["扫描块数", chunks], ["末块有效列", tail]]);
+        const path = chunks > 1 ? ["全局内存", "共享内存", "线程片段"] : ["全局内存", "线程片段"];
+        body.querySelector("#w9-path").innerHTML = path.map(label => `<span>${label}</span>`).join(" → ");
+        body.querySelector("#w9-chunks").innerHTML = Array.from({length: chunks}, (_,i) =>
+          `<span style="--used:${i === chunks-1 ? 100*tail/tile : 100}%"></span>`).join("");
+        body.querySelector("#w9-note").textContent = (single ? "归一化与采样在同一次启动内完成。" : "归一化单独启动，将两个 FP32 数交给采样核。") +
+          (chunks > 1 ? "拆成多块后，经共享内存做两级流水。" : "整行只用一块，无需为 LSE 分配共享中转区。") +
+          `每格代表一个 LSE 块，末格有 ${tile-tail} 个无效位置。`;
       };
-      body.querySelector("#w8-disp").addEventListener("click", (e) => { mode = "disp"; e.target.classList.add("active"); body.querySelector("#w8-comb").classList.remove("active"); draw(); });
-      body.querySelector("#w8-comb").addEventListener("click", (e) => { mode = "comb"; e.target.classList.add("active"); body.querySelector("#w8-disp").classList.remove("active"); draw(); });
-      ["#w8-ep", "#w8-nt"].forEach((s) => body.querySelector(s).addEventListener("input", draw));
+      body.querySelector("#w9-cols").addEventListener("change", draw);
       draw();
     },
   };
 
-  // =========================================================================
-  // 8. Ch 10: DeepSelect Threshold Pre-Filter + Sink 256 + v3_cluster 16-CTA
-  // =========================================================================
   REGISTRY["deepselect-cluster"] = {
-    badge: "交互微模型 · 第 10 章",
-    title: "DeepSelect 随机块序阈值预筛 + dp4a hit_mask + sink 槽 256",
-    subtitle: "Top-512 · 16-CTA",
+    badge: "第 10 章 · 源码分支",
+    title: "这行 BF16 分数分给几个线程块",
+    subtitle: "CUDA · SM100",
     mount(root) {
       root.innerHTML = cardShell(this.badge, this.title, this.subtitle);
       const body = root.querySelector(".w-body");
-      // Deterministic pseudo-random candidate pool (32 blocks representing 2048 blocks)
-      const scores = Array.from({ length: 32 }, (_, i) => {
-        const raw = Math.sin(i * 12.9898) * 43758.5453;
-        const frac = raw - Math.floor(raw);
-        return i === 0 || i === 1 ? 0.94 - i * 0.05 : 0.1 + frac * 0.78;
-      });
       body.innerHTML = `
         <div class="w-ctrl-inline">
-          <label class="w-ctrl flex1"><span>阈值预筛门槛 (th)</span><input id="w10-th" type="range" min="0.1" max="0.9" step="0.02" value="0.58"/><strong id="w10-thv" class="w-mono">0.58</strong></label>
-          <label class="w-chk"><input type="checkbox" id="w10-sink" checked/><span>启用 sink 槽 256 免分支</span></label>
+          <label class="w-ctrl">输入行数<select id="w10-rows">
+            <option>4</option><option>6</option><option>7</option><option selected>64</option>
+          </select></label>
+          <label class="w-ctrl">行宽<select id="w10-width">
+            ${[16384,131072,523776,524288,1048576].map(n => `<option value="${n}">${n.toLocaleString("en-US")}</option>`).join("")}
+          </select></label>
+          <label class="w-ctrl">k<select id="w10-k"><option>512</option><option>1024</option><option>2048</option></select></label>
+          <label class="w-ctrl">有效前缀<select id="w10-end">
+            <option value="full">整行</option><option value="16384">16,384</option><option value="512">512</option>
+          </select></label>
         </div>
-        <div id="w10-hist" class="w-hist"></div>
-        <div class="w-kpi-row" id="w10-kpi"></div>
-      `;
+        <div class="w-kpi-row" id="w10-config" aria-live="polite"></div>
+        <div class="w-readout" id="w10-why"></div>`;
+      const read = key => body.querySelector("#w10-" + key).value;
       const draw = () => {
-        const th = Number(body.querySelector("#w10-th").value);
-        const sink = body.querySelector("#w10-sink").checked;
-        body.querySelector("#w10-thv").textContent = th.toFixed(2);
-        const pass = scores.filter((v) => v >= th).length;
-        const prunePct = ((scores.length - pass) / scores.length) * 100;
-        const kTarget = 8; // 8/32 = 25% of pool ≈ 512/2048
-        body.querySelector("#w10-hist").innerHTML = scores.map((v, i) => {
-          const ok = v >= th;
-          return `<div class="w-hist-col" title="块 ${i}: ${v.toFixed(2)}"><div class="w-hist-bar" style="height:${Math.round(v * 72)}px;background:${ok ? "var(--ev-a)" : "var(--text-dim)"};opacity:${ok ? 0.9 : 0.35}"></div></div>`;
-        }).join("") + `<div class="w-hist-line" style="bottom:${Math.round(th * 72)}px"></div>`;
-        body.querySelector("#w10-kpi").innerHTML = `
-          <div class="w-kpi"><span>通过 dp4a 预筛候选数</span><strong class="w-mono">${pass} / 32 (目标 ≥${kTarget})</strong></div>
-          <div class="w-kpi"><span>提前裁剪比例</span><strong class="w-mono" style="color:var(--ok)">${prunePct.toFixed(1)}%</strong></div>
-          <div class="w-kpi"><span>状态判断</span><strong style="color:${pass >= kTarget ? "var(--ok)" : "var(--ev-d)"}">${pass >= kTarget ? "✓ 直接 Radix-Select" : "回退放宽阈值"}</strong></div>
-          <div class="w-kpi"><span>尾部填充策略</span><strong class="w-mono">${sink ? "sink=256 免分支写入" : "逐元素边界 if 判断"}</strong></div>
-        `;
+        const rows = Number(read("rows"));
+        const width = Number(read("width"));
+        const k = Number(read("k"));
+        const end = read("end") === "full" ? width : Number(read("end"));
+        const missing = [];
+        if (rows > 6) missing.push("行数超过 6");
+        if (width < 512 * 1024) missing.push("行宽小于 524,288");
+        if (k > 1024) missing.push("k 超过 1,024");
+        const cluster = !missing.length;
+        const route = cluster ? "v3_cluster" : "v3";
+        const why = cluster ? "同时满足三个 Cluster 条件。" : "普通核的原因是" + missing.join("、") + "。";
+        // Dispatch sees the allocated width. The device reads end for the current row.
+        const branch = end <= k ? "短路，输出有效下标并按需填充"
+          : cluster ? "各 CTA 按本地范围选择，CTA 0 汇总"
+          : end <= 16384 ? "只需初始窗口" : "初始窗口后继续扫描";
+        body.querySelector("#w10-config").innerHTML = exampleStats([
+          ["分发结果", route], ["每行启动", cluster ? "16 CTA" : "1 CTA"], ["有效位置", end.toLocaleString("en-US")]]);
+        body.querySelector("#w10-why").textContent = why + "当前行的处理方式为" + branch +
+          "。只改有效前缀，观察它对启动配置和实际工作量的不同影响。";
       };
-      body.querySelector("#w10-th").addEventListener("input", draw);
-      body.querySelector("#w10-sink").addEventListener("change", draw);
+      body.addEventListener("change", draw);
       draw();
     },
   };
+
+
+  REGISTRY["deepselect-topk"] = {
+    badge: "第 10 章 · Top-3",
+    title: "旧的三个保留项去了哪里",
+    subtitle: "缩小的算法示例",
+    mount(root) {
+      root.innerHTML = cardShell(this.badge, this.title, this.subtitle);
+      const body = root.querySelector(".w-body");
+      const rows = [[4,9,1,6], [2,7,4,3], [10,8,5,0], [7,11,8,3]];
+      const k = 3, trigger = 3;
+      let keep = [], pending = [];
+      const rounds = rows.map((values, i) => {
+        const before = i ? keep[k-1].value : null;
+        const input = values.map((value,j) => ({value, index: i*4+j}));
+        const added = input.filter(x => before === null || x.value > before);
+        pending = pending.concat(added);
+        const merged = !i || pending.length >= trigger || i === rows.length-1;
+        const candidates = pending;
+        if (merged) {
+          // Sort the tiny teaching set for display only. The kernel uses radix selection.
+          keep = keep.concat(pending).sort((a,b) => b.value - a.value).slice(0,k);
+          pending = [];
+        }
+        return {before, input, added, candidates, merged, keep, pending, threshold: keep[k-1].value};
+      });
+      body.innerHTML = `
+        <div class="w-ctrl-inline">
+          <button type="button" class="w-mini-btn" id="w10-prev">← 上一轮</button>
+          <strong id="w10-round"></strong>
+          <button type="button" class="w-mini-btn" id="w10-next">下一轮 →</button>
+          <button type="button" class="w-mini-btn" id="w10-reset">重置</button>
+        </div>
+        <div class="ex-scores" id="w10-row"></div>
+        <div class="w-kpi-row" id="w10-stats" aria-live="polite"></div>
+        <div class="w-readout" id="w10-note"></div>
+        <div class="w-muted">按值排列保留项以便核算。真实内核用基数选择，直方图的 sink 槽 256 接收前缀不匹配的计数。</div>`;
+      let step = 0;
+      const list = items => items.map(x => x.value).join("、") || "空";
+      const draw = () => {
+        const r = rounds[step];
+        body.querySelector("#w10-round").textContent = `第 ${step+1} / ${rounds.length} 轮`;
+        body.querySelector("#w10-prev").disabled = !step;
+        body.querySelector("#w10-next").disabled = step === rounds.length-1;
+        body.querySelector("#w10-row").innerHTML = r.input.map(x =>
+          `<div class="${r.added.includes(x)?"is-hit":""}"><span>下标 ${x.index}</span><b>${x.value}</b><small>${!step?"初始窗口":r.added.includes(x)?"追加":"跳过"}</small></div>`).join("");
+        body.querySelector("#w10-stats").innerHTML = exampleStats([
+          ["本轮比较门槛", r.before ?? "初始化"], ["保留的 Top-3", list(r.keep)],
+          ["轮末暂存区", list(r.pending)], [step === rounds.length-1 ? "最终门槛" : "下一轮门槛", r.threshold]]);
+        const finalIndices = r.keep.map(x => x.index).sort((a,b) => a-b).join(", ");
+        const note = !step ? "先选出三个保留项。最小值 4 成为下一轮的门槛。"
+          : step === rounds.length-1 ? `收尾压缩。按位置升序返回下标 [${finalIndices}]。`
+          : r.merged ? `暂存区有 ${list(r.candidates)}。与原有三项合并，保留最大的三项。`
+          : "只有 7 通过，等于门槛的 4 不追加。旧的三个保留项仍在，先不压缩。";
+        body.querySelector("#w10-note").textContent = note;
+      };
+      body.querySelector("#w10-prev").onclick = () => { if (step > 0) step--; draw(); };
+      body.querySelector("#w10-next").onclick = () => { if (step < rounds.length-1) step++; draw(); };
+      body.querySelector("#w10-reset").onclick = () => { step = 0; draw(); };
+      draw();
+    },
+  };
+
 
   // =========================================================================
   // 9. Ch 12: 3FS 10+2 EC Tail-Latency Simulator & StateBlock Slice

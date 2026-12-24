@@ -1065,16 +1065,17 @@
       </div>
       ${(up || down) ? `<div class="mm-sub-label">上下游穿梭</div><div class="mm-chip-row">${up}${down}</div>` : ""}
       ${chains ? `<div class="mm-sub-label">关联因果链</div><div class="mm-chip-row">${chains}</div>` : ""}
-      ${traceSteps.length ? `<button type="button" class="mm-trace-btn" data-mm-trace="${escapeHtml(traceSteps[0])}">▸ 在 Lab 5 追踪 (${escapeHtml(traceSteps.slice(0, 3).join(","))}${traceSteps.length > 3 ? "…" : ""})</button>` : ""}
+      ${traceSteps.length ? `<div class="mm-sub-label">Lab 5 · 追踪步骤</div><div class="mm-chip-row">${traceSteps.map(step =>
+        `<button type="button" class="mm-chip" data-mm-trace="${escapeHtml(step)}" aria-label="在 Lab 5 追踪 ${escapeHtml(step)}">${escapeHtml(step)}</button>`
+      ).join("")}</div>` : ""}
     `;
     host.querySelectorAll("[data-mm-go]").forEach((btn) => btn.addEventListener("click", () => navigateToChapter(btn.dataset.mmGo)));
     host.querySelectorAll("[data-mm-chain]").forEach((btn) => btn.addEventListener("click", () => {
       focusedChainId = btn.dataset.mmChain;
       openLab("whatif");
     }));
-    host.querySelector("[data-mm-trace]")?.addEventListener("click", (e) => {
-      const firstStep = e.currentTarget.dataset.mmTrace;
-      openLab("tracer", true, firstStep);
+    host.querySelectorAll("[data-mm-trace]").forEach(btn => {
+      btn.addEventListener("click", () => openLab("tracer", true, btn.dataset.mmTrace));
     });
   }
 
@@ -1180,6 +1181,7 @@
     renderSeq++;
     const { html, mermaidSources } = protectMathAndRenderMarkdown(ch.markdown);
     const body = $("#markdown-body");
+    body.dataset.part = ch.partId;
     body.innerHTML = html;
     $("#main-pane").scrollTop = 0;
 
@@ -1514,7 +1516,7 @@
     document.title = `${LAB_TITLES[labId] || labId} · ${BASE_TITLE}`;
     closeMobileSidebar();
     if (pushHash) {
-      const nextHash = `lab:${labId}`;
+      const nextHash = `lab:${labId}${labId === "tracer" && initialStepId ? "@" + initialStepId : ""}`;
       if (location.hash.slice(1) !== nextHash) {
         if (history.pushState) history.pushState(null, "", `#${nextHash}`);
         else location.hash = nextHash;
@@ -1767,7 +1769,7 @@
     root.innerHTML = `
       <div class="lab-header">
         <h1>Lab 5 · 单请求 / 单 Token 全栈步进追踪器</h1>
-        <p>把全书统一的 <strong>128K 多模态 Agent 标本（S1–S16）</strong>拆成可单步调试的物理阶段：随时看清微观张量与源码锚点，同时不丢失它在整体系统中的位置与耗时权重。</p>
+        <p>跟随一个 <strong>128K 请求</strong>，逐步核对输入形状、执行条件和源码。S12、S13 放大 L24 的一次查询。各阶段的时间份额为估算，不能当作逐核测量值。</p>
       </div>
       <div class="lab-card">
         <div class="tracer-bar">
@@ -1807,16 +1809,21 @@
       }));
 
       const st = sc.steps[stepIdx];
+      // Keep the selected step when copying a link or using Back, without a history entry per frame.
+      if (location.hash.startsWith("#lab:tracer") && history.replaceState) {
+        history.replaceState(history.state, "", `#lab:tracer@${st.id}`);
+      }
       const layers = DATA.systemLayers || [];
       const radar = layers.map((l) => `<span class="tracer-layer-badge${l.id === st.layerId ? " active" : ""}">${escapeHtml(l.short)}</span>`).join("");
       const chLabel = chapterMap.get(st.chapterId)?.label || st.chapterId;
+      const related = chapterMap.get(st.relatedChapter);
       $("#tr-detail").innerHTML = `
         <div class="tracer-radar">${radar}</div>
         <h2 style="margin:0 0 12px;font-size:19px">${escapeHtml(st.id)} · ${escapeHtml(st.title)} <span class="meta-pill" style="margin-left:6px">${escapeHtml(st.phase)}</span></h2>
         <div class="lab-grid-4" style="margin-bottom:14px">
           <div class="kpi-card"><div class="kpi-label">张量 Shape / 数据格式</div><div class="kpi-value" style="font-size:14.5px">${escapeHtml(st.tensorShape)}</div><div class="kpi-sub">${escapeHtml(st.dtype)}</div></div>
-          <div class="kpi-card"><div class="kpi-label">显存 / 通信流量</div><div class="kpi-value" style="font-size:14.5px">${escapeHtml(st.memoryIo)}</div><div class="kpi-sub">统一 128K 标本账本</div></div>
-          <div class="kpi-card"><div class="kpi-label">耗时占比 / 瓶颈</div><div class="kpi-value" style="font-size:14.5px">${escapeHtml(st.latencyShare)}</div><div class="kpi-sub">官方 Pareto + 量级推导</div></div>
+          <div class="kpi-card"><div class="kpi-label">显存 / 通信流量</div><div class="kpi-value" style="font-size:14.5px">${escapeHtml(st.memoryIo)}</div><div class="kpi-sub">示例输入下的估算</div></div>
+          <div class="kpi-card"><div class="kpi-label">耗时占比 / 瓶颈</div><div class="kpi-value" style="font-size:14.5px">${escapeHtml(st.latencyShare)}</div><div class="kpi-sub">整体基准与阶段估算分开看</div></div>
           <div class="kpi-card"><div class="kpi-label">执行硬件单元</div><div class="kpi-value" style="font-size:14.5px">${escapeHtml(st.hardwareUnit)}</div><div class="kpi-sub">${escapeHtml(st.sourceRepo)}</div></div>
         </div>
         <div class="lab-grid-2">
@@ -1824,12 +1831,14 @@
           <div class="kpi-card"><div class="kpi-label" style="color:var(--ev-a);font-weight:700">在整体系统中的作用（Macro）</div><p style="margin:6px 0 0;font-size:13px">${escapeHtml(st.macroRole)}</p></div>
         </div>
         <div class="tracer-footer">
-          <button type="button" class="btn-primary" id="tr-go-ch">深入精读：${escapeHtml(chLabel)} →</button>
-          ${st.sourceUrl ? `<a class="btn-sm ext-link" href="${escapeHtml(st.sourceUrl)}" target="_blank" rel="noopener">查看真实源码：${escapeHtml(st.sourceRepo)}/${escapeHtml(st.sourcePath)}</a>` : ""}
+          <button type="button" class="btn-primary" id="tr-go-ch">${escapeHtml(chLabel)} →</button>
+          ${related ? `<button type="button" class="btn-sm" id="tr-go-related">${escapeHtml(related.label)} →</button>` : ""}
+          ${st.sourceUrl ? `<a class="btn-sm ext-link" href="${escapeHtml(st.sourceUrl)}" target="_blank" rel="noopener">源码 · ${escapeHtml(st.sourceRepo)}/${escapeHtml(st.sourcePath)}</a>` : ""}
           <button type="button" class="btn-sm" id="tr-go-00b" style="margin-left:auto">查看 00B 全栈瀑布总账</button>
         </div>
       `;
       $("#tr-go-ch")?.addEventListener("click", () => navigateToChapter(st.chapterId));
+      $("#tr-go-related")?.addEventListener("click", () => navigateToChapter(related.id));
       $("#tr-go-00b")?.addEventListener("click", () => navigateToChapter("00B_全栈因果地图与单请求解剖标本"));
       $("#tr-prev").disabled = stepIdx === 0;
       $("#tr-next").disabled = stepIdx >= sc.steps.length - 1;
@@ -2009,7 +2018,8 @@
   function handleRouteFromHash() {
     const h = location.hash.slice(1);
     if (h.startsWith("lab:")) {
-      openLab(h.slice(4), false);
+      const [lab, step] = h.slice(4).split("@");
+      openLab(lab, false, lab === "tracer" ? step : null);
     } else if (h.startsWith("ch:")) {
       const raw = h.slice(3);
       const atIdx = raw.indexOf("@");

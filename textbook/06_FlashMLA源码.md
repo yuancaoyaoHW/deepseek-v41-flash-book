@@ -4,7 +4,7 @@
 
 FlashMLA 按两份位置列表读出键值向量（KV），用当前查询逐一打分。关键在最后一步，**两份缓存里的有效记录共用一个分母**。
 
-前 3 节讲计算过程。熟悉稀疏注意力的读者可以直接看 [Blackwell SM100 / SM103](#ch:06_FlashMLA源码@sec-8) 或 [Ascend 950](#ch:06_FlashMLA源码@sec-15)，再读[第 6 节的融合实现](#ch:06_FlashMLA源码@sec-20)。
+前 3 节讲计算过程。第 4 节用普通核拆解线程分工，第 6 节再回到模型实际选用的融合核。熟悉稀疏注意力的读者可以直接看 [Blackwell SM100 / SM103](#ch:06_FlashMLA源码@sec-8) 或 [Ascend 950](#ch:06_FlashMLA源码@sec-15)，再读[第 6 节的融合实现](#ch:06_FlashMLA源码@sec-20)。
 
 ## 1. 两份缓存，一次注意力
 
@@ -20,6 +20,11 @@ FlashMLA 按两份位置列表读出键值向量（KV），用当前查询逐一
 输出是 **5**。如果先在每份缓存里分别做完 Softmax，再把两个结果平均，就会得到 4。这样做丢掉了两边权重总量的差别。
 
 解码接口还会返回一个数 `lse`，即各项指数之和的自然对数。这里它等于 $\ln 4$。后面把一行注意力拆给多个线程块算时，每块都要留住自己的权重总量，才能还原这个 5。
+
+滑动下面的控件，改变历史记录的相对权重。观察分母怎样变化，再把权重恢复到 3。第 3 节会解释加上一个只占分母的位置后，为什么返回的 `lse` 不变。
+
+```widget:flashmla-softmax
+```
 
 ## 2. 从 DeepInfer 找到两条记录
 
@@ -335,6 +340,20 @@ CUDA 融合核希望按小段连续读取不同头的数据。与其每生成一
 移植时可以分别在 [Q 权重返回处](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/fused_norm_rope_attn_rope_cast_fwd.cpp#L688-L696)、[Wv 权重返回处](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/fused_norm_rope_attn_rope_cast_fwd.cpp#L757-L764) 和 [out_sf 分配处](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/fused_norm_rope_attn_rope_cast_fwd.cpp#L443-L455) 核对这三项。这里的 scale 跟随**输出**交给下一个投影，与第 2 节保存在 KV 缓存的 scale 用途不同。
 
 **总结一下这次解码。** 上游选位置，FlashMLA 读出两份缓存里的向量。即使它们的精度、存放位置和计算顺序不同，两条记录仍然共用同一个分母，手算结果为 5。最后由输出投影接收这个向量。
+
+**把这两条记录放回 128K 请求。** 第 00B 章的 S13 汇总了整个主干的注意力。只取其中 L24 的一行，按完整的 128 个滑窗位置和 512 个压缩位置算一次。这里每一份索引都是 64 个查询头共用的。
+
+| 读取对象 | 每行字节数 | 逻辑输入量 |
+| --- | ---: | ---: |
+| 近期窗口 `swa_cache` | 528 B | 128 × 528 = 66 KiB |
+| 压缩历史 `ca_cache` | 288 B | 512 × 288 = 144 KiB |
+| 两份缓存合计 |  | **210 KiB** |
+
+这是选中记录的逻辑字节量，尚未计入索引、Q、输出和临时缓冲。缓存命中和重复搬运会影响实测 HBM 流量。只有滑窗的层没有第二项，不能乘以 40 当作整网流量。`[D]`
+
+这一层开启稀疏检索并有 64 个查询头，[模型分支](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/attn.py#L88-L100)会准备融合参数。[后端入口](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/attention_backend.py#L103-L118)进入融合 Decode，直接生成 FP8 输出和 scale，[没有 Split-KV](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/fused_norm_rope_attn_rope_cast_fwd.cpp#L493-L507)。即使单独测试普通核，`128 + 512 = 640` 也没有超过第 4.5 节的阈值。`[A]`
+
+沿着这行数据可以往两个方向读。去[第 10 章](./10_DeepSelect源码.md)看候选下标 13 如何还原成槽号 197，或者去[第 07 章](./07_DeepGEMM源码.md)看输出投影怎样使用刚产生的 scale。也可以在 [Lab 5 · S13](#lab:tracer@S13) 上下切换一步，看同一请求的前后依赖。
 
 按需查阅 [CUDA 代码](#ch:06_FlashMLA源码@sec-25)、[内存布局](#ch:06_FlashMLA源码@sec-33)、[性能数据](#ch:06_FlashMLA源码@sec-38)、[排障步骤](#ch:06_FlashMLA源码@sec-41)和[接口速查卡](#ch:06_FlashMLA源码@sec-45)。
 
@@ -762,7 +781,7 @@ gather4:   4 × 576 B = 2,304 B, 2,304 mod 128 = 0 → 满足 tma_gather4 128 B 
          ┌─────────────────────────┬──────────┐
 row r    │ 512 × fp4_e2m1 (256 B)  │ 32×e4m3  │
          └─────────────────────────┴──────────┘
-bank 偏移: 288 / 4 mod 16 = 8 (288 mod 64 = 32 B) → 连续 4 行落入 4 个不同 bank quarter，LDS.32 零冲突!
+bank 偏移: (288 / 4) mod 32 = 8 (288 mod 128 = 32 B) → 连续 4 行落入 4 个不同 bank quarter，LDS.32 零冲突!
 gather4:   4 × 288 B = 1,152 B, 1,152 mod 128 = 0 → 满足 tma_gather4 128 B 硬对齐!
 
 dequant 写回目标 (SW128 K-major BF16 atom, 8 行 × 128 B):
@@ -1011,7 +1030,7 @@ repos/FlashMLA/
 
 ### 11.4 版本与参考资料
 
-本章按 [FlashMLA 98cea922](https://github.com/deepseek-ai/FlashMLA/tree/98cea9223f942d0dac14e19a7151da860207d169) 和 [DeepInfer cdd32f0c](https://github.com/deepseek-ai/DeepInfer/tree/cdd32f0ce5827ccdb817745d961d27c5353ec61e) 两份源码说明。`[A]` 表示源码，`[B]` 表示官方报告，`[C]` 表示第三方材料，`[D]` 表示工程推算，`[U]` 表示目前缺少公开数据。
+本章按 [FlashMLA 98cea922](https://github.com/deepseek-ai/FlashMLA/tree/98cea9223f942d0dac14e19a7151da860207d169) 和 [DeepInfer cdd32f0c](https://github.com/deepseek-ai/DeepInfer/tree/cdd32f0ce5827ccdb817745d961d27c5353ec61e) 两份源码说明。`[A]` 表示源码，`[B]` 表示官方报告和 README，`[C]` 表示第三方材料，`[D]` 表示工程推算，`[U]` 表示目前缺少公开数据。
 
 - **Ascend 950。** [官方中文报告](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/docs/20260930-ascend-prefill-deep-dive-zh.md) 解释了为什么采用 1C2V、如何分配片上空间以及怎样安排流水线。第 5、6 节对解码和融合细节的说明以本章版本的源码为准。
 - **版本差异。** [2026 年 9 月的变更说明](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/README.md#L25-L27) 记录了 Hopper SM90 和 V3、V3.2、V4.0 支持的移除。要读旧格式，可切到 [ba89a346](https://github.com/deepseek-ai/FlashMLA/tree/ba89a3466e9470ad08ab39738d4e7bb66989e1e7)。
