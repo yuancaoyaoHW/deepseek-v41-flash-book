@@ -58,6 +58,7 @@ flowchart TB
 [B] [生产存储分工](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/doc/inference_deployment_qa.md#L163-L191)给出了一条可以按时间核对的路径。注意计算节点的主机内存同时承担两项职责，临时中转全局 KV 和短期保留 SWA。
 
 ```mermaid
+%% arch: cache-sources
 flowchart TB
     C["入口 · CHECK 只读元数据"] -->|"命中长度决定路由"| P["Prefill 引擎接单"]
     S["3FS · 全局 KV"] -->|"异步取数"| H["主机共享内存"]

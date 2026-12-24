@@ -83,6 +83,7 @@ CUDA 的 TMA 可以按描述符成块搬运数据。`cp.async` 可以把全局�
 ### 3.3 编译流程与两个后端
 
 ```mermaid
+%% arch: tilelang-lower
 flowchart TB
     subgraph FRONT["① DSL 前端与降低入口 · engine/lower.py"]
         direction LR
@@ -227,7 +228,7 @@ def get_per_block_cast_kernel_cuda(
 
 以下盒绘图按源码 `block_m=32, block_k=256, sf_block=(32,32), num_threads=256, V=8`（BF16 = 2 B，单线程单次向量加载 `8 × 2 B = 16 B` = 128-bit `ld.global.v4.u32`）精确核对生成：
 
-```text
+```layout:cast
 ╔════════════════════════════════════════════════════════════════════════════════════════════════╗
 ║ TileKernels / per_block_cast_cuda.py — 32×256 CTA 分块 (1×8 个 32×32 SF 块) & 8 Warp×4 线程网格║
 ╚════════════════════════════════════════════════════════════════════════════════════════════════╝
@@ -398,6 +399,7 @@ Warp 0 得到公共的 `mixes_shared` 后，自己计算 post 和 comb。Warp 1�
 ### 6.4 `mhc_pre_big_fuse_cuda` 96 线程异构协作时间轴 `[A][D]`
 
 ```mermaid
+%% arch: tilelang-warps
 sequenceDiagram
     participant W0 as Warp 0
     participant S as SMEM
@@ -429,7 +431,7 @@ sequenceDiagram
 
 以下盒绘图按源码 `threads=96, n_splits=16, T.Pipelined(hidden_size // hidden_block, num_stages=2)` 及典型 DeepSeek-V4.1-Flash 参数 `mhc_mult=4, mhc_mult3=24, x_dtype=BF16 (2 B)` 精确核对（`hidden_block` 记为 `B_h`，以 `B_h=256` 为字节算例 `[D]`）：
 
-```text
+```layout:pre-fuse
 ╔════════════════════════════════════════════════════════════════════════════════════════════════╗
 ║ TileKernels / mhc/pre_big_fuse_cuda.py — 96 线程非对称 Warp 专职化 & 双缓冲 SMEM 字节布局图    ║
 ╚════════════════════════════════════════════════════════════════════════════════════════════════╝
@@ -569,7 +571,7 @@ can_early_trigger_pdl = total_pairs >= 1024                 # 大头数时写回
 
 ### 9.2 精读路线
 
-```text
+```layout:passes
 Stage 1 (30–45 min) · DSL 门面与 Lowering 主干
   └─ tilelang/engine/lower.py (两阶段拆 IR)
        → tilelang/cuda/pipeline.py & tilelang/ascend/pipeline.py (Pass 顺序总图)
@@ -604,6 +606,7 @@ Stage 3 (60 min) · TileKernels & DeepInfer 实战对照
 | **Top-3 锁定 SHA 源码永久链接** `[A]` | ① `tilelang` @ `66134e0`：[tilelang/engine/lower.py#L109-L250](https://github.com/tile-ai/tilelang/blob/66134e0e2dd8b3b03f62b454f4d98403036c3dcf/tilelang/engine/lower.py#L109-L250)<br/>② `TileKernels` @ `370fc7f`：[tile_kernels/quant/per_block_cast_cuda.py#L1-L141](https://github.com/deepseek-ai/TileKernels/blob/370fc7fcc09a6f7ea04679ee65c9a9f3b50f4a18/tile_kernels/quant/per_block_cast_cuda.py#L1-L141)<br/>③ `DeepInfer` @ `cdd32f0`：[deepinfer/model_executor/layers/tilelang_ops/ops.py#L1-L35](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/ops.py#L1-L35) |
 
 ```mermaid
+%% arch: tilelang-libraries
 flowchart TB
     subgraph CALLERS["上层调用方"]
         direction LR

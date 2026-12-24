@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content="DeepSeek-V4.1-Flash 全栈架构与底层推理系统源码导读在线电子书：从 CED/CSA2/MoE/Engram/mHC/DSpark 到 FlashMLA/DeepGEMM/DeepEP/DeepSelect/DeepInfer/3FS、分布式训练、异步后训练与训推一致性，含 6 大交互式 AI Infra 工程实验室。" />
   <meta property="og:title" content="DeepSeek-V4.1-Flash · AI Infra 全栈源码导读在线电子书" />
-  <meta property="og:description" content="36 篇源码与系统导读、全栈因果地图与单请求解剖标本、交互式架构图、KaTeX 公式、证据分级高亮与 6 大 AI Infra 工程实验室。" />
+  <meta property="og:description" content="36 篇源码与系统导读、全栈因果地图与单请求解剖标本、交互式架构图、KaTeX 公式、证据筛选与 6 大 AI Infra 工程实验室。" />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%232563eb'/%3E%3Cstop offset='100%25' stop-color='%237c3aed'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='url(%23g)'/%3E%3Ctext x='50%25' y='54%25' text-anchor='middle' dominant-baseline='middle' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='28' font-weight='800' fill='%23ffffff'%3EDS%3C/text%3E%3C/svg%3E" />
   <title>DeepSeek-V4.1-Flash · AI Infra 全栈源码导读在线电子书</title>
@@ -93,25 +93,22 @@
     <!-- Right TOC & Evidence Panel -->
     <aside class="right-rail" id="right-rail">
       <div class="rail-box minimap-box" id="system-minimap-box">
-        <div class="rail-title-row">
-          <span class="rail-title">系统定位雷达</span>
-          <button type="button" class="rail-mini-btn" id="btn-minimap-toggle" title="折叠/展开系统雷达">▾</button>
-        </div>
+        <button type="button" class="rail-title rail-mini-btn" id="btn-minimap-toggle" aria-controls="system-minimap" aria-expanded="true">系统层级</button>
         <div id="system-minimap" class="system-minimap"></div>
       </div>
       <div class="rail-box">
-        <div class="rail-title">证据分级高亮</div>
+        <div class="rail-title">证据筛选</div>
         <div class="ev-filters" id="ev-filters">
-          <button class="ev-chip ev-A active" data-ev="A" title="官方源码直接证实">[A] 源码</button>
-          <button class="ev-chip ev-B active" data-ev="B" title="官方论文/报告/README">[B] 报告</button>
-          <button class="ev-chip ev-C active" data-ev="C" title="第三方实测/分析">[C] 第三方</button>
-          <button class="ev-chip ev-D active" data-ev="D" title="工程推断">[D] 推断</button>
-          <button class="ev-chip ev-U active" data-ev="U" title="待验证/未公开">[U] 未公开</button>
+          <button class="ev-chip ev-A active" data-ev="A" title="官方源码直接证实" aria-label="A 源码" aria-pressed="true">源码</button>
+          <button class="ev-chip ev-B active" data-ev="B" title="官方论文/报告/README" aria-label="B 报告" aria-pressed="true">报告</button>
+          <button class="ev-chip ev-C active" data-ev="C" title="第三方实测/分析" aria-label="C 第三方" aria-pressed="true">第三方</button>
+          <button class="ev-chip ev-D active" data-ev="D" title="工程推断" aria-label="D 推断" aria-pressed="true">推断</button>
+          <button class="ev-chip ev-U active" data-ev="U" title="待验证/未公开" aria-label="U 未公开" aria-pressed="true">未公开</button>
         </div>
         <div class="ev-mode-row">
           <label class="ev-toggle">
             <input type="checkbox" id="chk-focus-evidence" />
-            <span>弱化非选中证据段落</span>
+            <span>淡化未选中的段落</span>
           </label>
         </div>
       </div>
@@ -179,6 +176,7 @@
   <script src="./vendor/hljs/languages/markdown.min.js"></script>
   <script src="./vendor/mermaid.min.js"></script>
   <script src="./arch_diagrams.js"></script>
+  <script src="./figure_guides.js"></script>
   <script src="./performance.js"></script>
   <script src="./training.js"></script>
   <script src="./handbook.js"></script>

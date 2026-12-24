@@ -120,7 +120,7 @@
     let layout = "wide";
     const draw = () => {
       const tab = def.tabs.find((t) => t.id === activeTab) || def.tabs[0];
-      canvas.innerHTML = tab.render(id, layout === "stacked", layout === "split");
+      canvas.innerHTML = tab.draw ? tab.draw(layout) : tab.render(id, layout === "stacked", layout === "split");
       takeaway.innerHTML = tab.takeaway;
       host.querySelectorAll("[data-arch-tab]").forEach((btn) => {
         const active = btn.dataset.archTab === activeTab;
@@ -1646,6 +1646,16 @@
   window.DEEPSEEK_ARCH_DIAGRAMS = {
     has: (id) => Object.prototype.hasOwnProperty.call(BLUEPRINTS, id),
     meta: (id) => BLUEPRINTS[id] || null,
+    registerGuide(id, def) {
+      // Retain the engineering drawing for each tab as a zoomable reference.
+      const original = BLUEPRINTS[id];
+      if (original) {
+        for (const tab of def.tabs) {
+          tab.detail = original.tabs.find(t => t.id === tab.id).render;
+        }
+      }
+      BLUEPRINTS[id] = def;
+    },
     mount(host, id) {
       const def = BLUEPRINTS[id];
       if (!def || !host) return false;

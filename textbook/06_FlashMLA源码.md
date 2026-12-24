@@ -122,7 +122,7 @@ $$
 
 考虑两种片上存储。共享内存（SMEM）暂存刚搬来的字节和还原后的向量。张量内存（TMEM）保留反复使用的 Q、当前块的点积 **P** 和跨块累加的 O。光是 O 就有 `64 × 512` 个 FP32 数，占 128 KiB。[head64 配置](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/config.h#L48-L85) `[A]`
 
-读图 5a 时先看右侧默认的 `head64 Decode`，找到 Q、P、O 三段。左侧是旧版 Hopper 的寄存器压力示意。其余两个页签的融合核留到第 6 节再看。
+读图 5a 时先在 `head64 Decode` 页签找到 O、Q、P 三段。点击「工程详图」可对照旧版 Hopper 的寄存器压力。其余两个页签的融合核留到第 6 节再看。
 
 ```mermaid
 %% arch: ch06-sm90-vs-sm100-tmem
@@ -161,7 +161,7 @@ flowchart TB
 4. **打分。** WG1 的 Warp 4 发起第一次矩阵乘法 $QK^\mathsf{T}$，WG0 合并部分点积、屏蔽无效位置、计算指数权重 **S**。
 5. **累加。** Warp 4 再发起 $SV$。同一份向量在打分时当 K，在累加时当 V，切换读取视图就能再用一次。WG0 最后完成归一化和写回。
 
-图 5b 下半部分沿一列看并行，沿同一个 `Iter` 看一块数据经过哪些角色。上半部分把两次矩阵乘法画在一起，二者之间还有一次 WG0 与 Warp 4 的交接。[矩阵乘法与同步](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L473-L505) `[A]`
+图 5b 沿一列看并行，沿同一颜色看一块数据经过哪些角色。在「矩阵乘法」页签里，Warp 4 的两次计算之间还有一次与 WG0 的交接。[矩阵乘法与同步](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L473-L505) `[A]`
 
 ```mermaid
 %% arch: ch06-sm100-pipeline
@@ -767,7 +767,7 @@ PDL（Programmatic Dependent Launch）允许下一个内核提前开始准备。
 
 看 [行距定义](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/config.h#L54-L62)。FP8 行距模 128 等于 64，相邻行的起点错开 16 个 4 字节的存储单元（bank）。FP4 行距直接用 288 B。两种行距都保证连续四行的总长度是 128 B 的倍数，便于下一次 `tma_gather4` 对齐写入。`[A]`
 
-```text
+```layout:strides
 [V41 FP8] 物理 KV 每行 528 B → SMEM 行步长 RAW_TOKEN_SMEM_STRIDE = 512 + 64 = 576 B
 字节偏移: 0                                         512       528                576
          ┌─────────────────────────────────────────┬──────────┬──────────────────┐
@@ -821,7 +821,7 @@ E2M1 的幅值可取 0、0.5、1、1.5、2、3、4、6。一个字节装两个�
 
 再看 [SharedMemoryPlan](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/config.h#L141-L172) 的 `union`。装入 Q、循环处理 KV、写回 O 发生在不同阶段，可以共用这 200 KiB。若把下图左、右两栏相加，就会重复计算。图中偏移按结构和对齐要求推算，主核在[编译时检查](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/kernel.cuh#L728-L732)是否超过 227 KiB。`[A]` `[D]`
 
-```text
+```layout:smem
 SharedMemoryPlan (alignas(1024), 推算大小 = 223,232 B = 218.0 KiB, 上限 227 KiB = 232,448 B)
 偏移 (字节)
 0        ┌────────────────────────────────────────────────────────────────────┐
@@ -866,7 +866,7 @@ SharedMemoryPlan (alignas(1024), 推算大小 = 223,232 B = 218.0 KiB, 上限 22
 
 O 占前 256 列，Q 再占 128 列。余下的 128 列留给点积 P。普通 `head64` 从第 400 列开始放 P（从 0 计）。融合核从第 384 列开始，能否同时容纳两块 P 取决于每块有多少候选位置。[普通核配置](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/decode/sparse/head64/config.h#L78-L85) [融合核配置](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/sm100/prefill/sparse/fused_norm_rope_attn_rope_cast_fwd/core_attn/config.h#L231-L249) `[A]`
 
-```text
+```layout:tmem
 列号:    0                        256            384 400       448 464   480  512
          ├──────── 256 cols ──────┼─── 128 cols ─┼───┴─────────┴───┴─────┴────┤
 head64   │   O (fp32, 64×512)     │ Q (bf16×2,   │空 │  P (fp32)   │   空闲   │
@@ -986,7 +986,7 @@ README 还给出了 B200 稠密 MHA 前向和反向的 1460、1000，以及旧�
 
 CUDA 编译目标为 `sm_100a` 和 `sm_103a`，`NVCC_THREADS` 默认为 32。Ascend 使用 `bisheng`，`ASCEND_NPU_ARCH` 默认是 `dav-3510`。[实例化列表](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/setup.py#L26-L94) 中有 2 种头数、3 种模式与格式组合、2 种 sink 设置和 3 种融合设置，得到 36 个 `.asc` 文件。[Ascend 构建](https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/setup.py#L248-L285) `[A]`
 
-```text
+```layout:flash-files
 repos/FlashMLA/
 ├── setup.py                          # 构建脚本：自动探测 CUDA/ASCEND，SM100a/103a + Zero Register Spill 检查
 ├── flash_mla/                        # Python 封装层

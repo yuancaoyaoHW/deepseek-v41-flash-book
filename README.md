@@ -3,7 +3,7 @@
 > 一套面向 **AI Infrastructure 架构师、GPU Kernel 工程师与 LLM 推理引擎开发者** 的一手源码深度教材：
 > 从 Transformer 数学公式与字节级 KV 布局，一路穿透至 **SM100/SM103 `tcgen05` PTX、NCCL GIN `GDAKI`、TileLang 编译管线、DeepInfer 零开销调度与 3FS 存储系统**。
 
-> **在线电子书（GitHub Pages）**：[https://yuancaoyaohw.github.io/deepseek-v41-flash-book/](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/)（支持 `Cmd/Ctrl+K` 或 `/` 全量小节检索直达、右侧常驻系统定位雷达、章节深链与前进/后退、TOC 实时高亮、证据等级筛选、术语悬浮速查卡、Mermaid 缩放灯箱、6 大交互式 AI Infra 工程实验室、移动端抽屉目录与打印/导出 PDF）
+> **在线电子书（GitHub Pages）**：[https://yuancaoyaohw.github.io/deepseek-v41-flash-book/](https://yuancaoyaohw.github.io/deepseek-v41-flash-book/)（支持 `Cmd/Ctrl+K` 或 `/` 全量小节检索直达、右侧系统层级与上下游导航、章节深链与前进/后退、TOC 实时高亮、证据等级筛选、术语悬浮速查卡、Mermaid 缩放灯箱、6 大交互式 AI Infra 工程实验室、移动端抽屉目录与打印/导出 PDF）
 
 ## 证据分级与版本说明
 
@@ -138,7 +138,6 @@ python3 scripts/compare_trajectory.py scripts/examples/trajectory.json --atol 0.
 
 用 `python3 scripts/training_lab.py` 在 CPU 上模拟缓冲区被提前覆盖和中断后复用历史。加上 `--export binary-6.json` 可以向一个新文件导出四份打分。对其运行 `python3 scripts/compare_trajectory.py binary-6.json --atol 1e-12` 预期通过。小模型使用标准库和双精度标量，仅用来验证原理。
 
-
 ## 工程手册的复算与检查
 
 `python3 scripts/build_site.py` 按照固定版本的变量声明与 [62 条运行时说明](./scripts/environment.py) 生成附录 C 和站点数据。没有外部源码仓时使用 [声明快照](./sources/deepinfer_environ.json)。修改配置注解请保留 Markdown 中的生成标记。未覆盖的变量、重复记录和不一致的来源版本会让构建失败。
@@ -154,3 +153,9 @@ node scripts/check_handbook.cjs
 [复算脚本](./scripts/practice.py) 默认使用 [教学输入](./scripts/examples/practice.json)。也可以从阅读器附录 B 或 D 下载两份文件，在同一目录执行 `python3 practice.py practice.json`。输入按任务分组记录配对结果，按相同设备范围统计固定草稿宽度下的完整步。示例不包含生产流量。
 
 不传路径的检查使用 Python 标准库。传入路径时需要 DeepInfer 和 DeepEP-Ascend 在主清单指定的 Git 对象。超时和缓存清理检查均使用模拟对象，不触碰实际缓存目录。浏览器检查使用 Chrome 和 `playwright-core`，可以追加 HTTP 阅读器地址。学习进度与自评只保存在本地浏览器。发布记录只在页面内暂存，请在刷新前导出。
+
+## 图解与布局回归
+
+阅读器从 Mermaid 注释 `%% arch: 图名` 或代码块标记 `layout:图名` 加载图解。原始流程图、布局明细与可复制文本仍保留在教材里。图解与交互逻辑见 `docs/arch_diagrams.js` 和 `docs/figure_guides.js`。
+
+更新教材后运行 `python3 scripts/build_site.py`。安装 Chrome 和可供 Node 解析的 `playwright-core` 后，运行 `node scripts/check_figures.cjs` 检查全书图解、文字边界、图形切换、侧栏导航与实验页。可在命令末尾指定已启动的阅读器网址。

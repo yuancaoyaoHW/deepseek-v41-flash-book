@@ -598,7 +598,8 @@
             <div class="mermaid-toolbar">
               <span class="arch-head-wrap"><span class="arch-badge">原理蓝图</span><span class="arch-card-title">${escapeHtml(meta.title)}</span><span class="mermaid-hint"></span></span>
               <div class="code-actions">
-                <button class="code-btn" data-toggle-arch-mmd="${mid}">Mermaid 简图</button>
+                ${meta.tabs[0].detail ? '<button class="code-btn" data-open-detail>工程详图</button>' : ""}
+                <button class="code-btn" data-toggle-arch-mmd="${mid}">Mermaid 原图</button>
                 <button class="code-btn" data-open-arch-lb="${mid}">⤢ 全屏查看</button>
               </div>
             </div>
@@ -623,23 +624,28 @@
         const wname = lang.slice(7).trim();
         return `<div class="widget-card" data-widget="${escapeHtml(wname)}"></div>`;
       }
+      const layout = lang.match(/^layout:([a-z0-9-]+)$/)?.[1];
       const isAsciiBox =
-        (!lang || lang === "text" || lang === "txt" || lang === "ascii" || lang === "plaintext") &&
+        (layout || !lang || lang === "text" || lang === "txt" || lang === "ascii" || lang === "plaintext") &&
         (/[┌└│├┼═╔╚║╠]/.test(text) || /\+-{3,}\+/.test(text));
       const lineCount = text.split("\n").length;
       const rawEncoded = encodeURIComponent(text);
       if (isAsciiBox) {
         const { svg, maxCols, lineCount: rowsCount } = renderAsciiBoxSvg(text);
-        return `<div class="code-card ascii-box">
-          <div class="code-toolbar">
-            <span>layout · ${rowsCount} 行 · ${maxCols} 列 · 矢量网格</span>
+        const guide = layout && window.DEEPSEEK_ARCH_DIAGRAMS?.meta(layout);
+        const caption = guide ? guide.title : `布局图 · ${rowsCount} 行 · ${maxCols} 列`;
+        return `<div class="code-card ascii-box chapter-guide">
+          <div class="mermaid-toolbar">
+            <span class="arch-card-title">${escapeHtml(caption)}</span>
             <div class="code-actions">
+              ${guide ? '<button class="code-btn" data-toggle-layout aria-expanded="false">布局明细</button>' : ""}
               <button class="code-btn" data-toggle-ascii-raw="1">原文本</button>
               <button class="code-btn" data-open-ascii-lb="1">⤢ 全屏查看</button>
-              <button class="code-btn" data-copy="${rawEncoded}">复制</button>
+              <button class="code-btn" data-copy="${rawEncoded}">复制原文</button>
             </div>
           </div>
-          <div class="ascii-svg-wrap">${svg}</div>
+          ${guide ? `<div class="arch-svg-host" data-arch-id="${escapeHtml(layout)}"></div>` : ""}
+          <div class="ascii-svg-wrap${guide ? " hidden" : ""}">${svg}</div>
           <div class="code-body ascii-raw-pre hidden"><pre><code class="language-layout">${escapeHtml(text)}</code></pre></div>
         </div>`;
       }
@@ -842,22 +848,41 @@
         btn.textContent = collapsed ? "展开全部" : "收起代码";
       });
     });
-    container.querySelectorAll("[data-toggle-ascii-raw]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const card = btn.closest(".ascii-box");
-        const svgWrap = card?.querySelector(".ascii-svg-wrap");
-        const rawPre = card?.querySelector(".ascii-raw-pre");
-        if (!svgWrap || !rawPre) return;
-        const showRaw = rawPre.classList.contains("hidden");
-        rawPre.classList.toggle("hidden", !showRaw);
-        svgWrap.classList.toggle("hidden", showRaw);
-        btn.textContent = showRaw ? "矢量图" : "原文本";
+    container.querySelectorAll(".ascii-box").forEach(card => {
+      const guide = card.querySelector(".arch-svg-host");
+      const diagram = card.querySelector(".ascii-svg-wrap");
+      const raw = card.querySelector(".ascii-raw-pre");
+      const detailsBtn = card.querySelector("[data-toggle-layout]");
+      const rawBtn = card.querySelector("[data-toggle-ascii-raw]");
+      const fullscreen = card.querySelector("[data-open-ascii-lb]");
+      let details = !guide, source = false;
+      function show() {
+        guide?.classList.toggle("hidden", source || details);
+        diagram.classList.toggle("hidden", source || !details);
+        raw.classList.toggle("hidden", !source);
+        if (detailsBtn) {
+          detailsBtn.textContent = details ? "返回图解" : "布局明细";
+          detailsBtn.setAttribute("aria-expanded", String(details && !source));
+        }
+        rawBtn.textContent = source ? "返回图形" : "原文本";
+        fullscreen.hidden = source;
+      }
+      detailsBtn?.addEventListener("click", () => { details = !details; source = false; show(); });
+      rawBtn.addEventListener("click", () => { source = !source; show(); });
+      fullscreen.addEventListener("click", () => {
+        const svg = (details ? diagram : guide).querySelector("svg");
+        if (svg) openLightbox(svg.outerHTML, card.querySelector(".arch-card-title").textContent);
       });
     });
-    container.querySelectorAll("[data-open-ascii-lb]").forEach((btn) => {
+
+    container.querySelectorAll("[data-open-detail]").forEach(btn => {
       btn.addEventListener("click", () => {
-        const svg = btn.closest(".ascii-box")?.querySelector(".ascii-svg");
-        if (svg) openLightbox(svg.outerHTML, `${chapter.label} · 字节/架构布局图`);
+        const host = btn.closest(".mermaid-card").querySelector("[data-arch-id]");
+        const id = host.dataset.archId;
+        const active = host.querySelector(".arch-tab.active")?.dataset.archTab;
+        const def = window.DEEPSEEK_ARCH_DIAGRAMS.meta(id);
+        const tab = def.tabs.find(t => t.id === active) || def.tabs[0];
+        openLightbox(tab.detail(id + "-detail"), def.title + " · " + tab.label);
       });
     });
 
@@ -895,7 +920,7 @@
           const showMmd = mmdEl.classList.contains("hidden");
           mmdEl.classList.toggle("hidden", !showMmd);
           archHost.classList.toggle("hidden", showMmd);
-          btn.textContent = showMmd ? "精绘蓝图" : "Mermaid 简图";
+          btn.textContent = showMmd ? "返回图解" : "Mermaid 原图";
           if (showMmd) {
             const item = mmdById.get(mid);
             if (item && mmdEl.dataset.rendered !== "1") {
@@ -916,7 +941,7 @@
             const svg = archHost.querySelector("svg.arch-svg");
             if (svg) openLightbox(svg.outerHTML, title);
           } else if (mmdEl && mmdEl.dataset.svg) {
-            openLightbox(mmdEl.dataset.svg, `${title}（Mermaid 简图）`);
+            openLightbox(mmdEl.dataset.svg, `${title}（Mermaid 原图）`);
           }
         });
       });
@@ -1061,7 +1086,7 @@
     const host = $("#system-minimap");
     const toggleBtn = $("#btn-minimap-toggle");
     if (!box || !host) return;
-    if (toggleBtn) toggleBtn.textContent = minimapCollapsed ? "▸" : "▾";
+    toggleBtn?.setAttribute("aria-expanded", String(!minimapCollapsed));
     host.classList.toggle("hidden", minimapCollapsed);
     const meta = ch.systemMeta || {};
     const layers = DATA.systemLayers || [];
@@ -1069,19 +1094,31 @@
       const c = chapterMap.get(cid);
       return c ? c.label.split(" ")[0] : cid.split("_")[0];
     };
-    const up = (meta.upstream || []).map((cid) => `<button type="button" class="mm-chip" data-mm-go="${escapeHtml(cid)}" title="${escapeHtml(chapterMap.get(cid)?.label || cid)}">↑ ${escapeHtml(shortId(cid))}</button>`).join("");
-    const down = (meta.downstream || []).map((cid) => `<button type="button" class="mm-chip" data-mm-go="${escapeHtml(cid)}" title="${escapeHtml(chapterMap.get(cid)?.label || cid)}">↓ ${escapeHtml(shortId(cid))}</button>`).join("");
-    const chains = (meta.causalChains || []).map((id) => `<button type="button" class="mm-chip chain" data-mm-chain="${escapeHtml(id)}" title="在因果沙盘中查看 ${escapeHtml(id)}">${escapeHtml(id)}</button>`).join("");
-    const traceSteps = meta.traceSteps || [];
+    const references = (name, links) => links
+      ? `<div class="mm-ref"><span>${name}</span><div class="mm-chip-row">${links}</div></div>`
+      : "";
+    const chapters = ids => (ids || []).map(cid => {
+      const label = escapeHtml(chapterMap.get(cid)?.label || cid);
+      return `<button type="button" class="mm-chip" data-mm-go="${escapeHtml(cid)}" aria-label="${label}" title="${label}">${escapeHtml(shortId(cid))}</button>`;
+    }).join("");
+    const chains = (meta.causalChains || []).map(id =>
+      `<button type="button" class="mm-chip" data-mm-chain="${escapeHtml(id)}" title="在 Lab 6 查看 ${escapeHtml(id)}">${escapeHtml(id)}</button>`
+    ).join("");
+    const trace = (meta.traceSteps || []).map(step =>
+      `<button type="button" class="mm-chip" data-mm-trace="${escapeHtml(step)}" aria-label="在 Lab 5 追踪 ${escapeHtml(step)}">${escapeHtml(step)}</button>`
+    ).join("");
     host.innerHTML = `
       <div class="mm-layers">
-        ${layers.map((l) => `<div class="mm-layer${l.id === meta.layerId ? " active" : ""}" title="${escapeHtml(l.title)}"><span class="mm-layer-name"><span class="mm-dot" style="background:${escapeHtml(l.color)}"></span>${escapeHtml(l.short)}</span><span>${l.id === meta.layerId ? "●" : ""}</span></div>`).join("")}
+        ${layers.map(layer => {
+          const current = layer.id === meta.layerId;
+          const name = layer.short.slice(layer.id.length).trim().replace("/", "与");
+          return `<div class="mm-layer${current ? " active" : ""}" ${current ? 'aria-current="location"' : ""} title="${escapeHtml(layer.title)}"><span class="mm-level">${escapeHtml(layer.id)}</span>${escapeHtml(name)}</div>`;
+        }).join("")}
       </div>
-      ${(up || down) ? `<div class="mm-sub-label">上下游穿梭</div><div class="mm-chip-row">${up}${down}</div>` : ""}
-      ${chains ? `<div class="mm-sub-label">关联因果链</div><div class="mm-chip-row">${chains}</div>` : ""}
-      ${traceSteps.length ? `<div class="mm-sub-label">Lab 5 · 追踪步骤</div><div class="mm-chip-row">${traceSteps.map(step =>
-        `<button type="button" class="mm-chip" data-mm-trace="${escapeHtml(step)}" aria-label="在 Lab 5 追踪 ${escapeHtml(step)}">${escapeHtml(step)}</button>`
-      ).join("")}</div>` : ""}
+      ${references("上游", chapters(meta.upstream))}
+      ${references("下游", chapters(meta.downstream))}
+      ${references("因果链", chains)}
+      ${references("Lab 5", trace)}
     `;
     host.querySelectorAll("[data-mm-go]").forEach((btn) => btn.addEventListener("click", () => navigateToChapter(btn.dataset.mmGo)));
     host.querySelectorAll("[data-mm-chain]").forEach((btn) => btn.addEventListener("click", () => {
@@ -1573,7 +1610,8 @@
       </div>
       <div class="lab-grid-4" id="kv-kpis" style="margin-bottom:16px"></div>
       <div class="lab-card">
-        <h3 style="margin-top:0">跨代 Global KV Cache 对比（当前 Context × Batch）</h3>
+        <h3 style="margin-top:0">各代模型的全局 KV 占用</h3>
+        <p class="w-muted">按当前上下文长度和批量计算。条长使用对数刻度，右侧为实际容量。</p>
         <div id="kv-bars"></div>
       </div>
     `;
@@ -1615,18 +1653,18 @@
       `;
 
       const gens = [
-        { name: "DeepSeek-V1 (389 KB)", b: 389120, color: "#f85149" },
-        { name: "DeepSeek-V3 (70.3 KB)", b: 70272, color: "#d29922" },
-        { name: "DeepSeek-V3.2 (~47.2 KB)", b: 47200, color: "#bc8cff" },
-        { name: "V4-Pro (~4.86 KB)", b: 4862, color: "#58a6ff" },
-        { name: "V4-Flash (~3.40 KB)", b: 3395, color: "#38bdf8" },
-        { name: "V4.1-Flash (890 B)", b: 890, color: "#3fb950" },
+        { name: "DeepSeek-V1 (389 KB)", b: 389120 },
+        { name: "DeepSeek-V3 (70.3 KB)", b: 70272 },
+        { name: "DeepSeek-V3.2 (~47.2 KB)", b: 47200 },
+        { name: "V4-Pro (~4.86 KB)", b: 4862 },
+        { name: "V4-Flash (~3.40 KB)", b: 3395 },
+        { name: "V4.1-Flash (890 B)", b: 890 },
       ];
       const maxVal = (ctx * bs * gens[0].b) / 1024 ** 3;
       $("#kv-bars").innerHTML = gens.map((g) => {
         const gib = (ctx * bs * g.b) / 1024 ** 3;
         const pct = Math.max(0.8, (Math.log10(Math.max(1, gib * 100)) / Math.log10(Math.max(10, maxVal * 100))) * 100);
-        return `<div class="bar-row"><div class="bar-label">${g.name}</div><div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%;background:${g.color}"></div></div><div class="bar-val">${gib >= 1024 ? (gib/1024).toFixed(2) + " TiB" : gib.toFixed(2) + " GiB"}</div></div>`;
+        return `<div class="bar-row"><div class="bar-label">${g.name}</div><div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%"></div></div><div class="bar-val">${gib >= 1024 ? (gib/1024).toFixed(2) + " TiB" : gib.toFixed(2) + " GiB"}</div></div>`;
       }).join("");
     }
     $("#kv-ctx").addEventListener("input", update);
@@ -2119,6 +2157,7 @@
         if (activeEv.has(k)) activeEv.delete(k);
         else activeEv.add(k);
         c.classList.toggle("active", activeEv.has(k));
+        c.setAttribute("aria-pressed", String(activeEv.has(k)));
         applyEvidenceFilter();
       });
     });
