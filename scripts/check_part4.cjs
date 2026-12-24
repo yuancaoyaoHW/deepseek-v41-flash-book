@@ -129,7 +129,7 @@ async function verify(browser, width, theme) {
       await finder.locator("input").fill("benchmark.py");
       await finder.locator("button").first().click();
       assert.match(await page.locator("tr:focus").innerText(),/benchmark\.py/);
-      const links=page.locator('article a[href^="#ch:17_"]');
+      const links=page.locator('article a[href^="#ch:17_"][href*="@"]');
       assert.equal(await links.count(),9);
       for (let i=0;i<9;i++) {
         const a=links.nth(i), dst=(await a.getAttribute("href")).split("@")[1];

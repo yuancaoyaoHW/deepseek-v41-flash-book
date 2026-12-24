@@ -199,10 +199,10 @@ async function verify(browser, width, theme) {
     assert.doesNotMatch(await page.innerText("#markdown-body"),/未知交互微模型|组件渲染异常|@@(?:CODE|MATH)|\]\(https?:|@jump:|\*\*/);
     const issues = await page.evaluate(() => {
       const problems = [];
-      const docs = new Set(window.DEEPSEEK_BOOK_DATA.chapters.map(c=>c.filename));
+      const chapters = new Set(window.DEEPSEEK_BOOK_DATA.chapters.map(c=>"#ch:"+encodeURIComponent(c.id)));
       for (const a of document.querySelectorAll("article a[href]")) {
         const href = a.getAttribute("href");
-        if (href.startsWith("./") && docs.has(decodeURIComponent(href.slice(2)))) continue;
+        if (chapters.has(href)) continue;
         if (!/^(https:\/\/|#lab:tracer@S\d+$)/.test(href)) problems.push(href);
       }
       for (const el of document.querySelectorAll(".topbar,article,.widget-card,.w-body,.table-scroll,#main-pane")) {

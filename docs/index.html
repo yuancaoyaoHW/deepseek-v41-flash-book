@@ -11,30 +11,34 @@
   <title>DeepSeek-V4.1-Flash · AI Infra 全栈源码导读在线电子书</title>
   <link rel="stylesheet" href="./vendor/katex/katex.min.css" />
   <link id="hljs-theme" rel="stylesheet" href="./vendor/hljs/styles/github-dark.min.css" />
+  <script src="./reader-theme.js"></script>
   <link rel="stylesheet" href="./app.css" />
   <link rel="stylesheet" href="./layer-lab.css" />
   <link rel="stylesheet" href="./handbook.css" />
   <link rel="stylesheet" href="./labs.css" />
   <link rel="stylesheet" href="./part1.css" />
+  <link rel="stylesheet" href="./reader.css" />
+  <link rel="stylesheet" href="./reader-tables.css" />
+  <link rel="stylesheet" href="./reader-theme.css" />
 </head>
-<body>
+<body data-view="chapter">
   <!-- Top Bar -->
   <header class="topbar">
     <div class="topbar-left">
-      <button id="btn-sidebar-toggle" class="icon-btn" title="折叠/展开目录 ( [ )">☰</button>
-      <div class="brand" id="brand-home" title="回到总览">
+      <button id="btn-sidebar-toggle" class="icon-btn" aria-controls="sidebar" aria-label="全书目录" title="全书目录 ( [ )"><svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"><path d="M4 5h16M4 12h16M4 19h16"/></svg></button>
+      <a class="brand" id="brand-home" href="#ch:00_总览与技术地图" aria-label="全书总览" title="回到总览">
         <span class="brand-badge">DS-V4.1</span>
         <span class="brand-title">DeepSeek-V4.1-Flash <span class="brand-sub">AI Infra 源码导读</span></span>
-      </div>
+      </a>
     </div>
     <div class="topbar-center">
-      <button id="btn-search-open" class="search-trigger" title="全栈搜索 (Cmd/Ctrl + K 或 /)">
-        <span class="search-placeholder"><span class="search-ico-sm">⌕ </span><span class="search-text-long">搜索章节、源码、PTX、DEEPINFER_*、术语…</span><span class="search-text-short">搜索…</span></span>
+      <button id="btn-search-open" aria-label="搜索全书" class="search-trigger" title="全栈搜索 (Cmd/Ctrl + K 或 /)">
+        <span class="search-placeholder"><svg class="reader-search-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></svg><span class="search-text-long">搜索章节、源码、PTX、DEEPINFER_*、术语…</span><span class="search-text-short">搜索</span></span>
         <kbd>⌘K</kbd>
       </button>
     </div>
     <div class="topbar-right">
-      <div class="progress-pill" id="reading-progress" title="已读章节进度">0 / 38</div>
+      <button type="button" class="progress-pill" id="reading-progress" title="阅读记录与续读设置" aria-haspopup="dialog" aria-controls="reading-history">0 / 38</button>
       <a class="icon-btn gh-link" href="https://github.com/yuancaoyaoHW/deepseek-v41-flash-book" target="_blank" rel="noopener noreferrer" title="GitHub 仓库" aria-label="GitHub 仓库">
         <svg viewBox="0 0 16 16" width="17" height="17" fill="currentColor" aria-hidden="true">
           <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
@@ -45,13 +49,29 @@
     <div id="scroll-progress" class="scroll-progress" aria-hidden="true"></div>
   </header>
 
+  <nav class="section-strip" aria-label="章节切换">
+    <a id="prev-shortcut" aria-label="上一章" class="strip-arrow reader-prev"></a>
+    <button id="btn-toc-toggle" aria-expanded="false" aria-controls="right-rail" aria-label="打开本章目录">
+      <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2"><path d="M4 5h.5M4 12h.5M4 19h.5M9 5h11M9 12h11M9 19h11"/></svg>
+      <b>本章</b><span id="active-section"></span><span class="section-pct"></span>
+    </button>
+    <a id="next-shortcut" aria-label="下一章" class="strip-arrow reader-next"></a>
+  </nav>
   <div id="sidebar-backdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
 
   <!-- Main 3-column Workspace -->
   <div class="workspace" id="workspace">
     <!-- Left Sidebar -->
-    <aside class="sidebar" id="sidebar">
-      <div class="sidebar-section">
+    <aside class="sidebar" id="sidebar" aria-label="全书目录">
+      <div class="nav-selector">
+        <button id="show-chapters" aria-pressed="true" aria-controls="nav-tree" type="button">目录 <span>38</span></button>
+        <button id="show-labs" aria-pressed="false" aria-controls="lab-list" type="button">实验室 <span>8</span></button>
+        <button class="drawer-close" aria-label="关闭全书目录">×</button>
+      </div>
+      <div class="sidebar-scroller">
+      <button type="button" class="resume-shortcut" id="resume-last" hidden></button>
+      <nav id="nav-tree" class="nav-tree" aria-label="全书章节"></nav>
+      <div class="sidebar-section" id="lab-list" hidden>
         <div class="sidebar-section-title">交互式工程实验室 · 8</div>
         <button class="nav-lab-btn" data-lab="layers"><span class="lab-ico">01</span><span>层间数据流</span></button>
         <button class="nav-lab-btn" data-lab="kvcalc"><span class="lab-ico">02</span><span>容量与并发预算</span></button>
@@ -62,12 +82,15 @@
         <button class="nav-lab-btn" data-lab="pipeline"><span class="lab-ico">07</span><span>分布式训练流水线</span></button>
         <button class="nav-lab-btn" data-lab="parity"><span class="lab-ico">08</span><span>训推一致性诊断</span></button>
       </div>
-      <div class="sidebar-divider"></div>
-      <div id="nav-tree" class="nav-tree"></div>
+      </div>
+      <div class="reader-sidebar-footer">
+        <button type="button" id="show-history" aria-haspopup="dialog">阅读记录与续读设置<span aria-hidden="true">›</span></button>
+        <div id="reader-theme-options"></div>
+      </div>
     </aside>
 
     <!-- Center Reading / Lab Area -->
-    <main class="main-pane" id="main-pane">
+    <main class="main-pane" id="main-pane" tabindex="-1" aria-label="阅读区">
       <div id="chapter-view" class="content-wrap">
         <div id="chapter-meta" class="chapter-meta"></div>
         <article id="markdown-body" class="markdown-body"></article>
@@ -77,7 +100,12 @@
     </main>
 
     <!-- Right TOC & Evidence Panel -->
-    <aside class="right-rail" id="right-rail">
+    <aside class="right-rail" id="right-rail" aria-label="本章目录与工具">
+      <div class="rail-box toc-box">
+        <div class="rail-title toc-caption">本章目录<span class="section-pct"></span><button type="button" class="drawer-close" aria-label="关闭本章目录">×</button></div>
+        <nav id="toc-list" class="toc-list" aria-label="本章小节"></nav>
+      </div>
+      <div class="rail-tools">
       <div class="rail-box minimap-box" id="system-minimap-box">
         <button type="button" class="rail-title rail-mini-btn" id="btn-minimap-toggle" aria-controls="system-minimap" aria-expanded="true">系统层级</button>
         <div id="system-minimap" class="system-minimap"></div>
@@ -93,13 +121,24 @@
           </label>
         </div>
       </div>
-      <div class="rail-box toc-box">
-        <div class="rail-title">本章目录</div>
-        <div id="toc-list" class="toc-list"></div>
       </div>
     </aside>
   </div>
 
+  <dialog id="reading-history" aria-labelledby="history-title">
+    <div class="history-head"><h2 id="history-title">阅读记录</h2><button class="icon-btn" type="button" id="close-history" aria-label="关闭阅读记录">×</button></div>
+    <div id="history-status"></div>
+    <div id="history-list"></div>
+    <div class="history-options">
+      <label><input type="checkbox" id="auto-continue"> 打开书首页时自动续读</label>
+      <button type="button" id="clear-history">清除断点</button>
+      <p id="history-note"></p>
+      <div id="confirm-clear" hidden>清除本书所有续读位置？已读标记、练习进度和实验记录会保留。
+        <button type="button" id="cancel-clear">取消</button>
+        <button type="button" id="erase-history">确认清除</button>
+      </div>
+    </div>
+  </dialog>
   <!-- Cmd+K Search Modal -->
   <div id="search-modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-backdrop" id="search-backdrop"></div>
@@ -175,6 +214,8 @@
   <script src="./lab-tracer.js"></script>
   <script src="./lab-pipeline.js"></script>
   <script src="./lab-parity.js"></script>
+  <script src="./reader-tables.js"></script>
+  <script src="./reader.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

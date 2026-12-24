@@ -1224,6 +1224,7 @@ def main() -> int:
     if SITE_DIR.exists():
         (SITE_DIR / "data").mkdir(parents=True, exist_ok=True)
         for rel in ("index.html", "app.css", "app.js", "arch_diagrams.js", "figure_guides.js", "performance.js", "training.js", "handbook.js", "handbook.css", "widgets.js", "layer-lab.css", "layer-lab.js", "labs.css",
+                    "reader.css", "reader.js", "reader-tables.css", "reader-tables.js", "reader-theme.css", "reader-theme.js",
                     "part1.css", "part1.js", "part1-mhc.js", "part1-dspark.js", "part1-ced.js",
                     "lab-model.js", "labs.js", "lab-budget.js", "lab-benchmark.js", "lab-ptx.js", "lab-tracer.js", "lab-pipeline.js", "lab-parity.js"):
             src = DOCS_DIR / rel

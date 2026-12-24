@@ -10,7 +10,6 @@
 
   const REPO_URL = "https://github.com/yuancaoyaoHW/deepseek-v41-flash-book";
   const BASE_TITLE = "DeepSeek-V4.1-Flash · 在线电子书";
-  const STORAGE_THEME = "dsv41_theme";
   const STORAGE_READ = "dsv41_read_chapters";
   const STORAGE_MINIMAP = "dsv41_minimap_collapsed";
   const LAB_TITLES=Object.fromEntries(window.Labs.keys.map((id,i)=>[id,`Lab ${i+1} · ${window.Labs.titles[id]}`]));
@@ -24,20 +23,47 @@
     });
   });
 
-  let readSet = new Set(JSON.parse(localStorage.getItem(STORAGE_READ) || "[]"));
+  const loadPref=(key,fallback)=>{try{return localStorage.getItem(key) ?? fallback;}catch{return fallback;}};
+  function setPref(key,value){
+    try{localStorage.setItem(key,value);}catch{showToast("浏览器限制存储，本次设置仅在本页有效");}
+  }
+  let readSet = new Set();
+  try {
+    const saved = JSON.parse(loadPref(STORAGE_READ,"[]"));
+    if(Array.isArray(saved))readSet = new Set(saved.filter(cid=>chapterMap.has(cid)));
+  } catch {}
+
   let activeView = { type: "chapter", id: DATA.chapters[0]?.id };
   const activeEv = new Set(Object.keys(DATA.evidenceRules));
   let dimUnmatchedEv = false;
-  let minimapCollapsed = localStorage.getItem(STORAGE_MINIMAP) === "1";
+  let minimapCollapsed = loadPref(STORAGE_MINIMAP,"0") === "1";
   let sectionIndexCache = null;
   let disposeLab = null;
+  let disposeTables;
   let focusedChainId = null;
   let lbState = { scale: 1, tx: 0, ty: 0, w: 0, h: 0, svgText: "" };
   let renderSeq = 0;
   let toastTimer = null;
   let scrollRafPending = false;
+  let reading, chromeUI;
+  let renderedChapter=null;
+  let tocHeadings=[];
+  const chapterLink=(cid,section)=>"#ch:"+encodeURIComponent(cid)+(section?"@"+section:"");
+  function decode(value){
+    try{return decodeURIComponent(value);}catch{return value;}
+  }
+  function copyChapter(cid,section=null) {
+    const url=new URL(location.href);
+    url.hash=chapterLink(cid,section);
+    const manual=()=>window.prompt("复制阅读链接",url.href);
+    if(navigator.clipboard?.writeText){
+      navigator.clipboard.writeText(url.href).then(()=>showToast(section?"已复制本节链接":"已复制章首链接"),manual);
+    }else manual();
+  }
 
   function leaveCurrentView() {
+    disposeTables?.();
+    disposeTables=null;
     disposeLab?.();
     disposeLab = null;
     hideGlossaryPopover();
@@ -55,31 +81,10 @@
     toastTimer = setTimeout(() => el.classList.add("hidden"), 1800);
   }
 
-  function isMobileViewport() {
-    return window.innerWidth <= 820;
-  }
-
-  function closeMobileSidebar() {
-    $("#workspace")?.classList.remove("sidebar-open");
-    $("#sidebar-backdrop")?.classList.add("hidden");
-  }
-
-  function toggleSidebar() {
-    const ws = $("#workspace");
-    if (!ws) return;
-    if (isMobileViewport()) {
-      const opening = ws.classList.toggle("sidebar-open");
-      $("#sidebar-backdrop")?.classList.toggle("hidden", !opening);
-    } else {
-      ws.classList.toggle("sidebar-collapsed");
-      setTimeout(refitAllMermaid, 250);
-    }
-  }
-
   function setChapterRead(cid, isRead) {
     if (isRead) readSet.add(cid);
     else readSet.delete(cid);
-    localStorage.setItem(STORAGE_READ, JSON.stringify(Array.from(readSet)));
+    setPref(STORAGE_READ, JSON.stringify(Array.from(readSet)));
     updateProgress();
     const chk = document.querySelector(`.nav-ch-item[data-cid="${CSS.escape ? CSS.escape(cid) : cid}"] .read-chk`);
     if (chk) chk.checked = isRead;
@@ -101,30 +106,14 @@
     if (backBtn) backBtn.classList.toggle("hidden", pane.scrollTop <= 400);
 
     if (activeView.type !== "chapter") return;
-    const headings = Array.from(document.querySelectorAll("#markdown-body h2, #markdown-body h3"));
-    if (!headings.length) return;
-    const paneTop = pane.getBoundingClientRect().top;
-    let activeId = headings[0].id;
-    for (const h of headings) {
-      if (h.getBoundingClientRect().top - paneTop <= 120) {
-        activeId = h.id;
-      } else {
-        break;
-      }
-    }
-    $$("#toc-list .toc-link").forEach((link) => {
-      link.classList.toggle("active", link.dataset.target === activeId);
-    });
+    const top=pane.getBoundingClientRect().top+70;
+    const last=tocHeadings.findLast(h=>h.getBoundingClientRect().top<=top&&h.offsetHeight);
+    const activeId=pct>99.95?tocHeadings.at(-1)?.id:last?.id;
+    chromeUI.highlight(activeId||"",Math.round(pct)+"%");
   }
 
   // ---------- Theme ----------
   function applyTheme(theme) {
-    document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem(STORAGE_THEME, theme);
-    const hljsLink = $("#hljs-theme");
-    if (hljsLink) {
-      hljsLink.href = theme === "light" ? "./vendor/hljs/styles/github.min.css" : "./vendor/hljs/styles/github-dark.min.css";
-    }
     if (window.mermaid) {
       mermaid.initialize({
         startOnLoad: false,
@@ -699,19 +688,24 @@
 
     // Assign heading IDs, hover anchor buttons & collect TOC
     const tocList = $("#toc-list");
-    tocList.innerHTML = "";
+    tocList.innerHTML = `<a href="${chapterLink(chapter.id)}" class="toc-link toc-start" data-target="">章首</a>`;
+    tocHeadings=[];
     const headings = Array.from(container.querySelectorAll("h2, h3, h4"));
     headings.forEach((h, idx) => {
       const id = headingId(chapter.id, idx);
       h.id = id;
       const lvl = Number(h.tagName.slice(1));
-      const cleanText = h.textContent.trim();
+      const label=h.cloneNode(true);
+      label.querySelectorAll(".katex").forEach(el=>el.replaceWith(el.querySelector("annotation")?.textContent||el.textContent));
+      const cleanText=label.textContent.replace(/(?:\s*\[[ABCDU]\])+$/,"").trim();
+      h.dataset.sectionTitle=cleanText;
       if (lvl <= 3) {
-        const a = document.createElement("div");
+        tocHeadings.push(h);
+        const a = document.createElement("a");
+        a.href=chapterLink(chapter.id,id);
         a.className = `toc-link lvl-${lvl}`;
         a.textContent = cleanText;
         a.dataset.target = id;
-        a.addEventListener("click", () => h.scrollIntoView({ behavior: "smooth", block: "start" }));
         tocList.appendChild(a);
 
         const anchor = document.createElement("button");
@@ -719,20 +713,8 @@
         anchor.className = "heading-anchor";
         anchor.title = "复制本节链接";
         anchor.textContent = "#";
-        anchor.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const newHash = `ch:${encodeURIComponent(chapter.id)}@${id}`;
-          location.hash = newHash;
-          const shareUrl = `${location.origin}${location.pathname}#${newHash}`;
-          if (navigator.clipboard?.writeText) {
-            navigator.clipboard.writeText(shareUrl).then(
-              () => showToast("已复制本节链接 ✓"),
-              () => showToast("已定位至本节锚点")
-            );
-          } else {
-            showToast("已定位至本节锚点");
-          }
-        });
+        anchor.setAttribute("aria-label","复制小节链接 · "+cleanText);
+        anchor.onclick=()=>copyChapter(chapter.id,id);
         h.appendChild(anchor);
       }
     });
@@ -751,13 +733,9 @@
         a.rel = "noopener noreferrer";
       } else if (href.endsWith(".md") || href.includes(".md#")) {
         const filePart = href.split("#")[0].replace(/^\.\//, "").replace(/^textbook\//, "");
-        const targetId = filenameToId.get(decodeURIComponent(filePart)) || filenameToId.get(filePart);
-        if (targetId) {
-          a.addEventListener("click", (e) => {
-            e.preventDefault();
-            navigateToChapter(targetId);
-          });
-        }
+        const targetId = filenameToId.get(decode(filePart));
+        // A real fragment also works with middle-click, context menus and copied links.
+        if(targetId)a.setAttribute("href",chapterLink(targetId,href.split("#")[1]));
       }
     });
 
@@ -807,6 +785,7 @@
     // Mount precision SVG architecture blueprints & offline interactive widgets
     window.DEEPSEEK_ARCH_DIAGRAMS?.mountAll(container);
     window.DEEPSEEK_WIDGETS?.mountAll(container);
+    disposeTables = window.ReaderTables?.mount(container, chapter);
 
     // Wire code copy & fold buttons
     container.querySelectorAll("[data-copy]").forEach((btn) => {
@@ -1004,13 +983,17 @@
     DATA.parts.forEach((part) => {
       const wrap = document.createElement("div");
       wrap.className = "nav-part";
-      const header = document.createElement("div");
+      const header = document.createElement("button");
+      header.type="button";
       header.className = "nav-part-title";
+      header.setAttribute("aria-expanded","true");
+      header.setAttribute("aria-controls","list-"+part.id);
       header.innerHTML = `<span>${escapeHtml(part.title)}</span><span>▾</span>`;
       const list = document.createElement("div");
       list.className = "nav-ch-list";
+      list.id="list-"+part.id;
       header.addEventListener("click", () => {
-        list.classList.toggle("hidden");
+        header.setAttribute("aria-expanded",String(!list.classList.toggle("hidden")));
       });
       part.chapters.forEach((cid) => {
         const ch = chapterMap.get(cid);
@@ -1023,19 +1006,20 @@
         chk.className = "read-chk";
         chk.checked = readSet.has(cid);
         chk.title = "标记已读";
+        chk.setAttribute("aria-label","标记已读 · "+ch.label);
         chk.addEventListener("click", (e) => {
           e.stopPropagation();
           setChapterRead(cid, chk.checked);
         });
-        const lbl = document.createElement("span");
-        lbl.className = "ch-lbl";
-        lbl.textContent = ch.label;
-        lbl.title = ch.title;
-        const ln = document.createElement("span");
-        ln.className = "ch-lines";
-        ln.textContent = `${ch.lines}L`;
-        item.append(chk, lbl, ln);
-        item.addEventListener("click", () => navigateToChapter(cid));
+        const link=document.createElement("a");
+        link.href=chapterLink(cid);
+        link.title=ch.label;
+        link.className="ch-lbl";
+        link.dataset.continue=cid;
+        const [number,...title]=ch.label.split(" ");
+        link.innerHTML=`<b>${escapeHtml(number)}</b><span>${escapeHtml(title.join(" "))}</span><small class="ch-position"></small>`;
+        item.append(link,chk);
+        item.addEventListener("click",e=>{if(e.target===item)link.click();});
         list.appendChild(item);
       });
       wrap.append(header, list);
@@ -1045,16 +1029,22 @@
   }
 
   function updateProgress() {
-    $("#reading-progress").textContent = `${readSet.size} / ${DATA.chapters.length}`;
+    const btn=$("#reading-progress");
+    btn.textContent=`${readSet.size} / ${DATA.chapters.length}`;
+    btn.setAttribute("aria-label",`阅读记录，已读 ${readSet.size} 章，共 ${DATA.chapters.length} 章`);
   }
 
   function updateActiveNav() {
     $$(".nav-ch-item").forEach((el) => {
-      el.classList.toggle("active", activeView.type === "chapter" && el.dataset.cid === activeView.id);
+      const on=activeView.type==="chapter"&&el.dataset.cid===activeView.id;
+      el.classList.toggle("active",on);
+      if(on)el.querySelector("a").setAttribute("aria-current","page");
+      else el.querySelector("a").removeAttribute("aria-current");
     });
     $$(".nav-lab-btn").forEach((el) => {
       el.classList.toggle("active", activeView.type === "lab" && el.dataset.lab === activeView.id);
     });
+    chromeUI.current();
   }
 
   // ---------- Right-Rail System Minimap ----------
@@ -1076,7 +1066,7 @@
       : "";
     const chapters = ids => (ids || []).map(cid => {
       const label = escapeHtml(chapterMap.get(cid)?.label || cid);
-      return `<button type="button" class="mm-chip" data-mm-go="${escapeHtml(cid)}" aria-label="${label}" title="${label}">${escapeHtml(shortId(cid))}</button>`;
+      return `<a class="mm-chip" href="${chapterLink(cid)}" data-mm-go="${escapeHtml(cid)}" aria-label="${label}" title="${label}">${escapeHtml(shortId(cid))}</a>`;
     }).join("");
     const chains = (meta.causalChains || []).map(id =>
       `<button type="button" class="mm-chip" data-mm-chain="${escapeHtml(id)}" title="在 Lab 6 查看 ${escapeHtml(id)}">${escapeHtml(id)}</button>`
@@ -1097,7 +1087,6 @@
       ${references("因果链", chains)}
       ${references("Lab 5", trace)}
     `;
-    host.querySelectorAll("[data-mm-go]").forEach((btn) => btn.addEventListener("click", () => navigateToChapter(btn.dataset.mmGo)));
     host.querySelectorAll("[data-mm-chain]").forEach((btn) => btn.addEventListener("click", () => {
       focusedChainId = btn.dataset.mmChain;
       openLab("whatif");
@@ -1167,81 +1156,86 @@
     });
   }
 
-  async function navigateToChapter(cid, pushHash = true, sectionId = null) {
-    const ch = chapterMap.get(cid);
-    if (!ch) return;
-    leaveCurrentView();
-    activeView = { type: "chapter", id: cid };
-    document.title = `${ch.label} · ${BASE_TITLE}`;
-    closeMobileSidebar();
-    if (pushHash) {
-      const nextHash = `ch:${encodeURIComponent(cid)}${sectionId ? `@${sectionId}` : ""}`;
-      if (location.hash.slice(1) !== nextHash) {
-        if (history.pushState) history.pushState(null, "", `#${nextHash}`);
-        else location.hash = nextHash;
+  function finishNavigation(ch,sectionId,point,remount,pushHash) {
+    const article=$("#markdown-body");
+    const target=sectionId?document.getElementById(sectionId):null;
+    const found=target&&article.contains(target)?target:null;
+    if(sectionId&&!found)showToast("原小节已变更，已打开章首");
+    for(const flash of article.querySelectorAll(".sec-flash"))flash.classList.remove("sec-flash");
+    if(found){
+      found.classList.add("sec-flash");
+      // Keep the handbook case selector synchronized on same-chapter jumps.
+      const match=found.textContent.match(/^(?:\d+\. )?(D|Q)(\d+)\./)||
+                  found.textContent.match(/^\d+\. (D)(\d+) /);
+      if(match&&/^附录[DE]_/.test(ch.id)){
+        const select=article.querySelector(match[1]==="D"?'[data-ops="symptom"]':'[data-ops="question"]');
+        if(select){select.selectedIndex=Number(match[2])-1;select.dispatchEvent(new Event("change"));}
       }
+    }
+    reading.arrive(ch.id,point,found,remount,pushHash);
+    updateScrollState();
+    if(!document.activeElement?.closest(".modal:not(.hidden),dialog[open]")){
+      const focus=found||$("#main-pane");
+      if(!focus.hasAttribute("tabindex"))focus.tabIndex=-1;
+      focus.focus({preventScroll:true});
+    }
+  }
+
+  async function navigateToChapter(cid,pushHash=true,sectionId=null,{point=null}={}) {
+    const ch=chapterMap.get(cid);
+    if(!ch)return;
+    reading.departed();
+    const remount=renderedChapter!==cid;
+    if(remount)leaveCurrentView();
+    activeView={type:"chapter",id:cid};
+    document.title=`${ch.label} · ${BASE_TITLE}`;
+    if(pushHash){
+      const hash=chapterLink(cid,sectionId);
+      if(location.hash!==hash)history.pushState(null,"",hash);
+      else history.replaceState(null,"",hash);
     }
     updateActiveNav();
     $("#lab-view").classList.add("hidden");
     $("#chapter-view").classList.remove("hidden");
-    $("#right-rail").style.visibility = "visible";
-    renderSystemMinimap(ch);
-
-    // Meta bar
-    const isRead = readSet.has(cid);
-    const ghChapterUrl = `${REPO_URL}/blob/main/textbook/${encodeURIComponent(ch.filename)}`;
-    $("#chapter-meta").innerHTML = `
-      <span class="meta-part">${escapeHtml(ch.partTitle)}</span>
-      <span class="meta-pill">${ch.lines} 行 · ${ch.kb} KB</span>
-      <span class="meta-pill">Mermaid: ${ch.mermaidCount}</span>
-      <span class="meta-pill">永久链接: ${ch.linkCount}</span>
-      <span class="meta-pill" id="chapter-evidence" title="正文和表格的可筛选标记，含同处的多个来源"></span>
-      <span class="meta-actions">
-        <a class="meta-gh-link" href="${escapeHtml(ghChapterUrl)}" target="_blank" rel="noopener noreferrer">在 GitHub 查看本章节 ↗</a>
-        <button type="button" id="btn-mark-read" class="mark-read-btn${isRead ? " is-read" : ""}">${isRead ? "已读 ✓" : "标记本章已读"}</button>
-      </span>
-    `;
-    $("#btn-mark-read")?.addEventListener("click", () => {
-      setChapterRead(cid, !readSet.has(cid));
-    });
-
-    renderSeq++;
-    const { html, mermaidSources } = protectMathAndRenderMarkdown(ch.markdown);
-    const body = $("#markdown-body");
-    body.dataset.part = ch.partId;
-    body.innerHTML = html;
-    $("#main-pane").scrollTo({ top: 0, behavior: "instant" });
-
-    // Pager
-    const idx = DATA.chapters.findIndex((c) => c.id === cid);
-    const prev = idx > 0 ? DATA.chapters[idx - 1] : null;
-    const next = idx < DATA.chapters.length - 1 ? DATA.chapters[idx + 1] : null;
-    $("#chapter-pager").innerHTML = `
-      ${prev ? `<button class="pager-btn" data-go="${escapeHtml(prev.id)}"><div class="pager-dir">← 上一章</div><div class="pager-name">${escapeHtml(prev.label)}</div></button>` : `<div style="flex:1"></div>`}
-      ${next ? `<button class="pager-btn next" data-go="${escapeHtml(next.id)}"><div class="pager-dir">下一章 →</div><div class="pager-name">${escapeHtml(next.label)}</div></button>` : `<div style="flex:1"></div>`}
-    `;
-    $$("#chapter-pager [data-go]").forEach((btn) => btn.addEventListener("click", () => navigateToChapter(btn.dataset.go)));
-
-    await enhanceRenderedChapter(body, mermaidSources, ch);
-
-    if (sectionId) {
-      const targetEl = document.getElementById(sectionId);
-      const pane = $("#main-pane");
-      if (targetEl && pane) {
-        const scrollToTarget = () => {
-          const paneTop = pane.getBoundingClientRect().top;
-          const elTop = targetEl.getBoundingClientRect().top;
-          const nextTop = Math.max(0, pane.scrollTop + (elTop - paneTop) - 18);
-          pane.scrollTo({ top: nextTop, behavior: "instant" });
-        };
-        scrollToTarget();
-        requestAnimationFrame(scrollToTarget);
-        targetEl.classList.remove("sec-flash");
-        void targetEl.offsetWidth;
-        targetEl.classList.add("sec-flash");
-      }
+    $("#right-rail").style.visibility="visible";
+    if(!remount){
+      finishNavigation(ch,sectionId,point,false,pushHash);
+      return;
     }
-    updateScrollState();
+    const seq=++renderSeq;
+    renderedChapter=cid;
+    renderSystemMinimap(ch);
+    const isRead=readSet.has(cid);
+    const source=`${REPO_URL}/blob/main/textbook/${encodeURIComponent(ch.filename)}`;
+    $("#chapter-meta").innerHTML=`
+      <span class="meta-part">${escapeHtml(ch.partTitle)}</span>
+      <div class="meta-actions">
+        <button type="button" id="btn-copy-chapter" title="复制章首链接">复制链接</button>
+        <button type="button" id="btn-mark-read" class="mark-read-btn${isRead?" is-read":""}">${isRead?"已读 ✓":"标记本章已读"}</button>
+        <details class="chapter-info">
+          <summary aria-label="章节信息与源码" title="章节信息与源码">···</summary>
+          <div>
+            <span>${ch.lines} 行 · ${ch.kb} KB</span>
+            <span>Mermaid 图 ${ch.mermaidCount} · 永久链接 ${ch.linkCount}</span>
+            <span id="chapter-evidence" title="正文和表格的可筛选证据标记"></span>
+            <a href="${escapeHtml(source)}" target="_blank" rel="noopener noreferrer">在 GitHub 查看本章 ↗</a>
+          </div>
+        </details>
+      </div>`;
+    $("#btn-copy-chapter").onclick=()=>copyChapter(cid);
+    $("#btn-mark-read").onclick=()=>setChapterRead(cid,!readSet.has(cid));
+    const {html,mermaidSources}=protectMathAndRenderMarkdown(ch.markdown);
+    const body=$("#markdown-body");
+    body.dataset.part=ch.partId;
+    body.innerHTML=html;
+    $("#main-pane").scrollTo({top:0,behavior:"instant"});
+    const idx=DATA.chapters.indexOf(ch);
+    const pager=(other,dir,label)=>other?
+      `<a class="pager-btn ${dir}" data-go="${escapeHtml(other.id)}" href="${chapterLink(other.id)}">
+         <span class="pager-dir">${label}</span><span class="pager-name">${escapeHtml(other.label)}</span></a>`:"";
+    $("#chapter-pager").innerHTML=pager(DATA.chapters[idx-1],"prev","← 上一章")+pager(DATA.chapters[idx+1],"next","下一章 →");
+    await enhanceRenderedChapter(body,mermaidSources,ch);
+    if(seq===renderSeq)finishNavigation(ch,sectionId,point,true,pushHash);
   }
 
   // ---------- Lightbox ----------
@@ -1449,6 +1443,7 @@
   }
 
   function openSearch() {
+    chromeUI.close();
     $("#search-modal").classList.remove("hidden");
     const inp = $("#search-input");
     inp.focus();
@@ -1460,6 +1455,8 @@
   function runSearch(query) {
     const q = query.trim().toLowerCase();
     const res = $("#search-results");
+    res.scrollTop=0;
+    $("#search-input").removeAttribute("aria-activedescendant");
     if (!q) {
       const secs = buildFullSectionIndex();
       $("#search-stats").textContent = `全量小节检索：${DATA.chapters.length} 章 · ${secs.length} 个小节 · ${DATA.environVars.length} 个 DEEPINFER_* 变量 · ${(DATA.glossary || []).length} 条术语`;
@@ -1519,19 +1516,19 @@
     const shown = hits.slice(0, 40);
     $("#search-stats").textContent = `全文小节检索：找到 ${hits.length} 条匹配（显示前 ${shown.length} 条）`;
     res.innerHTML = shown.map((h, i) => `
-      <div class="search-hit" data-idx="${i}">
+      <a class="search-hit" data-idx="${i}" href="${escapeHtml(h.lab?window.Labs.route(h.lab):h.ch?chapterLink(h.ch,h.secId):h.url||"#")}">
         <div class="search-hit-title">${highlightMatches(h.title, tokens)}</div>
         <div class="search-hit-sub">${escapeHtml(h.sub)}</div>
         <div class="search-hit-snip">${highlightMatches(h.snip || "", tokens)}</div>
-      </div>
+      </a>
     `).join("") || `<div style="padding:18px;color:var(--text-muted)">未找到匹配结果</div>`;
     res.querySelectorAll(".search-hit").forEach((el) => {
-      el.addEventListener("click", () => {
-        const h = shown[Number(el.dataset.idx)];
+      el.addEventListener("click", e => {
+        if(e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||e.button!==0)return;
+        const h=shown[Number(el.dataset.idx)];
         closeSearch();
-        if (h.lab) openLab(h.lab);
-        else if (h.ch) navigateToChapter(h.ch, true, h.secId || null);
-        else if (h.url) window.open(h.url, "_blank");
+        if(h.lab){e.preventDefault();openLab(h.lab);}
+        else if(h.url&&!h.ch){e.preventDefault();window.open(h.url,"_blank","noopener");}
       });
     });
   }
@@ -1539,10 +1536,12 @@
   // ---------- Offline experiment workbench ----------
   function openLab(labId, pushHash = true, initialStepId = null) {
     if (!window.Labs.keys.includes(labId)) return navigateToChapter(DATA.chapters[0].id,false);
+    reading.departed();
+    renderSeq++;
+    renderedChapter=null;
     leaveCurrentView();
     activeView = { type: "lab", id: labId };
     document.title = `${LAB_TITLES[labId]} · ${BASE_TITLE}`;
-    closeMobileSidebar();
     if (pushHash) {
       const next = window.Labs.route(labId);
       if (location.hash !== next) history.pushState(null,"",next);
@@ -1711,48 +1710,77 @@
   }
   const headingId = (cid, i) => (splitSections.get(cid)?.prefix || "sec-") + i;
 
-  function handleRouteFromHash() {
-    const h = location.hash.slice(1);
-    if (h.startsWith("lab:")) {
-      const [lab, step] = h.slice(4).split("?")[0].split("@");
-      openLab(lab, false, lab === "tracer" ? step : null);
-    } else if (h.startsWith("ch:")) {
-      const raw = h.slice(3);
-      const atIdx = raw.indexOf("@");
-      const cid = decodeURIComponent(atIdx >= 0 ? raw.slice(0, atIdx) : raw);
-      const secId = atIdx >= 0 ? raw.slice(atIdx + 1) : null;
-      const split = splitSections.get(cid);
-      if (split && /^sec-\d+$/.test(secId)) {
-        const index=Number(secId.slice(4));
-        const mapped=split.modelTargets?.[index];
-        if(mapped)return navigateToChapter(mapped.chapter,false,headingId(mapped.chapter,mapped.section));
-        const target = split.sections?.[index];
-        if (target) {
-          const dest = split.destinations[target[0]];
-          return navigateToChapter(dest, false, headingId(dest, target.slice(1)));
-        }
+  // Keep the public hash syntax. Only an intentional chapter choice is allowed
+  // to use another chapter's saved place. External section URLs always win.
+  function route(hash,source="browser",resume=false){
+    const pushed=source==="link";
+    const h=hash.slice(1);
+    if(h.startsWith("lab:")){
+      const [lab,step]=h.slice(4).split("?")[0].split("@");
+      if(pushed){
+        reading.flush();
+        if(location.hash!==hash)history.pushState(null,"",hash);
       }
-      navigateToChapter(chapterMap.has(cid) ? cid : DATA.chapters[0].id, false, secId);
-    } else {
-      navigateToChapter(DATA.chapters[0].id, false);
+      return openLab(lab,false,lab==="tracer"?step:null);
     }
+    let section=null,cid=DATA.chapters[0].id;
+    if(h.startsWith("ch:")){
+      const [name,anchor]=h.slice(3).split("@");
+      const id=decode(name);
+      if(chapterMap.has(id)){
+        cid=id;
+        section=anchor?decode(anchor):null;
+        const split=splitSections.get(cid);
+        if(split&&/^sec-\d+$/.test(section||"")){
+          const index=Number(section.slice(4));
+          const mapped=split.modelTargets?.[index];
+          const target=split.sections?.[index];
+          if(mapped||target){
+            cid=mapped?mapped.chapter:split.destinations[target[0]];
+            section=headingId(cid,mapped?mapped.section:Number(target.slice(1)));
+          }
+        }
+      }else showToast("未找到此章节，已打开总览");
+    }
+    let point=pushed?(resume?reading.pointFor(cid):null):reading.entry(cid);
+    if(!h&&source==="start"&&!point&&reading.auto){
+      point=reading.ordered()[0];
+      if(point){
+        cid=point.id;
+        history.replaceState(null,"",chapterLink(cid));
+      }
+    }
+    return navigateToChapter(cid,pushed,section,{point});
   }
 
+  function interceptLinks(e){
+    if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
+    const a=e.target.closest("a[href]");
+    if(!a||a.target||a.hasAttribute("download"))return;
+    const href=a.getAttribute("href");
+    if(!/^#(?:lab|ch):/.test(href))return;
+    e.preventDefault();
+    route(href,"link",!!a.dataset.continue);
+  }
   // ---------- Init ----------
   function init() {
-    applyTheme(localStorage.getItem(STORAGE_THEME) || "dark");
+    window.ReaderTheme.mount(applyTheme, MERMAID_THEME_VARS);
     renderSidebar();
     wireLightbox();
-
-    $("#btn-theme-toggle").addEventListener("click", () => {
-      const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
-      applyTheme(next);
-      if (activeView.type === "chapter") navigateToChapter(activeView.id, false);
+    reading=window.createReadingState({
+      chapters:DATA.chapters,pane:$("#main-pane"),article:$("#markdown-body"),onChange:()=>chromeUI?.refresh()
     });
-    $("#btn-sidebar-toggle").addEventListener("click", toggleSidebar);
+    chromeUI=window.createReaderChrome({
+      chapters:DATA.chapters,positions:reading,view:()=>activeView,progress:()=>readSet.size,
+      go:navigateToChapter,link:chapterLink,refit:refitAllMermaid
+    });
+    document.addEventListener("click",interceptLinks);
+    document.addEventListener("click",e=>{
+      if(!e.target.closest(".chapter-info"))$(".chapter-info")?.removeAttribute("open");
+    });
     $("#btn-minimap-toggle")?.addEventListener("click", () => {
       minimapCollapsed = !minimapCollapsed;
-      localStorage.setItem(STORAGE_MINIMAP, minimapCollapsed ? "1" : "0");
+      setPref(STORAGE_MINIMAP, minimapCollapsed ? "1" : "0");
       if (activeView.type === "chapter") {
         const ch = chapterMap.get(activeView.id);
         if (ch) renderSystemMinimap(ch);
@@ -1770,12 +1798,12 @@
         hideGlossaryPopover();
       }
     });
-    $("#sidebar-backdrop")?.addEventListener("click", closeMobileSidebar);
     $("#btn-back-top")?.addEventListener("click", () => {
       $("#main-pane")?.scrollTo({ top: 0, behavior: "smooth" });
     });
     $("#main-pane")?.addEventListener("scroll", () => {
       hideGlossaryPopover();
+      reading.scroll();
       if (scrollRafPending) return;
       scrollRafPending = true;
       requestAnimationFrame(() => {
@@ -1783,7 +1811,6 @@
         updateScrollState();
       });
     }, { passive: true });
-    $("#brand-home").addEventListener("click", () => navigateToChapter(DATA.chapters[0].id));
     $$(".nav-lab-btn").forEach((b) => b.addEventListener("click", () => openLab(b.dataset.lab)));
 
     // Render the same legend used by the chapter statistics and filters.
@@ -1810,25 +1837,44 @@
     $("#btn-search-close").addEventListener("click", closeSearch);
     $("#search-backdrop").addEventListener("click", closeSearch);
     $("#search-input").addEventListener("input", (e) => runSearch(e.target.value));
+    $("#search-input").addEventListener("keydown",e=>{
+      if(e.isComposing||e.keyCode===229||!["ArrowDown","ArrowUp","Enter"].includes(e.key))return;
+      const results=$$("#search-results .search-hit");
+      if(!results.length)return;
+      e.preventDefault();
+      const selected=results.findIndex(el=>el.classList.contains("keyboard-hit"));
+      if(e.key==="Enter"){results[Math.max(0,selected)].click();return;}
+      const next=e.key==="ArrowDown"?(selected+1)%results.length:
+        selected<=0?results.length-1:selected-1;
+      const hit=results[next];
+      results[selected]?.classList.remove("keyboard-hit");
+      hit.classList.add("keyboard-hit");
+      hit.id="search-match-"+next;
+      e.target.setAttribute("aria-activedescendant",hit.id);
+      hit.scrollIntoView({block:"nearest",behavior:"instant"});
+    });
 
     window.addEventListener("keydown", (e) => {
+      if($("#reading-history").open || e.isComposing)return;
       const tag = (document.activeElement?.tagName || "").toUpperCase();
       const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         openSearch();
       } else if (e.key === "Escape") {
+        if(!$("#search-modal").classList.contains("hidden"))$("#btn-search-open").focus({preventScroll:true});
         closeSearch();
         hideGlossaryPopover();
         $("#lightbox-modal").classList.add("hidden");
-        closeMobileSidebar();
+        chromeUI.close();
+        $(".chapter-info")?.removeAttribute("open");
       } else if (!inInput && !e.metaKey && !e.ctrlKey && !e.altKey && e.key === "/") {
         e.preventDefault();
         openSearch();
       } else if (!inInput && !e.metaKey && !e.ctrlKey && !e.altKey && e.key === "[") {
         e.preventDefault();
-        toggleSidebar();
-      } else if (!inInput && e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight") && activeView.type === "chapter") {
+        chromeUI.toggle();
+      } else if (!inInput && e.altKey && e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight") && activeView.type === "chapter") {
         const idx = DATA.chapters.findIndex((c) => c.id === activeView.id);
         const target = e.key === "ArrowLeft" ? DATA.chapters[idx - 1] : DATA.chapters[idx + 1];
         if (target) {
@@ -1838,15 +1884,21 @@
       }
     });
 
-    window.addEventListener("hashchange", handleRouteFromHash);
+    // Popstate also fires for browser traversal between pushState entries.
+    // Fragment navigation may deliver both events for the same traversal.
+    let popped=null;
+    window.addEventListener("popstate",()=>{popped=location.href;route(location.hash);});
+    window.addEventListener("hashchange",e=>{
+      if(popped!==e.newURL&&location.href===e.newURL)route(location.hash);
+      popped=null;
+    });
     let refitTimer = null;
     window.addEventListener("resize", () => {
-      if (!isMobileViewport()) closeMobileSidebar();
       clearTimeout(refitTimer);
       refitTimer = setTimeout(refitAllMermaid, 150);
     });
 
-    handleRouteFromHash();
+    route(location.hash,"start");
   }
 
   init();
