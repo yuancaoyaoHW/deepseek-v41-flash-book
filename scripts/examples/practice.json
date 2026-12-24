@@ -1,0 +1,12 @@
+{
+  "quality": [
+    {"name":"短问答","both":96,"lost":1,"gained":9,"neither":14,"late":[5,7],"cardSeconds":[460,490]},
+    {"name":"长工具","both":48,"lost":5,"gained":1,"neither":26,"late":[5,11],"cardSeconds":[940,1006]}
+  ],
+  "windows": [
+    {"name":"基线","seconds":9,"steps":900,"rows":57600,"committed":162000,"width":3},
+    {"name":"甲","seconds":9,"steps":700,"rows":44800,"committed":126000,"width":3},
+    {"name":"乙","seconds":9,"steps":900,"rows":57600,"committed":126000,"width":3},
+    {"name":"丙","seconds":9,"steps":750,"rows":48000,"committed":126000,"width":3}
+  ]
+}

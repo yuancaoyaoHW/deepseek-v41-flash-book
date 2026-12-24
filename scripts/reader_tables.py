@@ -5,6 +5,7 @@ import json
 import re
 from collections import Counter
 
+from environment import environment_tables
 from performance import PLATFORMS, POINTS, plan, select
 
 
@@ -57,9 +58,11 @@ def perf_tables():
     return out
 
 
-def sync_tables(textbook, parts, commits, short_label):
+def sync_tables(textbook, parts, commits, short_label, env_vars):
     names = [name for _, _, group in parts for name in group]
     texts = {name: (textbook / name).read_text(encoding="utf-8") for name in names}
+    cfg = next(f for f in names if f.startswith("附录C_"))
+    texts[cfg] = update_section(texts[cfg], "environment", environment_tables(env_vars, table))
     for key, value in perf_tables().items():
         prefix = "15C_" if key in ("ratios", "selection") else "15B_"
         name = next(f for f in names if f.startswith(prefix))
@@ -89,7 +92,7 @@ def sync_tables(textbook, parts, commits, short_label):
         [[k, count, f"{count/len(links):.1%}"] for k, count in counts.most_common()]))
     rows = []
     for key, source in commits.items():
-        chapters = [f"[{f.split('_')[0]}](./{f})" for f in names if f != ref and source["blob_base"] + "/" in texts[f]]
+        chapters = [f"[{short_label(f).split()[0]}](./{f})" for f in names if f != ref and source["blob_base"] + "/" in texts[f]]
         rows.append([f"[{key}]({source['remote_url']})", " · ".join(chapters) or "未直接引用"])
     ch = update_section(ch, "xref", table(["仓库或模型", "直接引用该快照文件的章节"], rows))
     nav = []

@@ -693,7 +693,7 @@
       wrap.className = "table-scroll";
       const first = tbl.tHead?.rows[0]?.cells[0]?.textContent;
       if (chapter.id.startsWith("17_") && first?.startsWith("源码永久链接")) tbl.classList.add("source-list");
-      if (["part4","part5"].includes(chapter.partId) || chapter.id.startsWith("附录B_")) {
+      if (["part4","part5","appendix"].includes(chapter.partId)) {
         const cols = tbl.tHead?.rows[0]?.cells.length || 0;
         const prose = [...tbl.querySelectorAll("td")].some(cell => cell.textContent.length > 32);
         if (cols >= 6 || (cols >= 4 && prose)) wrap.classList.add("wide-reference");
@@ -702,6 +702,8 @@
       tbl.parentNode.insertBefore(wrap, tbl);
       wrap.appendChild(tbl);
     });
+
+    window.Handbook.prepareTables(container,chapter);
 
     // Assign heading IDs, hover anchor buttons & collect TOC
     const tocList = $("#toc-list");
@@ -1461,9 +1463,8 @@
 
     // 1. Env vars
     DATA.environVars.forEach((ev) => {
-      const hay = (ev.name + " " + ev.category + " " + (ev.doc || "")).toLowerCase();
-      if (tokens.every((t) => hay.includes(t))) {
-        hits.push({ kind: "env", score: 25, title: ev.name, sub: `环境变量 [${ev.category}] · 默认 ${ev.default}`, snip: ev.doc || "", ch: ev.chapters[0], secId: null, url: ev.url });
+      if (window.Handbook.matches(ev,q)) {
+        hits.push({ kind: "env", score: 25, title: ev.name, sub: `环境变量 [${ev.category}] · 默认 ${ev.default}`, snip: ev.doc || "", ch: window.Handbook.reference, secId: window.Handbook.envId(ev.name), url: ev.url });
       }
     });
 
@@ -1554,7 +1555,7 @@
     root.innerHTML = `
       <div class="lab-header">
         <h1>Lab 2 · KV Cache 与 HBM / Host DRAM / SSD 预算计算器</h1>
-        <p>严格依据教材第 02、04、12、16 章核验公式：<code>V4.1-Flash = 890 B/tok</code>（Main FP4 288B + Index MXFP4 68B，<code>2.5 entry/tok</code>），部署问答中的主机 SWA 快照为 <code>1,415,040 B/seq</code>（开源状态与移交量见第 12 章），路由权重 MXFP4 EP 分片 + Engram <code>183.11 GiB</code> DRAM / <code>5.72 GiB</code> HBM SF。</p>
+        <p>严格依据教材第 02、04、12、16 章核验公式：<code>V4.1-Flash = 890 B/tok</code>（Main FP4 288B + Index MXFP4 68B，<code>2.5 entry/tok</code>），部署问答中的主机 SWA 快照为 <code>1,415,040 B/seq</code>（开源状态与移交量见第 12 章），路由权重 MXFP4 EP 分片 + Engram <code>183.11 GiB</code> DRAM / <code>5.72 GiB</code> HBM SF。这里假设 ENP 与 EP 相等、组内只有一个高速互联域，缩放按组均分。跨域或设备驻留见附录 C。</p>
       </div>
       <div class="lab-card lab-grid-2">
         <div>
@@ -1669,27 +1670,32 @@
     root.innerHTML = `
       <div class="lab-header">
         <h1>Lab 4 · 全栈环境变量 &amp; PTX / Kernel 符号速查工作台</h1>
-        <p>自动解析自 <code>repos/DeepInfer/deepinfer/environ.py</code>（共 <strong>${DATA.environVars.length}</strong> 个 <code>DEEPINFER_*</code> 开关）以及全书 <strong>${DATA.symbolCatalog.length}</strong> 个关键 PTX / Kernel 符号。</p>
+        <p>与附录 C 共用 <strong>${DATA.environVars.length}</strong> 个配置项和调用位置。可按名称、数值、中文含义、类型或文件名筛选。下方另有 <strong>${DATA.symbolCatalog.length}</strong> 个 PTX 与内核符号。</p>
       </div>
       <div class="lab-card">
         <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
-          <input id="ep-q" class="ctrl-input" style="flex:1;min-width:220px" placeholder="过滤变量名、默认值、含义或 PTX 指令…" />
+          <input aria-label="过滤环境变量和符号" id="ep-q" class="ctrl-input" style="flex:1;min-width:220px" placeholder="过滤变量名、默认值、含义或 PTX 指令…" />
         </div>
         <div class="chip-bar" id="ep-cats"></div>
-        <div class="table-scroll"><table><thead><tr><th>环境变量</th><th>分类</th><th>类型</th><th>默认值</th><th>说明 / 源码</th></tr></thead><tbody id="ep-tbody"></tbody></table></div>
+        <div id="ep-count" aria-live="polite"></div>
+        <details class="ops-lab-config"><summary>打开配置组合检查器</summary><div class="widget-card" data-widget="ops-config"></div></details>
+        <div class="table-scroll ops-list"><table class="ops-env"><thead><tr><th>环境变量</th><th>分组与类型</th><th>默认值</th><th>说明与源码</th></tr></thead><tbody id="ep-tbody"></tbody></table></div>
       </div>
       <div class="lab-card">
         <h3 style="margin-top:0">PTX 指令 / Kernel / 核心模块速查索引</h3>
         <div class="table-scroll"><table><thead><tr><th>符号 / 文件</th><th>类别</th><th>出现章节（点击跳转）</th></tr></thead><tbody id="sym-tbody"></tbody></table></div>
       </div>
     `;
+    window.DEEPSEEK_WIDGETS.mountAll(root);
     const catsEl = $("#ep-cats");
     cats.forEach((c) => {
       const b = document.createElement("button");
       b.className = "filter-pill" + (c === curCat ? " active" : "");
       b.textContent = c;
+      b.setAttribute("aria-pressed",String(c===curCat));
       b.addEventListener("click", () => {
         curCat = c;
+        catsEl.querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",String(x===b)));
         catsEl.querySelectorAll(".filter-pill").forEach((x) => x.classList.toggle("active", x.textContent === c));
         render();
       });
@@ -1697,16 +1703,19 @@
     });
     function render() {
       const ql = q.trim().toLowerCase();
-      const rows = DATA.environVars.filter((e) => (curCat === "全部" || e.category === curCat) && (!ql || e.name.toLowerCase().includes(ql) || (e.doc || "").toLowerCase().includes(ql)));
-      $("#ep-tbody").innerHTML = rows.map((e) => `
+      const rows = DATA.environVars.filter(e=>(curCat==="全部" || e.category===curCat) && window.Handbook.matches(e,ql));
+      $("#ep-count").textContent=`${rows.length} / ${DATA.environVars.length} 项配置 · ${curCat}`;
+      $("#ep-tbody").innerHTML=rows.map(e=>`
         <tr>
           <td><code>${escapeHtml(e.name)}</code></td>
-          <td>${escapeHtml(e.category)}</td>
-          <td><code>${escapeHtml(e.type)}</code></td>
-          <td><code>${escapeHtml(e.default)}</code></td>
-          <td>${escapeHtml(e.doc || "—")} <a class="ext-link" href="${escapeHtml(e.url)}" target="_blank" rel="noopener">L${e.line}</a></td>
-        </tr>
-      `).join("");
+          <td data-head="分组与类型">${escapeHtml(e.category)} · ${escapeHtml(e.type)}</td>
+          <td data-head="默认值">${escapeHtml(e.default)}</td>
+          <td>${escapeHtml(e.doc)}<div class="ops-refs">
+            <a href="${window.Handbook.envHref(e.name)}">附录 C</a>
+            <a class="ext-link" href="${escapeHtml(e.url)}" target="_blank" rel="noopener">定义 L${e.line}</a>
+            <a class="ext-link" href="${escapeHtml(e.usage)}" target="_blank" rel="noopener">调用</a>
+          </div></td>
+        </tr>`).join("");
       const syms = DATA.symbolCatalog.filter((s) => !ql || s.token.toLowerCase().includes(ql) || s.category.toLowerCase().includes(ql));
       $("#sym-tbody").innerHTML = syms.map((s) => `
         <tr>
@@ -1856,7 +1865,7 @@
       { id: "csa2_reuse", label: "启用 CSA2 跨层 KV 复用", def: true, desc: "关闭 → 40 层各自存独立 Global KV（槽位 2.5→40，~16× 膨胀）", ch: "02_CED与Attention", chain: "C1", ripple: "Global KV 暴涨至 16×，3FS 集群容量与 HBM 并发上限彻底击穿。" },
       { id: "fp4_kv", label: "启用 FP4 E2M1 Main KV Cache", def: true, desc: "关闭 → 回退 FP8 Main KV（288B→576B，890→1,610 B/tok）", ch: "06_FlashMLA源码", chain: "C1", ripple: "FlashMLA 需切回 FP8 反量化路径，Global KV 与 3FS 读写流量同比增 +80.9%。" },
       { id: "swa_replay", label: "启用 SWA Bounded Replay", def: true, desc: "关闭 → 全量 40L SWA 持久化落盘 3FS（1.35 MiB→2.58 GiB/seq）", ch: "12_KVCache与存储系统", chain: "C2", ripple: "SSD 写入从 0 B 飙升至每请求 2.58 GiB (128K)，3FS 写带宽与盘寿瞬间耗尽。" },
-      { id: "engram_dram", label: "Engram 183.11 GiB 驻留 CPU DRAM", def: true, desc: "关闭 → 迁入 GPU HBM（EP4 每卡 +45.78 GiB，EP64 每卡 +2.86 GiB）", ch: "04_Engram与mHC", chain: "C3", ripple: "相当于误开 DEEPINFER_ENGRAM_FORCE_GPU_STORAGE；EP4 单卡权重逼近/突破 180 GB HBM OOM。" },
+      { id: "engram_dram", label: "Engram 主表分片驻留主机", def: true, desc: "教学假设 ENP = EP 且在同一高速互联域。移到 GPU 后 ENP4 每卡增加 45.78 GiB，ENP64 增加 2.86 GiB，缩放另算。", ch: "04_Engram与mHC", chain: "C3", ripple: "按 ENP 和实际设备驻留重算本地分片、缩放与初始化峰值。" },
       { id: "dspark", label: "启用 DSpark 3L 投机解码（假设 τ=3.25）", def: true, desc: "关闭时每步产出 1 个，教学模型假设吞吐倍率 0.38 [D]", ch: "05_DSpark推测解码", chain: "C7", ripple: "草稿和验证工作也会改变。需同时复测步速与真实提交数。" },
       { id: "wide_ep", label: "启用 Wide-EP64 (而非 EP8/TP)", def: true, desc: "关闭 → 退回 EP8 基线（官方消融：B=64 -19.5%，B=8 -27.9% [B]）", ch: "08_DeepEP源码", chain: "C6", ripple: "单卡路由权重从 4.20 GiB 涨至 33.62 GiB，Decode 低批算力/带宽严重受限。" },
       { id: "batch_inv", label: "开启 DEEPINFER_BATCH_INVARIANT=1", def: false, desc: "此处同时关闭变长验证并固定种子，吞吐折减 10% 为教学假设 [D]", ch: "11_DeepInfer推理引擎", chain: "C9", ripple: "批不变性开关不会自动关闭变长验证。复现实验还要单独配置 ENABLE_MTP_VARLEN=0 和 seq_seed。" },
@@ -2000,7 +2009,17 @@
   // point into eight chapters now. Use distinct anchors for the new headings.
   const original18 = "18_协议层多模态与约束解码全链路";
   const original19 = "19_训练架构与异步后训练基础设施";
+  const originalAppendix = "附录_AI_Infra工程实战手册";
   const splitSections = new Map([
+    // Original handbook bookmarks: orientation, three roles, settings, Q1–18, gates.
+    [originalAppendix, {prefix:"road-", sections:[
+      "a0","a1","a1","a0","a1","a3","a3","a3","a3","a4","a4","a4","a4","a5","a5","a6","a6",
+      "c2","c3","c4","c5","c6","c7","c8","e0",
+      ...Array.from({length:18},(_,i)=>"e"+(i+1)), "f0","f3","a9"
+    ], destinations:{
+      a:originalAppendix, c:"附录C_DeepInfer配置与运行时行为",
+      e:"附录E_系统设计与工程推演题库", f:"附录F_生产部署验收与回退"
+    }}],
     [original15, {prefix:"perf-", sections:legacy15, destinations:{
       a:original15, b:"15B_基准测试与复现", c:"15C_容量规划与部署优化", q:"附录B_模型能力与评测条件"
     }}],

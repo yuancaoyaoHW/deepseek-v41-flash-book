@@ -20,7 +20,9 @@ import shutil
 from datetime import datetime
 
 from performance import POINTS
+from practice import analyze
 from reader_tables import sync_tables
+from environment import reviewed_environment
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TEXTBOOK = ROOT / "textbook"
@@ -76,9 +78,13 @@ PART_DEFS = [
         "19D_异步后训练与多教师OPD.md",
         "19E_训推一致性与数值验收.md",
     ]),
-    ("appendix", "附录 · 工程实战与模型评测", [
+    ("appendix", "附录 · AI Infra 工程实战手册", [
         "附录_AI_Infra工程实战手册.md",
         "附录B_模型能力与评测条件.md",
+        "附录C_DeepInfer配置与运行时行为.md",
+        "附录D_AI_Infra故障诊断手册.md",
+        "附录E_系统设计与工程推演题库.md",
+        "附录F_生产部署验收与回退.md",
     ]),
 ]
 
@@ -144,7 +150,7 @@ CHAPTER_SYSTEM_META = {
         "downstream": ["07_DeepGEMM源码", "08_DeepEP源码", "09_TileLang与TileKernels"],
         "causalChains": ["C3", "C5"],
         "traceSteps": ["S4", "S15"],
-        "ripple": "误开 FORCE_GPU_STORAGE 直接多占 ~183 GiB OOM；L1/L14 误进 Mega-mHC 破坏语义。",
+        "ripple": "按 ENP 分片核算本地表与缩放，先检查 L1/L14 的干预边界。",
     },
     "05_DSpark推测解码": {
         "layerId": "L1",
@@ -362,23 +368,59 @@ CHAPTER_SYSTEM_META = {
         "traceSteps": ["S12", "S14", "S16"],
         "ripple": "批不变性只回答推理内部的问题，跨端验收另需同版本与同状态。",
     },
-    "附录B_模型能力与评测条件": {
-        "layerId": "L0",
-        "role": "核对模型、任务、采样和脚手架，分开报告质量与系统性能",
-        "upstream": ["15B_基准测试与复现", "16_技术演进与横向比较", "19C_Agent强化学习与DSec"],
-        "downstream": ["15C_容量规划与部署优化"],
-        "causalChains": ["C9"],
-        "traceSteps": ["S16"],
-        "ripple": "推理预算会改变任务通过率、输出长度与工具往返次数。",
-    },
     "附录_AI_Infra工程实战手册": {
         "layerId": "L0",
-        "role": "三大角色 7/30 天精读路线、62/62 环境变量表、18 道推演题与 12 项上线红线",
-        "upstream": ["15_性能分析与Benchmark", "17_源码索引与参考资料", "18_协议层多模态与约束解码全链路", "19B_分布式训练基础设施", "19D_异步后训练与多教师OPD", "19E_训推一致性与数值验收"],
-        "downstream": [],
+        "role": "沿六条角色路线做七天练习与三十天验收",
+        "upstream": ["00_总览与技术地图", "17_源码索引与参考资料"],
+        "downstream": ["附录B_模型能力与评测条件", "附录C_DeepInfer配置与运行时行为", "附录D_AI_Infra故障诊断手册", "附录E_系统设计与工程推演题库", "附录F_生产部署验收与回退"],
+        "causalChains": ["C1", "C3", "C7", "C9"],
+        "traceSteps": [],
+        "ripple": "用可复查的记录证明理解了执行路径。",
+    },
+    "附录B_模型能力与评测条件": {
+        "layerId": "L0",
+        "role": "核对评测条件，用同一任务上的配对结果检查质量变化",
+        "upstream": ["15B_基准测试与复现", "16_技术演进与横向比较", "19C_Agent强化学习与DSec"],
+        "downstream": ["15C_容量规划与部署优化", "附录F_生产部署验收与回退"],
+        "causalChains": ["C9"],
+        "traceSteps": [],
+        "ripple": "推理预算会改变通过率、输出长度与工具调用。",
+    },
+    "附录C_DeepInfer配置与运行时行为": {
+        "layerId": "L0",
+        "role": "查配置最终生效位置，检查运行模式、窗口、分片与采样条件",
+        "upstream": ["11_DeepInfer推理引擎", "12_KVCache与存储系统", "18C_结构化输出与约束解码", "19E_训推一致性与数值验收"],
+        "downstream": ["附录D_AI_Infra故障诊断手册", "附录F_生产部署验收与回退"],
+        "causalChains": ["C3", "C6", "C7", "C9"],
+        "traceSteps": [],
+        "ripple": "同一变量声明和实际生效值可能不同。",
+    },
+    "附录D_AI_Infra故障诊断手册": {
+        "layerId": "L0",
+        "role": "按现象查第一条证据，设计最小对照并验证恢复",
+        "upstream": ["12B_3FS分布式存储系统", "15_性能分析与Benchmark", "19E_训推一致性与数值验收", "附录C_DeepInfer配置与运行时行为"],
+        "downstream": ["附录E_系统设计与工程推演题库", "附录F_生产部署验收与回退"],
+        "causalChains": ["C1", "C4", "C6", "C7", "C8", "C9"],
+        "traceSteps": [],
+        "ripple": "复现条件变化会使一次恢复无法归因。",
+    },
+    "附录E_系统设计与工程推演题库": {
+        "layerId": "L0",
+        "role": "用 18 道推演题与 6 道系统设计题查验判断",
+        "upstream": ["附录_AI_Infra工程实战手册", "附录B_模型能力与评测条件", "附录C_DeepInfer配置与运行时行为", "附录D_AI_Infra故障诊断手册"],
+        "downstream": ["附录F_生产部署验收与回退"],
         "causalChains": ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10"],
         "traceSteps": [],
-        "ripple": "跳过上线前红线检查表极易误触 `BATCH_INVARIANT` / `FORCE_GPU_STORAGE` / XGrammar DoS 等线上雷区。",
+        "ripple": "先固定分母与版本，再从反例判断结论是否成立。",
+    },
+    "附录F_生产部署验收与回退": {
+        "layerId": "L0",
+        "role": "从发布证据、灰度判定到恢复旧版后的独立复核",
+        "upstream": ["附录B_模型能力与评测条件", "附录C_DeepInfer配置与运行时行为", "附录D_AI_Infra故障诊断手册", "15C_容量规划与部署优化", "19E_训推一致性与数值验收"],
+        "downstream": ["附录D_AI_Infra故障诊断手册"],
+        "causalChains": ["C1", "C6", "C9", "C10"],
+        "traceSteps": [],
+        "ripple": "把尚未验证的条件算作通过，会遗漏回退风险。",
     },
 }
 
@@ -471,7 +513,7 @@ CAUSAL_CHAINS = [
         "engineMechanism": "确定性采样需同时设置 BATCH_INVARIANT=1、ENABLE_MTP_VARLEN=0，并固定 seq_seed。",
         "kernelPtx": "按实际后端核对融合投影、归约、专家通信与采样路径。",
         "rippleFailure": "变长验证可能随批次改变轨迹。逐位置对齐时需锁定历史和验证预算。",
-        "chapters": ["05_DSpark推测解码", "11_DeepInfer推理引擎", "附录_AI_Infra工程实战手册", "18_协议层多模态与约束解码全链路", "19D_异步后训练与多教师OPD", "19E_训推一致性与数值验收"],
+        "chapters": ["05_DSpark推测解码", "11_DeepInfer推理引擎", "附录C_DeepInfer配置与运行时行为", "18_协议层多模态与约束解码全链路", "19D_异步后训练与多教师OPD", "19E_训推一致性与数值验收"],
     },
     {
         "id": "C10",
@@ -772,6 +814,16 @@ def extract_title(md: str, fallback: str) -> str:
     return fallback.replace(".md", "")
 
 
+APPENDIX_LABELS = {
+    "附录_AI_Infra工程实战手册": "附录A 工程师学习路线与能力验收",
+    "附录B_模型能力与评测条件": "附录B 模型能力与评测方法",
+    "附录C_DeepInfer配置与运行时行为": "附录C DeepInfer 配置与运行时行为",
+    "附录D_AI_Infra故障诊断手册": "附录D AI Infra 故障诊断手册",
+    "附录E_系统设计与工程推演题库": "附录E 系统设计与工程推演题库",
+    "附录F_生产部署验收与回退": "附录F 生产部署、验收与回退",
+}
+
+
 def short_label(filename: str) -> str:
     if filename.startswith("18_"):
         return "18 API 协议与 Prompt 编译"
@@ -779,10 +831,8 @@ def short_label(filename: str) -> str:
         return "19 预训练与优化器"
     if filename.startswith("15_"):
         return "15 性能分析方法"
-    if filename.startswith("附录B_"):
-        return "附录B 模型能力与评测条件"
     if filename.startswith("附录"):
-        return "附录 · AI Infra 实战手册"
+        return APPENDIX_LABELS[filename[:-3]]
     base = filename.replace(".md", "")
     parts = base.split("_", 1)
     if len(parts) == 2 and re.match(r"^\d+[A-Z]?$", parts[0]):
@@ -950,20 +1000,16 @@ def build_layer_architecture(cfg: dict) -> list[dict]:
 def main() -> int:
     commits = json.loads(COMMITS_JSON.read_text(encoding="utf-8"))
     cfg = json.loads(CONFIG_JSON.read_text(encoding="utf-8"))
-    env_vars = extract_environ_vars(commits["DeepInfer"]["commit"]) if ENVIRON_PY.exists() else json.loads(ENVIRON_SNAPSHOT.read_text(encoding="utf-8"))
     if ENVIRON_PY.exists():
-        ENVIRON_SNAPSHOT.write_text(json.dumps(env_vars, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    # The descriptor alone does not describe the effective default after EngineArgs.
-    for env in env_vars:
-        if env["name"] == "DEEPINFER_ZERO_OVERHEAD_SCHEDULING":
-            env["default"] = "NORMAL / COMPLETION 开，PROMPT 关"
-            env["doc"] = "首次创建 EngineArgs 时按引擎类型设置。已有环境值优先。核对启动日志的 zero_overhead_scheduling。"
-        if env["name"] == "DEEPINFER_USE_MULTIMODAL_POOL":
-            env["default"] = "NORMAL / PROMPT 开，COMPLETION 关"
-            env["doc"] = "首次创建 EngineArgs 时按引擎类型设置，已有环境值优先。池跨进程共享主机内存，异步 H2D 完成后再归还。"
+        declarations = extract_environ_vars(commits["DeepInfer"]["commit"])
+    else:
+        declarations = json.loads(ENVIRON_SNAPSHOT.read_text(encoding="utf-8"))
+    env_vars = reviewed_environment(declarations, commits["DeepInfer"]["blob_base"])
+    if ENVIRON_PY.exists():
+        ENVIRON_SNAPSHOT.write_text(json.dumps(declarations, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     layers = build_layer_architecture(cfg)
 
-    sync_tables(TEXTBOOK, PART_DEFS, commits, short_label)
+    sync_tables(TEXTBOOK, PART_DEFS, commits, short_label, env_vars)
     chapters = []
     search_index = []
     env_chapter_map: dict[str, set[str]] = {}
@@ -1103,6 +1149,7 @@ def main() -> int:
 
     request_traces = build_request_traces(commits)
 
+    practice = json.loads((ROOT / "scripts/examples/practice.json").read_text(encoding="utf-8"))
     payload = {
         "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "version": "v5.0",
@@ -1122,6 +1169,8 @@ def main() -> int:
         "searchIndex": search_index,
         "commits": commits,
         "pareto": POINTS,
+        "practice": dict(practice, results=analyze(practice),
+                         source=(ROOT / "scripts/practice.py").read_text(encoding="utf-8")),
         "training": json.loads((ROOT / "scripts/examples/training.json").read_text(encoding="utf-8")),
         "trajectory": json.loads((ROOT / "scripts/examples/trajectory.json").read_text(encoding="utf-8")),
         "config": cfg["text_config"],
@@ -1145,7 +1194,7 @@ def main() -> int:
     print(f"Built {out_file} ({out_file.stat().st_size / 1024 / 1024:.2f} MiB)")
     if SITE_DIR.exists():
         (SITE_DIR / "data").mkdir(parents=True, exist_ok=True)
-        for rel in ("index.html", "app.css", "app.js", "arch_diagrams.js", "performance.js", "training.js", "widgets.js", "layer-lab.css", "layer-lab.js"):
+        for rel in ("index.html", "app.css", "app.js", "arch_diagrams.js", "performance.js", "training.js", "handbook.js", "handbook.css", "widgets.js", "layer-lab.css", "layer-lab.js"):
             src = DOCS_DIR / rel
             if src.exists():
                 shutil.copy2(src, SITE_DIR / rel)

@@ -52,7 +52,7 @@
 | :--- | :--- |
 | **核心拓扑** | **3 层 Draft（纯 SWA $W=128$）**，`dspark_block_size=5`（1 锚点 + 4 `noise_token=128799`），**一阶低秩 Markov 头 `rank=256`**（压缩率 $252.5\times$），每层 **128 路由专家 Top-3** + 1 共享专家，目标层特征取自 **`[37, 38, 39]` 注意力输入**（4 流均值拼接 `15360` 维） |
 | **关键环境变量**（[`environ.py#L130-L158, L216`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L130-L158)） | • `DEEPINFER_USE_NEXTN_DECODE`（默认 `5`，置 `0` 关闭推测）<br>• `DEEPINFER_ENABLE_MTP_VARLEN`（开启置信度变长验证；**确定性采样 `DEEPINFER_BATCH_INVARIANT=1` 时必须置 `0`**）<br>• `DEEPINFER_MTP_DP_SYNC_ALGORITHM`（`disable`/`auto`/`simple`/`complex`，默认 `auto`）<br>• `DEEPINFER_DFLASH_CONFIDENCE_HEAD_TEMPERATURE`（默认 `1.0`，支持单标量或逗号分隔 5 元组逐位标定）<br>• `DEEPINFER_SAMPLER_FORCE_TOPK`（如 `1024`，压缩 `MTPInfoPool` 显存 **63.1×**） |
-| **主瓶颈象限** | • **小 Batch（低并发）**：Memory-Bound —— Draft 3 层 EP 通信开销 + 5 微步 `markov_w2` 串行读权重（`~330 MB`），需拉满 $K=5$ 与双 CUDA Graph<br>• **大 Batch（高并发）**：Compute-Bound 相变 —— 盲目验证低置信度草稿推高 CUDA Graph 档位延迟，需 `MTP_VARLEN` 弹性裁剪预算<br>• **多机 DP/EP**：Rank 间高/低置信度分布不均引发最长草稿 **Straggler 拖尾**；`N ≥ 1024` 时需留意 `rank_reducer` 的 $O((N\cdot K)^2)$ 比较复杂度 |
+| **主瓶颈象限** | • **小 Batch（低并发）**：Memory-Bound —— Draft 3 层 EP 通信开销 + 5 微步 `markov_w2` 串行读权重（`~330 MB`），对照不同草稿宽度及图回放的整步成本<br>• **大 Batch（高并发）**：Compute-Bound 相变 —— 盲目验证低置信度草稿推高 CUDA Graph 档位延迟，需 `MTP_VARLEN` 弹性裁剪预算<br>• **多机 DP/EP**：Rank 间高/低置信度分布不均引发最长草稿 **Straggler 拖尾**；`N ≥ 1024` 时需留意 `rank_reducer` 的 $O((N\cdot K)^2)$ 比较复杂度 |
 | **Top-3 源码永久链接** | 1. 生产 DSpark 运行时：[`mtp/dflash.py#L50-L411`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/mtp/dflash.py#L50-L411)<br>2. CPU 吞吐曲线调度器：[`csrc/engine/mtp_varlen.hpp#L24-L343`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/csrc/engine/mtp_varlen.hpp#L24-L343)<br>3. GPU TileLang 排名核：[`cuda/schedule_mtp_varlen.py#L15-L110`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/layers/tilelang_ops/cuda/schedule_mtp_varlen.py#L15-L110) |
 
 ---
@@ -236,7 +236,7 @@ $$S(K) = \frac{\tau(K) \cdot T_{\text{target}}(1)}{T_{\text{draft}}(K) + T_{\tex
 其中 $c_{\text{draft}}(K) = \frac{T_{\text{draft}}(K)}{T_{\text{target}}(1)}$，$c_{\text{verify}}(K) = \frac{T_{\text{verify}}(K)}{T_{\text{target}}(1)}$。
 
 **Memory-Bound 与 Compute-Bound 的相变**：
-- 低并发（小 Batch）：$c_{\text{verify}}(K) \approx 1$（读取一次权重顺便算 $K+1$ 个 Token），因此加速比近似正比于 $\frac{\tau(K)}{1 + c_{\text{draft}}(K)}$，通常尽量拉满 $K = B = 5$。
+- 低并发（小 Batch）：$c_{\text{verify}}(K) \approx 1$（读取一次权重顺便算 $K+1$ 个 Token），因此加速比近似正比于 $\frac{\tau(K)}{1 + c_{\text{draft}}(K)}$，若扩大草稿宽度后产出增幅小于整步时间增幅，速度仍会下降。见[附录 E](./附录E_系统设计与工程推演题库.md)的 Q5。
 - 高并发（大 Batch）：验证 $1+K$ 个 Token 将算子推向 Compute-Bound，使 $c_{\text{verify}}(K)$ 随 $K$ 近似线性上升。此时盲目验证低置信度草稿会让分母增速超过分子增速，加速比反而回落——这正是 **Confidence-Scheduled Verification** 必须介入的物理根因！
 
 ### 4.3 半自回归 Markov 头与置信度训练目标 `[A]`

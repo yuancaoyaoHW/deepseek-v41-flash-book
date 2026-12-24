@@ -80,6 +80,10 @@ EXPECTED_CHAPTERS = [
     "19E_训推一致性与数值验收.md",
     "附录_AI_Infra工程实战手册.md",
     "附录B_模型能力与评测条件.md",
+    "附录C_DeepInfer配置与运行时行为.md",
+    "附录D_AI_Infra故障诊断手册.md",
+    "附录E_系统设计与工程推演题库.md",
+    "附录F_生产部署验收与回退.md",
 ]
 
 REQUIRED_FIG_MARKERS = [

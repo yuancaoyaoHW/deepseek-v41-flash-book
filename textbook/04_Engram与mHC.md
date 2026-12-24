@@ -56,7 +56,7 @@ DeepSeek-V4.1-Flash 的技术报告把模型规模记为 552B 主干加 196B Eng
 | 维度 | Engram 条件记忆 | Single-Pass mHC / Mega-mHC |
 | --- | --- | --- |
 | **核心规模** | 2 层（Layer `1, 14`）× 3 阶 `{2,3,4}`-gram × `8` heads = **48 个独立区间**；总参数 **196.93B**（表 `196.61B` + 投影 `0.31B`）`[A]` `[D]` | `hc_mult = 4`、`hidden = 5120`、`mix_hc = 24`、`sinkhorn_iters = 20`、`hc_eps = 1e-6` `[A]` |
-| **存储与流量** | FP8 权重 **`183.11 GiB`**（默认 **CPU Host DRAM**）+ UE8M0 SF **`5.72 GiB`**（占 `3.125%`，**GPU HBM** LSA 全聚集）`[A]` `[D]` | 单 token 残差 `X_l`: `40 KiB`（BF16）；子层边界激活访存 **`20d → 10d`**（`200 KiB → 100 KiB/token`）`[B]` `[D]` |
+| **存储与流量** | FP8 权重 **`183.11 GiB`**（默认 **CPU Host DRAM**）+ UE8M0 SF **`5.72 GiB`**（占 `3.125%`，设备缩放的全表逻辑量）`[A]` `[D]` | 单 token 残差 `X_l`: `40 KiB`（BF16）；子层边界激活访存 **`20d → 10d`**（`200 KiB → 100 KiB/token`）`[B]` `[D]` |
 | **关键开关 / 环境变量** | `DEEPINFER_ENGRAM_FORCE_GPU_STORAGE`（**Ascend 强制为 True**）、`DEEPINFER_ENGRAM_PAD_TOKEN=2`、`NCCL_GIN_TYPE=3`（GDAKI）、`NCCL_GIN_GDAKI_MAX_QP_RD_ATOMIC=8`、`NCCL_WIN_STRIDE`、`EP_NUM_MAX_LOCAL_RANKS=16` `[A]` | `use_mega_mhc` 门控：`hc_mult == 4` ∧ `fn.shape[1] % 4096 == 0` ∧ `hc_post_intervention is None`（**L0、L1、L14 的注意力入口绕过**）；Split-K 默认 `16` `[A]` |
 | **主瓶颈象限** | **RDMA 随机小包 IOPS / 延迟隐藏**：单行仅 `256 B`，以 `nic_read_mpps`（`45` / `90 Mpps`）为核心；可通过提前预取、聚合门铃降低等待开销 `[A]` `[D]` | **SMEM / 寄存器预算 + 小 Batch 并行度**：SM100 6-WG 占用寄存器 **`480/480`**（`61,440 ≤ 64,512`）、数据 SMEM **`221.0 KiB`**；Decode 靠 16 路 Split-K 铺满 SM `[A]` `[D]` |
 | **Top-3 源码永久链接** | 1. [DeepEP `engram_fetch.cuh`](https://github.com/deepseek-ai/DeepEP/blob/009ee50ae7f076c2e73a15318a4429a442971c5f/deep_ep/include/deep_ep/impls/engram/engram_fetch.cuh#L54-L255)<br/>2. [DeepInfer `v4_modules/engram.py`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/engram.py#L1-L253) | 3. [DeepGEMM `sm100_mega_mhc_inference.cuh`](https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/deep_gemm/include/deep_gemm/impls/sm100_mega_mhc_inference.cuh#L29-L180)<br/>（调度入口：[DeepInfer `v4_modules/hc.py`](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/hc.py#L50-L357)） |
@@ -327,7 +327,7 @@ $$
 - **Engram 总参数量**：$196,613,849,600 + 314,654,720 = \mathbf{196,928,504,320}$（约 **196.93B**，含投影和门控权重。报告按 **196B** 概述规模 `[B]`）
 - **存储字节数（FP8 E4M3 + UE8M0 SF, `block_size=32`）**：
   - FP8 权重（1 B/elem）：$196,613,849,600\text{ B} = \mathbf{183.11\text{ GiB}}$（196.61 GB）——存放在 **CPU DRAM**（默认）。
-  - UE8M0 SF（每行 $256 / 32 = 8\text{ B}$）：$768,022,850 \times 8 = 6,144,182,800\text{ B} = \mathbf{5.72\text{ GiB}}$（6.14 GB，仅为权重的 **3.125%**）——全量 All-Gather 驻留在 **GPU HBM**（NVLink/LSA 域内）`[A]` `[D]`。
+  - UE8M0 SF（每行 $256 / 32 = 8\text{ B}$）：$768,022,850 \times 8 = 6,144,182,800\text{ B} = \mathbf{5.72\text{ GiB}}$（6.14 GB，仅为权重的 **3.125%**）。初始化时会聚合，常驻分片还取决于后端和通信域`[A]` `[D]`。
   - 两层嵌入表连同缩放因子共 `202,758,032,400 B`，约 **188.83 GiB**。
 
 > **为什么是 "16M × 24 × 256 × 2 ≈ 196.6B"？**
@@ -784,7 +784,7 @@ const auto sinkhorn_normalize = [&](float value) {
 │  [e0 e1..e31][e32..e63] ... [e224..e255]          │  [s0 s1 s2 s3|s4..s7]    │
 │  └─ block 0 ┘└─ block 1┘    └─ block 7 ─┘         │  每 32 个 FP8 共享 1 B   │
 ├───────────────────────────────────────────────────┼──────────────────────────┤
-│  驻留：CPU Host DRAM (默认, 183.11 GiB / 2 层)    │  驻留：GPU HBM (LSA 全聚)│
+│  驻留：CPU Host DRAM (默认, 183.11 GiB / 2 层)    │  驻留：GPU HBM (按域分片)│
 │  通路：Issue Warp -> NCCL GIN + GDAKI RDMA GET    │  通路：SF Warp -> NVLink │
 │  对齐：行切分按 lcm(256, engram_parallel_size)    │  打包：CUDA  2×int32 / 行│
 │  Ascend 特例：FORCE_GPU_STORAGE=True -> 全入 HBM  │       Ascend 4×int16 / 行│
@@ -897,7 +897,7 @@ fetched_sf 接收区列主序落盘示意（engram_fetch.cuh:239，零额外转�
 | 场景与典型症状 | 根因定位与源码锚点 | 排查指令 / 止血开关与修复思路 |
 | --- | --- | --- |
 | **1. Engram `NCCL_GIN_TYPE=3` GDAKI 建链失败或延迟毛刺 / 超时** | `EngramBuffer.__init__`（`deep_ep/buffers/engram.py:85-98`）强制覆盖 `NCCL_GIN_TYPE=3` 注册 GDAKI 后端，并按 `EP_NUM_MAX_LOCAL_RANKS`（默认 16）估算注册窗口；若 RDMA 原子读配额不足、窗口超卡显存未设 `NCCL_WIN_STRIDE`，或 `nic_read_mpps` 估计偏高导致 QP/门铃排队，会出现建链失败、毛刺或触发 `num_gpu_timeout_secs=100` 超时 `[A]`。 | 检查 `runtime_config.py:36` 的 `NCCL_NO_CACHE` 是否包含 `NCCL_WIN_STRIDE,NCCL_GIN_TYPE,NCCL_GIN_GDAKI_MAX_QP_RD_ATOMIC`；确认 `check_fast_rdma_atomic_support()` 返回预期（决定 `90` vs `45 Mpps`）；若 NIC 读原子受限，透传 `restrict_rd_atomic=True`（触发 `NCCL_GIN_GDAKI_MAX_QP_RD_ATOMIC=8`）；多卡共享句柄超显存时核查 `NCCL_WIN_STRIDE` 是否按 `4 GiB` 对齐。 |
-| **2. Ascend 侧 HBM 爆满（OOM）** | **关键隐蔽规则**：`deepinfer/environ.py:155` 硬编码了 `DEEPINFER_ENGRAM_FORCE_GPU_STORAGE = EnvVar(lambda v: _bool(v) or envs.DEEPINFER_ACCELERATOR == "ascend")` `[A]`。在昇腾集群上，即使未手动设置该变量，两层合计 **`183.11 GiB`** FP8 Engram 表也会被强制放入 **HBM**（而非 CPU DRAM），供 AICore 通过 `layout::get_sym_ptr` 在 scale-up 域对称内存直读（`engram_fetch.hpp:79`）。 | 核查 `engram_parallel_size` 是否过小：每卡常驻表约 `183.11 GiB / EP` + `5.72 GiB` SF（含 `math.lcm(256, ep)` 对齐填充）；增大 `engram_parallel_size` 分摊 HBM，或在排查初始化峰值时核对 `create_shared_handle` 与 `use_cpu_rdma_storage=False` 下的双倍临时显存余量。 |
+| **2. Ascend 侧设备内存不足** | [环境判断](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/environ.py#L154-L155)使表驻留设备。先查 [ENP 行分片](https://github.com/deepseek-ai/DeepInfer/blob/cdd32f0ce5827ccdb817745d961d27c5353ec61e/deepinfer/model_executor/models/v4_modules/engram_parameters.py#L19-L34)和[设备缓冲](https://github.com/deepseek-ai/DeepEP-Ascend/blob/f5ea3045ba7f5c181b10f804f1eabd572db7b431/deep_ep/buffers/engram.py#L98-L136)。 | 两张表连缩放共约 188.83 GiB。ENP8 净载荷约 23.60 GiB/卡，另计接收、对齐与初始化临时峰值。不要把 EP 默认当成 ENP。见[附录 C](./附录C_DeepInfer配置与运行时行为.md)。 |
 | **3. Layer 1 / Layer 14 绕过 `mega_mhc` 的性能差异** | `deepinfer/.../v4_modules/hc.py:188-218` 规定只有 `hc_post_intervention is None` 且 `use_mega_mhc`（`hc_mult==4` ∧ `fn.shape[1] % 4096 == 0`）才走单核 `mega_mhc` `[A]`。Layer 1 与 Layer 14 因需在 `hc_post` 后插入 Engram 门控，**必然回退**为拆分核链（激活访存由 `10d` 退化回约 `20d`）；此外非 SM100 CUDA 架构或自定义 `hidden` 不满足整除条件时，**全部 80 个子层**都会静默走回退路径。 | 用 `nsys` / `torch.profiler` 统计单步 `sm100_mega_mhc_impl` 调用次数：V4.1-Flash 正常 Prefill/Decode 应为 **77 次/步**（80 减去 L0/L1/L14 的 Attention 入口）；若少于 77 或为 0，立即检查 `hc.use_mega_mhc`、GPU 架构（`__CUDA_ARCH__ >= 1000`）及是否误传了 `hc_post_intervention`。 |
 | **4. Sinkhorn 数值下溢 / `NaN` / `eps` 配置漂移** | `hc_norm_eps`、`hc_pre_eps` 与 `sinkhorn_eps` 均从 `cfg.hc_eps`（`1e-6`）读取；但需警惕两处细节：（a）`mhc_ops.py:90` 签名默认 `repeat=10`，若绕过上层直接单测调用未覆盖为 `20` 会导致双随机收敛偏差；（b）`sm100_mega_mhc_forward.cuh:82,91-96` 首步用 `value * fast_rcp(row_sum) + sinkhorn_eps` 防零行，而后续迭代用 `fast_rcp(row_sum + sinkhorn_eps)`；`engram_gate_fwd` 则依赖 `clamp_min(1e-6)` 防 `sqrt` 导数发散 `[A]`。 | 若出现 `comb_res_mix` 含 `NaN`/`Inf` 或行/列和偏离 `1.0`：先查上游 `x`/`residual` 是否已有 BF16 溢出（`hc_rms_scale` 的 `rsqrtf` 输入极大或全零）；再比对 `sinkhorn_iters` 是否确为 `20`、`sinkhorn_eps` 是否确为 `1e-6`（不可在 FP16/BF16 下置 0）；对反向排查，核查 `engram_gate` 的 `clamp_min(1e-6)` 是否未被裁掉。 |
 

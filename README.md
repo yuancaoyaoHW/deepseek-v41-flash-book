@@ -9,7 +9,7 @@
 
 - **证据分级**：`[A]` 官方源码直接证实（锁定 Commit SHA 永久链接与行号） · `[B]` 官方论文 / 技术报告 / README 明确说明 · `[C]` 第三方实测或独立分析 · `[D]` 基于公开信息的工程推断 · `[U]` 目前无法验证 / 无公开数据（绝不编造）。
 - **版本快照**：主仓版本见 [`sources/commits.md`](./sources/commits.md)，四引擎比较的三个额外版本见 [`sources/engine_commits.json`](./sources/engine_commits.json)（`DeepInfer@cdd32f0c`、`FlashMLA@98cea922`、`DeepGEMM@09e7d8e7`、`DeepEP@009ee50a`、`DeepSelect@e90f1130`、`TileKernels@370fc7fc`、`DeepJIT@735b46b4`、`3FS@1ef19c8e`、`HF:DeepSeek-V4.1-Flash@314113f8` 等）。
-- 版本历史见 [CHANGELOG.md](./CHANGELOG.md)。本版第五篇分为八章，附六个交互练习、固定源码控制流检查和逐位置数值比较器。
+- 版本历史见 [CHANGELOG.md](./CHANGELOG.md)。第五篇配有固定源码回放与数值对照。附录 A–F 面向实际操作，覆盖学习、配对评测、配置检查、故障诊断、设计评审和发布验收。
 
 ## 快速阅读入口
 
@@ -17,7 +17,7 @@
 - **本地离线阅读门户**：运行 `./open_reader.sh` 或直接打开 [`docs/index.html`](./docs/index.html)（含 `Cmd/Ctrl+K` 全栈搜索、Mermaid 缩放灯箱、证据等级高亮过滤、以及 6 个交互式 AI Infra 工程实验室）。
 - **Markdown 直读入口**：从 [`textbook/00_总览与技术地图.md`](./textbook/00_总览与技术地图.md) 开始。
 
-## 全书目录（总览与因果骨架 + 五篇 28 章 + 两份附录，共 32 篇）
+## 全书目录（总览与因果骨架 + 五篇 28 章 + 六份附录，共 36 篇）
 
 ### 总览与因果骨架
 - [00 总览与技术地图](./textbook/00_总览与技术地图.md)（图 1 整体架构图 · 五层算子依赖总图 · 参数速查 · 15 图总目）
@@ -65,10 +65,14 @@
 - [19D 异步后训练与多教师OPD](./textbook/19D_异步后训练与多教师OPD.md) · 追一条跨版本回答的调度、恢复、路由与训练信号。
 - [19E 训推一致性与数值验收](./textbook/19E_训推一致性与数值验收.md) · 固定目标轨迹，用四份记录拆开执行、缓存和版本差异。
 
-### 附录
-- [附录 · AI Infra 工程实战手册](./textbook/附录_AI_Infra工程实战手册.md)（三大角色 7/30 天源码精读路线 · 全量 62 个 `DEEPINFER_*` 环境变量表 · **18 道**硬核工程推演题 · 12 项上线红线）
+### 附录 · AI Infra 工程实战手册
 
-- [附录 B · 模型能力与评测条件](./textbook/附录B_模型能力与评测条件.md) · 对照版本、脚手架与推理预算。
+- [附录 A · 学习路线与能力验收](./textbook/附录_AI_Infra工程实战手册.md) · 六种角色，7 天练习与 30 天里程碑，共 60 项本地进度。
+- [附录 B · 模型能力与评测方法](./textbook/附录B_模型能力与评测条件.md) · 核对任务、脚手架和采样口径，用 200 道教学任务复算质量与交付成本。
+- [附录 C · DeepInfer 配置与运行时行为](./textbook/附录C_DeepInfer配置与运行时行为.md) · 62 个变量的定义与使用入口，和 Lab 4 共用搜索与配置检查。
+- [附录 D · AI Infra 故障诊断手册](./textbook/附录D_AI_Infra故障诊断手册.md) · 12 组从症状、证据到恢复条件的案例，可下载数据与复算脚本。
+- [附录 E · 系统设计与工程推演题库](./textbook/附录E_系统设计与工程推演题库.md) · 18 道单项推演、6 道架构评审与按题自评。
+- [附录 F · 生产部署、验收与回退](./textbook/附录F_生产部署验收与回退.md) · 12 项放行检查、灰度与回切演练、可导出的 JSON 验收单。
 
 ## 目录结构
 
@@ -77,7 +81,7 @@ deepseek_all/
 ├── README.md                  # 本总入口
 ├── CHANGELOG.md               # v1.0 → v5.0 版本迭代记录
 ├── open_reader.sh             # 一键启动本地交互式阅读门户（指向 docs/）
-├── textbook/                  # 唯一真相源：00、00B、01..19E（含各分章） 和两份附录（共 32 篇）
+├── textbook/                  # 正文与导读：00、00B、01..19E（含各分章）和六份附录（共 36 篇）
 ├── docs/                      # GitHub Pages 在线 & 本地离线双用阅读门户（含 .nojekyll 与 404.html）
 ├── scripts/                   # 站点构建器与校验脚本（无 repos/ 时自动回退 deepinfer_environ.json）
 ├── reports/                   # 各版本自动化审计报告（audit_v1.0..v5.0.md）
@@ -119,7 +123,6 @@ python3 sources/audit_textbook.py --version part4 --engine-repos /path/to/engine
 
 全量审计需要主仓源码副本位于 `repos/<仓名>`，以及模型文件 `sources/hf_v41_flash` 和 `sources/hf_compare/<模型名>`（包含 `hf_meta.json`、配置、README 和被引用的源码）。比较引擎目录需含 `vllm`、`sglang`、`TensorRT-LLM` 三个仓及[指定提交](./sources/engine_commits.json)的 Git 对象。离线构建和阅读不依赖这些外部仓库。
 
-
 ## 第五篇的复算与回归
 
 构建与离线阅读使用仓库自带的样例。独立复核控制流时，`/path/to/repos` 下需要有 `DeepInfer` 和 `DualPipe` 的 Git 仓库及主清单中的提交。脚本从固定版本读取 Python 源码，用记录器代替设备计算与通信。`--write` 重新生成 `scripts/examples/training.json`。这组检查不加载模型。
@@ -134,3 +137,20 @@ python3 scripts/compare_trajectory.py scripts/examples/trajectory.json --atol 0.
 在 Python 3.10 及以上、装有 `deepseek-recipe==0.2.0` 的环境里运行 `python3 scripts/check_recipe.py`，可以把第 18 章中的工具示例分别整段和逐字符送给三种协议适配器。脚本不会执行工具。
 
 用 `python3 scripts/training_lab.py` 在 CPU 上模拟缓冲区被提前覆盖和中断后复用历史。加上 `--export binary-6.json` 可以向一个新文件导出四份打分。对其运行 `python3 scripts/compare_trajectory.py binary-6.json --atol 1e-12` 预期通过。小模型使用标准库和双精度标量，仅用来验证原理。
+
+
+## 工程手册的复算与检查
+
+`python3 scripts/build_site.py` 按照固定版本的变量声明与 [62 条运行时说明](./scripts/environment.py) 生成附录 C 和站点数据。没有外部源码仓时使用 [声明快照](./sources/deepinfer_environ.json)。修改配置注解请保留 Markdown 中的生成标记。未覆盖的变量、重复记录和不一致的来源版本会让构建失败。
+
+```bash
+python3 scripts/build_site.py
+python3 scripts/practice.py
+python3 scripts/check_handbook.py
+python3.12 scripts/check_handbook.py /path/to/repos
+node scripts/check_handbook.cjs
+```
+
+[复算脚本](./scripts/practice.py) 默认使用 [教学输入](./scripts/examples/practice.json)。也可以从阅读器附录 B 或 D 下载两份文件，在同一目录执行 `python3 practice.py practice.json`。输入按任务分组记录配对结果，按相同设备范围统计固定草稿宽度下的完整步。示例不包含生产流量。
+
+不传路径的检查使用 Python 标准库。传入路径时需要 DeepInfer 和 DeepEP-Ascend 在主清单指定的 Git 对象。超时和缓存清理检查均使用模拟对象，不触碰实际缓存目录。浏览器检查使用 Chrome 和 `playwright-core`，可以追加 HTTP 阅读器地址。学习进度与自评只保存在本地浏览器。发布记录只在页面内暂存，请在刷新前导出。
